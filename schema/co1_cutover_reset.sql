@@ -1,4 +1,4 @@
--- CO1 cutover: clear practice quotes and invoices, reset Q-L, I-L, Q-S, I-S to 00001.
+-- CO1 cutover: clear practice quotes, invoices and saved purchase orders, reset Q-L, I-L, Q-S, I-S, P-L, P-S to 00001.
 -- NOT part of the build or deploy. Kyle runs it by hand in the Supabase SQL editor, on cutover day only.
 -- Step 1: run this whole file. It only creates the tool. Step 2: select * from inmar_admin.co1_cutover_reset('count only');
 -- Step 3, after the backup: select * from inmar_admin.co1_cutover_reset('CLEAR PRACTICE DATA');
@@ -19,7 +19,7 @@ declare
   v_ran timestamptz;
   v_counts jsonb;
   t text;
-  v_tables text[] := array['invoice_lines', 'invoices', 'packing_list_lines', 'packing_lists', 'quote_lines', 'quotes'];
+  v_tables text[] := array['purchase_order_lines', 'purchase_orders', 'invoice_lines', 'invoices', 'packing_list_lines', 'packing_lists', 'quote_lines', 'quotes'];
 begin
   if current_user <> (select pg_catalog.pg_get_userbyid(c.relowner) from pg_catalog.pg_class c where c.oid = 'public.quotes'::regclass)
      or session_user in ('anon', 'authenticated', 'authenticator', 'service_role') then
@@ -35,13 +35,23 @@ begin
   end if;
   v_counts := '{}';
   foreach t in array v_tables loop
+    if pg_catalog.to_regclass('public.' || t) is null then
+      v_counts := v_counts || pg_catalog.jsonb_build_object(t, 'not there');
+      continue;
+    end if;
     execute format('select count(*) from public.%I', t) into how_many;
     v_counts := v_counts || pg_catalog.jsonb_build_object(t, how_many);
   end loop;
   if v_go then
     lock table public.quotes, public.quote_lines, public.invoices, public.invoice_lines,
       public.packing_lists, public.packing_list_lines, public.shop_counters in access exclusive mode;
+    if pg_catalog.to_regclass('public.purchase_orders') is not null then
+      lock table public.purchase_order_lines, public.purchase_orders in access exclusive mode;
+    end if;
     foreach t in array v_tables loop
+      if pg_catalog.to_regclass('public.' || t) is null then
+        continue;
+      end if;
       execute format('alter table public.%I disable trigger user', t);
       execute format('delete from public.%I', t);
       execute format('alter table public.%I enable trigger user', t);
@@ -50,8 +60,9 @@ begin
     insert into inmar_admin.cutover_log (cleared) values (v_counts);
   end if;
   foreach t in array v_tables loop
-    item := case when v_go then 'cleared ' else 'would clear ' end || t;
-    how_many := (v_counts ->> t)::bigint;
+    item := case when v_go then 'cleared ' else 'would clear ' end || t
+      || case when v_counts ->> t = 'not there' then ' (not there)' else '' end;
+    how_many := case when v_counts ->> t = 'not there' then null else (v_counts ->> t)::bigint end;
     return next;
   end loop;
   for item, how_many in
