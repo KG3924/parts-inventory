@@ -1,3 +1,4 @@
+import { addCalendarDays, centsToDollars, lineCents, oneOffDescriptionProblem, parseUnitPrice, quoteValidDays, wholeQtyProblem } from "./doc-defaults.js";
 import { quoteMarkup } from "./quote-markup.js";
 
 function shop() {
@@ -329,6 +330,7 @@ export function installQuote() {
   let invoiceSaveBusy = false;
   let quoteSaveBusy = false;
   let dueEditedByHand = false;
+  let validEditedByHand = false;
   let invoiceBoxDraftId = 'none';
   let findView = null;
   let findSeq = 0;
@@ -424,6 +426,52 @@ export function installQuote() {
     shop().showStatus(`Added ${item.part_number} to ${target}`, 'success');
   }
 
+  function addOneOffQuoteLine() {
+    const descEl = document.getElementById('quote-oneoff-desc');
+    const qtyEl = document.getElementById('quote-oneoff-qty');
+    const priceEl = document.getElementById('quote-oneoff-price');
+    const desc = descEl ? descEl.value : '';
+    const qtyRaw = qtyEl ? qtyEl.value : '';
+    const priceRaw = priceEl ? priceEl.value : '';
+    const descProblem = oneOffDescriptionProblem(desc);
+    if (descProblem) {
+      shop().showStatus(descProblem, 'error');
+      return;
+    }
+    const qtyProblem = wholeQtyProblem(qtyRaw);
+    if (qtyProblem) {
+      shop().showStatus(qtyProblem, 'error');
+      return;
+    }
+    const parsed = parseUnitPrice(priceRaw);
+    if (parsed.problem) {
+      shop().showStatus(parsed.problem, 'error');
+      return;
+    }
+    const unit = shop().toCents(parsed.price);
+    if (!Number.isFinite(unit)) {
+      shop().showStatus("Type a price. Use 0 only if it is free.", 'error');
+      return;
+    }
+    quoteCart.push({
+      id: null,
+      inventory_id: null,
+      part_number: '',
+      name: String(desc).trim(),
+      qty: Number(String(qtyRaw).trim()),
+      unit_price: unit
+    });
+    if (descEl) descEl.value = '';
+    if (qtyEl) qtyEl.value = '1';
+    if (priceEl) priceEl.value = '';
+    const by = document.getElementById('quote-by');
+    if (by && !by.value && shop().currentUser()) by.value = shop().currentUser();
+    saveQuoteCart();
+    const shown = String(document.getElementById('quote-number')?.value || '').trim();
+    const target = (!shown || shown === NEW_QUOTE_NUMBER) ? 'the new quote' : shown;
+    shop().showStatus(`Added one-off line to ${target}`, 'success');
+  }
+
   function updateQuoteLine(idx, field, value) {
     if (!quoteCart[idx]) return;
     if (field === 'qty') {
@@ -459,7 +507,7 @@ export function installQuote() {
   }
 
   function lineShelfQty(c) {
-    const key = c && (c.inventory_id || c.id);
+    const key = c && c.inventory_id;
     if (!key) return null;
     const item = (shop().inventory || []).find(i => i.id === key);
     if (!item || item.qty == null || item.qty === '') return null;
@@ -476,21 +524,26 @@ export function installQuote() {
       el.innerHTML = '<p class="empty">No items yet — add from Home or Scan.</p>';
       return;
     }
-    let total = 0;
+    let totalCents = 0;
     el.innerHTML = `
       <table>
         <thead><tr><th>Part</th><th>Qty</th><th>Unit $</th><th>Line</th><th></th></tr></thead>
         <tbody>
           ${quoteCart.map((c, idx) => {
-            const line = (c.qty || 1) * (c.unit_price || 0);
-            total += line;
+            const cents = lineCents(c.qty || 1, c.unit_price || 0);
+            totalCents += cents;
+            const line = centsToDollars(cents);
+            const oneOff = !c.inventory_id && !String(c.part_number || '').trim();
             const want = Number(c.qty) || 0;
-            const shelf = lineShelfQty(c);
-            const shortNote = shelf != null && want > shelf
+            const shelf = oneOff ? null : lineShelfQty(c);
+            const shortNote = !oneOff && shelf != null && want > shelf
               ? `<div style="font-size:0.75rem;color:var(--warning);margin-top:0.2rem;">wants ${want} / shelf ${shelf}</div>`
               : '';
+            const code = oneOff
+              ? '<span style="font-size:0.75rem;color:var(--muted)">One-off</span>'
+              : `<code style="font-size:0.75rem;color:var(--muted)">${shop().escapeHtml(c.part_number)}</code>`;
             return `<tr>
-              <td><strong>${shop().escapeHtml(c.name)}</strong><br><code style="font-size:0.75rem;color:var(--muted)">${shop().escapeHtml(c.part_number)}</code></td>
+              <td><strong>${shop().escapeHtml(c.name)}</strong><br>${code}</td>
               <td><input type="number" min="1" value="${c.qty}" style="width:70px;margin:0" onchange="updateQuoteLine(${idx},'qty',this.value)">${shortNote}</td>
               <td><input type="number" min="0" step="0.01" value="${priceBox(c.unit_price)}" style="width:90px;margin:0" onchange="updateQuoteLine(${idx},'unit_price',this.value)"></td>
               <td>${shop().money(line)}</td>
@@ -499,7 +552,7 @@ export function installQuote() {
           }).join('')}
         </tbody>
       </table>
-      <div style="text-align:right;font-weight:700;margin-top:0.75rem;font-size:1.1rem;">Total: ${shop().money(total)}</div>
+      <div style="text-align:right;font-weight:700;margin-top:0.75rem;font-size:1.1rem;">Total: ${shop().money(centsToDollars(totalCents))}</div>
     `;
   }
 
@@ -511,19 +564,22 @@ export function installQuote() {
   }
 
   function quoteCartTotal() {
-    return quoteCart.reduce((s, c) => s + (c.qty || 1) * (c.unit_price || 0), 0);
+    return centsToDollars(quoteCart.reduce((s, c) => s + lineCents(c.qty || 1, c.unit_price || 0), 0));
   }
 
   function addDaysIso(iso, days) {
-    const d = iso ? new Date(iso + 'T12:00:00') : new Date();
-    if (isNaN(d.getTime())) return '';
-    d.setDate(d.getDate() + days);
-    return localYmd(d);
+    if (!iso) {
+      const d = new Date();
+      if (isNaN(d.getTime())) return '';
+      d.setDate(d.getDate() + days);
+      return localYmd(d);
+    }
+    return addCalendarDays(iso, days);
   }
 
   function defaultQuoteValid() {
     const dt = document.getElementById('quote-date')?.value;
-    return addDaysIso(dt || localYmd(), 90);
+    return addDaysIso(dt || localYmd(), quoteValidDays(quoteCompany));
   }
 
   function lookupStoreKey(kind) {
@@ -835,6 +891,13 @@ export function installQuote() {
     quoteCompany = code;
     renderCompanyPicker();
     refreshPickedQb();
+    if (validEditedByHand) return;
+    const dateEl = document.getElementById('quote-date');
+    const validEl = document.getElementById('quote-valid');
+    if (!validEl) return;
+    validEl.value = addDaysIso((dateEl && dateEl.value) || localYmd(), quoteValidDays(quoteCompany));
+    syncDueFromValid();
+    refreshValidDays();
   }
 
   // The suggest list does not return qb_status_systems. Read it from the customer row.
@@ -1190,7 +1253,7 @@ export function installQuote() {
     return quoteCart.map((c, i) => ({
       quote_id: quoteId,
       line_no: i + 1,
-      inventory_id: c.inventory_id || c.id || null,
+      inventory_id: c.inventory_id || null,
       part_number: c.part_number || null,
       name: c.name || 'Item',
       qty: c.qty || 1,
@@ -1332,7 +1395,9 @@ export function installQuote() {
     document.getElementById('quote-number').value = '';
     const today = localYmd();
     document.getElementById('quote-date').value = today;
-    document.getElementById('quote-valid').value = addDaysIso(today, 90);
+    validEditedByHand = false;
+    document.getElementById('quote-valid').value = addDaysIso(today, quoteValidDays(''));
+    syncDueFromValid();
     refreshValidDays();
     document.getElementById('quote-by').value = shop().currentUser() || '';
     document.getElementById('quote-project').value = '';
@@ -1392,6 +1457,7 @@ export function installQuote() {
     document.getElementById('quote-status').value = q.status || 'draft';
     document.getElementById('quote-date').value = q.quote_date || '';
     document.getElementById('quote-valid').value = q.valid_until || '';
+    validEditedByHand = true;
     refreshValidDays();
     document.getElementById('quote-customer').value = q.customer_name || '';
     hideCustomerPick();
@@ -1411,9 +1477,9 @@ export function installQuote() {
     setComboValue('fob', q.fob_point || '');
     setComboValue('terms', q.payment_terms || '');
     quoteCart = (lines || []).map(l => ({
-      id: l.inventory_id || l.id,
-      inventory_id: l.inventory_id,
-      part_number: l.part_number,
+      id: l.inventory_id || null,
+      inventory_id: l.inventory_id || null,
+      part_number: l.part_number || '',
       name: l.name,
       qty: Number(l.qty) || 1,
       unit_price: Number(l.unit_price) || 0
@@ -1529,19 +1595,24 @@ export function installQuote() {
     let acceptReopened = false;
     if (existingId && storedStatus === 'accepted' && requestedStatus === 'accepted') {
       const { data: liveLines, error: liveErr } = await shop().supabaseClient.from('quote_lines')
-        .select('line_no,inventory_id,qty,unit_price')
+        .select('line_no,inventory_id,qty,unit_price,name')
         .eq('quote_id', existingId)
         .order('line_no');
       if (liveErr) {
         shop().showStatus("Couldn't check the quote — it was not saved", 'error');
         return false;
       }
-      const key = l => [String(l.inventory_id || ''), Number(l.qty), Math.round(Number(l.unit_price) * 100)].join('|');
+      const key = l => {
+        const parts = [String(l.inventory_id || ''), Number(l.qty), Math.round(Number(l.unit_price) * 100)];
+        if (!l.inventory_id) parts.push(String(l.name || '').trim());
+        return parts.join('|');
+      };
       const dbKeys = (liveLines || []).map(key);
       const cartKeys = quoteCart.map(c => key({
-        inventory_id: c.inventory_id || c.id,
+        inventory_id: c.inventory_id || null,
         qty: c.qty,
-        unit_price: c.unit_price
+        unit_price: c.unit_price,
+        name: c.name
       }));
       const linesDiffer = dbKeys.length !== cartKeys.length || dbKeys.some((k, i) => k !== cartKeys[i]);
       if (linesDiffer) {
@@ -1644,7 +1715,9 @@ export function installQuote() {
     setVal('quote-lead', '');
     setVal('quote-notes', '');
     setVal('quote-date', today);
-    setVal('quote-valid', addDaysIso(today, 90));
+    validEditedByHand = false;
+    setVal('quote-valid', addDaysIso(today, quoteValidDays(quoteCompany)));
+    syncDueFromValid();
     refreshValidDays();
     setVal('quote-by', shop().currentUser() || '');
     setPickedCustomer(null);
@@ -1737,7 +1810,9 @@ export function installQuote() {
     renderCompanyPicker();
     const today = localYmd();
     document.getElementById('quote-date').value = today;
-    document.getElementById('quote-valid').value = addDaysIso(today, 90);
+    validEditedByHand = false;
+    document.getElementById('quote-valid').value = addDaysIso(today, quoteValidDays(quoteCompany));
+    syncDueFromValid();
     refreshValidDays();
     const by = document.getElementById('quote-by');
     if (by && shop().currentUser()) by.value = shop().currentUser();
@@ -1837,12 +1912,13 @@ export function installQuote() {
 
   function quoteDocumentHtml(header, lines) {
     const data = header || {};
-    let total = 0;
+    let totalCents = 0;
     const rows = (lines || []).map(c => {
       const qty = Number(c.qty) || 1;
       const price = Number(c.unit_price) || 0;
-      const line = qty * price;
-      total += line;
+      const cents = lineCents(c.qty || 1, c.unit_price || 0);
+      totalCents += cents;
+      const line = centsToDollars(cents);
       return `<tr>
         <td style="font-family:monospace;font-size:12px;">${shop().escapeHtml(c.part_number)}</td>
         <td>${shop().escapeHtml(c.name)}</td>
@@ -1881,7 +1957,7 @@ export function installQuote() {
   <thead><tr><th>Part #</th><th>Description</th><th style="text-align:center;">Qty</th><th style="text-align:right;">Unit Price</th><th style="text-align:right;">Total</th></tr></thead>
   <tbody>${rows}</tbody>
     </table>
-    <div class="totals"><div class="grand"><span>Quoted total</span><span>${shop().money(total)}</span></div></div>
+    <div class="totals"><div class="grand"><span>Quoted total</span><span>${shop().money(centsToDollars(totalCents))}</span></div></div>
     <p class="legal">3.5% fee if paid by credit card. Prices in USD. Valid until the date shown.</p>
     <div><div style="font-weight:500;color:#64748b;margin-bottom:4px;">Notes</div><div class="notes">${shop().escapeHtml(data.notes) || '—'}</div></div>
     <div class="footer">Thank you for the opportunity to quote.${letterheadName(data.company)}</div>`;
@@ -2584,7 +2660,7 @@ export function installQuote() {
 
   function invoiceDocumentHtml(doc) {
     const rows = (doc.lines || []).map(c => {
-      const line = (c.qty || 1) * (c.unit_price || 0);
+      const line = centsToDollars(lineCents(c.qty || 1, c.unit_price || 0));
       return `<tr>
         <td style="font-family:monospace;font-size:12px;">${shop().escapeHtml(c.part_number)}</td>
         <td>${shop().escapeHtml(c.name)}</td>
@@ -3210,11 +3286,12 @@ export function installQuote() {
         ${lines.map(line => {
           const qty = Number(line.qty) || 0;
           const price = Number(line.unit_price) || 0;
+          const amount = centsToDollars(lineCents(line.qty || 0, line.unit_price || 0));
           return `<tr>
             <td><code>${shop().escapeHtml(line.part_number || '')}</code> ${shop().escapeHtml(line.name || '')}</td>
             <td>${qty}</td>
             <td>${shop().money(price)}</td>
-            <td>${shop().money(qty * price)}</td>
+            <td>${shop().money(amount)}</td>
           </tr>`;
         }).join('')}
       </tbody>
@@ -3714,6 +3791,7 @@ export function installQuote() {
   Object.assign(window, {
     saveQuoteCart,
     addToQuote,
+    addOneOffQuoteLine,
     updateQuoteLine,
     removeQuoteLine,
     clearQuote,
@@ -3783,7 +3861,7 @@ export function installQuote() {
     const today = localYmd();
     if (d && !d.value) d.value = today;
     const v = document.getElementById('quote-valid');
-    if (v && !v.value) v.value = addDaysIso(today, 90);
+    if (v && !v.value) v.value = addDaysIso(today, quoteValidDays(''));
     if (d) d.addEventListener('change', () => {
       const valid = document.getElementById('quote-valid');
       if (valid) valid.value = addDaysIso(d.value, 90);
@@ -3792,6 +3870,7 @@ export function installQuote() {
     });
     const validInput = document.getElementById('quote-valid');
     if (validInput) validInput.addEventListener('change', () => {
+      validEditedByHand = true;
       const problem = quoteDateProblem();
       if (problem) shop().showStatus(problem, 'error');
       syncDueFromValid();
