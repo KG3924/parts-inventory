@@ -442,7 +442,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `index.html` | App shell: stock, scan, labels, reports, More, sign-in. Empty `#quote` mount |
 | `src/main.js` | Loads the quote and Customers screens |
 | `src/quote.js` | Quote, packing list, invoice, and Find behavior |
-| `src/po.js` | Purchase order. It prints and does not save. Ship To starts as the Systems address. The To box is Recipient. A stock line starts at that part's sell price and stays editable. A one-off line's Part # prints in PART NO. Print PO takes the next number after `schema/po4_po_numbers.sql` |
+| `src/po.js` | Purchase orders. Save gives the number (P-L or P-S). Print saves first. Recipient, company letterhead, one-off Part # in PART NO. A stock line starts at a sell price above 0, otherwise the price box is blank. Find POs, Open/Closed, one quote and one invoice link. Does not change stock. |
 | `src/quote-markup.js` | Quote screen HTML |
 | `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/` |
 | `package.json` | `npm run dev` / `npm run build` |
@@ -461,7 +461,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `public/In-Mar-Solutions-logo-v4.png` | Logo when the document company is L |
 | `public/In-Mar-Systems-logo-v4.png` | Logo when the document company is S |
 | `schema/co1_company_numbering.sql` | Two companies, four gap-free counters, number on first save, delete lock. Kyle runs it once by hand after Pages is live and every phone has hard-refreshed. Not wired into the build |
-| `schema/co1_cutover_reset.sql` | Cutover-day tool only. Not part of the build. Run the file, then count only, then CLEAR PRACTICE DATA, after a backup |
+| `schema/co1_cutover_reset.sql` | Cutover-day tool only. Not part of the build. It also clears saved purchase orders and resets P-L and P-S. The cutover reset script must never be run once a real PO has gone out. |
 | `README.md` | Setup docs |
 | `CONTEXT.md` | This file — read first in a new session |
 | `public/count.html` | Shelved. Redirects to the shop home (`?view=dashboard`). It cannot read or write stock |

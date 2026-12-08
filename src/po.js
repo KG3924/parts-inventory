@@ -1,6 +1,7 @@
-// Purchase order screen. Typed, printed, and thrown away. Nothing is saved.
+// Purchase order screen. A PO is saved before it prints. Saving does not change stock.
 
 import { centsToDollars, lineCents, oneOffDescriptionProblem, parseUnitPrice, wholeQtyProblem } from "./doc-defaults.js";
+import { shopToday } from "./quote.js";
 
 function shop() {
   const api = window.InmarShop;
@@ -9,11 +10,42 @@ function shop() {
 }
 
 export const PO_COMPANY_ADDRESS = "In-Mar Systems, Inc.\n3011 S. Ruby Ave.\nGonzales, LA 70737";
+export const PO_SOLUTIONS_ADDRESS = "In-Mar Solutions\n3011 S. Ruby Ave.\nGonzales, LA 70737";
 export const PO_INVOICE_TO_START = PO_COMPANY_ADDRESS;
+
+export function poCompanyName(code) {
+  if (code === "L") return "In-Mar Solutions";
+  if (code === "S") return "In-Mar Systems";
+  return "";
+}
+
+export function poAddressForCompany(company) {
+  return company === "L" ? PO_SOLUTIONS_ADDRESS : PO_COMPANY_ADDRESS;
+}
+
+// Replace Ship To or Invoice To only when the box still holds the company we are leaving.
+export function poApplyCompany(fields, currentCompany, nextCompany) {
+  const src = fields || {};
+  const leaving = currentCompany === "L" || currentCompany === "S"
+    ? poAddressForCompany(currentCompany)
+    : PO_COMPANY_ADDRESS;
+  const arriving = poAddressForCompany(nextCompany);
+  return {
+    ship: src.ship === leaving ? arriving : src.ship,
+    invoice: src.invoice === leaving ? arriving : src.invoice
+  };
+}
+
+// A tap on a row links that id. Typed text and Enter link nothing.
+export function poLinkFromPicker(input) {
+  if (!input || input.type !== "tap") return null;
+  const id = String(input.id || "").trim();
+  return id || null;
+}
 
 export const PO_FIELDS = [
   { id: "po-number", key: "number", label: "PO number", kind: "text" },
-  { id: "po-date", key: "date", label: "Date", kind: "text" },
+  { id: "po-date", key: "date", label: "Date", kind: "date" },
   { id: "po-to", key: "to", label: "Recipient", kind: "area" },
   { id: "po-attn", key: "attn", label: "Attn", kind: "text" },
   { id: "po-ship", key: "ship", label: "Ship To", kind: "area" },
@@ -73,9 +105,8 @@ export function poLineFromPart(item) {
   if (src.unit_price != null && src.unit_price !== "") {
     unitPrice = roundedUnitPrice(src.unit_price);
   } else if (stock) {
-    // Same source as a quote line: the shelf sell price, or 0 when the part has none.
-    unitPrice = src.sell_price != null && src.sell_price !== "" ? roundedUnitPrice(src.sell_price) : 0;
-    if (unitPrice == null) unitPrice = 0;
+    const sell = roundedUnitPrice(src.sell_price);
+    unitPrice = sell != null && sell > 0 ? sell : null;
   }
   return {
     inventory_id: inventoryId,
@@ -87,7 +118,7 @@ export function poLineFromPart(item) {
   };
 }
 
-function copyPoLine(line, qty) {
+export function copyPoLine(line, qty) {
   const kept = poLineFromPart(line);
   kept.qty = qty;
   return kept;
@@ -185,10 +216,10 @@ export function poIsPristine(fields, lines, search, today) {
 
 function poFieldControl(f) {
   if (f.key === "number") {
-    return `<input type="text" id="${f.id}" autocomplete="off" readonly placeholder="Assigned when you print">
-  <p class="hint" id="po-number-hint">The number is taken when you tap Print PO.</p>`;
+    return `<input type="text" id="${f.id}" autocomplete="off" readonly placeholder="Number at first Save">`;
   }
   if (f.kind === "area") return `<textarea id="${f.id}" rows="3" autocomplete="off"></textarea>`;
+  if (f.kind === "date") return `<input type="date" id="${f.id}" autocomplete="off">`;
   return `<input type="text" id="${f.id}" autocomplete="off">`;
 }
 
@@ -196,6 +227,14 @@ export function poPanelHtml() {
   const fields = PO_FIELDS.map(f => `<label for="${f.id}">${f.label}</label>\n  ${poFieldControl(f)}`).join("\n  ");
   return `<div class="card">
   <h2>PO</h2>
+  <label>Company</label>
+  <div id="po-company-pick">
+    <div class="btn-group">
+      <button type="button" class="secondary" id="po-company-l">In-Mar Solutions</button>
+      <button type="button" class="secondary" id="po-company-s">In-Mar Systems</button>
+    </div>
+  </div>
+  <p id="po-company-locked" class="hint" hidden></p>
   ${fields}
   <label for="po-search">Add a part</label>
   <input type="search" id="po-search" autocomplete="off" placeholder="Type 2 or more letters of the name or part number">
@@ -213,7 +252,20 @@ export function poPanelHtml() {
     </div>
   </div>
   <div id="po-lines"></div>
+  <div id="po-links"></div>
+  <div id="po-picker" hidden>
+    <form id="po-picker-form">
+      <label for="po-picker-q" id="po-picker-label">Link</label>
+      <input type="search" id="po-picker-q" autocomplete="off" placeholder="Filter the list">
+    </form>
+    <div id="po-picker-list"></div>
+  </div>
   <div class="btn-group">
+    <button type="button" class="secondary tap" id="po-link-quote">Link quote</button>
+    <button type="button" class="secondary tap" id="po-link-invoice">Link invoice</button>
+  </div>
+  <div class="btn-group">
+    <button type="button" class="tap" id="po-save">Save PO</button>
     <button type="button" class="tap" id="po-print">Print PO</button>
     <button type="button" class="secondary tap" id="po-clear">Clear PO</button>
   </div>
@@ -271,31 +323,78 @@ function poPartCell(line) {
   return (line && line.vendor_part_number) || "";
 }
 
-export function poPrintHtml(fields, lines, letterhead, escape) {
+export function poPrintDate(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || "").trim());
+  if (!m) return value == null ? "" : String(value);
+  return m[2] + "/" + m[3] + "/" + m[1];
+}
+
+export function poSaveProblem(lines) {
+  const list = Array.isArray(lines) ? lines : [];
+  if (!list.length) return "Add at least one line before saving";
+  for (let i = 0; i < list.length; i++) {
+    const line = list[i] || {};
+    if (line.unit_price == null || line.unit_price === "") return "Line " + (i + 1) + ": add a price.";
+  }
+  return "";
+}
+
+export function poSaveLines(lines) {
+  return (lines || []).map(line => {
+    const oneOff = !line || (!line.inventory_id && !String(line.part_number || "").trim());
+    const vendor = oneOff ? String((line && line.vendor_part_number) || "").trim() : "";
+    return {
+      inventory_id: line && line.inventory_id ? line.inventory_id : null,
+      part_number: oneOff ? null : (String((line && line.part_number) || "").trim() || null),
+      name: String((line && line.name) || "").trim(),
+      qty: line ? line.qty : null,
+      unit_price: line && line.unit_price != null && line.unit_price !== "" ? line.unit_price : null,
+      vendor_part_number: vendor || null
+    };
+  });
+}
+
+export function poSaveBody(fields, links) {
+  const src = fields || {};
+  const link = links || {};
+  return {
+    po_date: src.date || "",
+    recipient: src.to || "",
+    attn: src.attn || "",
+    ship_to: src.ship || "",
+    project: src.project || "",
+    invoice_to: src.invoice || "",
+    customer_po: src.ref || "",
+    delivery_time: src.delivery || "",
+    thanks_name: src.thanks || "",
+    notes: src.notes || "",
+    quote_id: link.quoteId || null,
+    invoice_id: link.invoiceId || null
+  };
+}
+
+export function poPrintHtml(fields, lines, letterhead, escape, companyLabel) {
   const src = fields || {};
   const e = v => escape(v == null ? "" : String(v).replace(/\r\n/g, "\n"));
   const list = lines || [];
-  const priced = list.some(lineHasPrice);
   const rows = list.map((line, i) => {
-    const base = `<tr>
+    const pricedCell = lineHasPrice(line);
+    const total = pricedCell ? centsToDollars(lineCents(line.qty, line.unit_price)) : null;
+    return `<tr>
       <td class="po-num">${i + 1}</td>
       <td class="po-qty">${e(line.qty)}</td>
       <td>${e(poPartCell(line))}</td>
-      <td>${e(line.name)}</td>`;
-    if (!priced) return base + "\n    </tr>";
-    if (!lineHasPrice(line)) return base + "\n      <td></td>\n      <td></td>\n    </tr>";
-    const total = centsToDollars(lineCents(line.qty, line.unit_price));
-    return base + `\n      <td style="text-align:right;">${e(formatPoMoney(line.unit_price))}</td>\n      <td style="text-align:right;">${e(formatPoMoney(total))}</td>\n    </tr>`;
+      <td>${e(line.name)}</td>
+      <td style="text-align:right;">${pricedCell ? e(formatPoMoney(line.unit_price)) : ""}</td>
+      <td style="text-align:right;">${pricedCell ? e(formatPoMoney(total)) : ""}</td>
+    </tr>`;
   }).join("");
   let totalCents = 0;
   for (const line of list) {
     if (lineHasPrice(line)) totalCents += lineCents(line.qty, line.unit_price);
   }
-  const priceHead = priced ? "<th>UNIT PRICE</th><th>TOTAL</th>" : "";
-  const priceCols = priced ? '<col style="width:0.95in"><col style="width:0.95in">' : "";
-  const gapCells = priced ? "<td></td><td></td><td></td><td></td><td></td><td></td>" : "<td></td><td></td><td></td><td></td>";
-  const totalRow = priced
-    ? `<tr>
+  const priceCols = '<col style="width:0.95in"><col style="width:0.95in">';
+  const totalRow = `<tr>
           <td></td>
           <td></td>
           <td></td>
@@ -303,9 +402,7 @@ export function poPrintHtml(fields, lines, letterhead, escape) {
           <td></td>
           <td style="text-align:right;"><strong>${e(formatPoMoney(centsToDollars(totalCents)))}</strong></td>
         </tr>
-        `
-    : "";
-  const notesTail = priced ? "\n          <td></td>\n          <td></td>" : "";
+        `;
   const field = (label, value) => `<tr><td class="po-lab">${label}</td><td class="po-val">${value}</td></tr>`;
   return `${poPrintStyle()}
   <div class="po-page">
@@ -320,7 +417,7 @@ export function poPrintHtml(fields, lines, letterhead, escape) {
       <tr>
         <td class="po-side">
           <table class="po-fields">
-            ${field("Date:", e(src.date))}
+            ${field("Date:", e(poPrintDate(src.date)))}
             ${field("Recipient:", e(src.to))}
             ${field("Attn:", e(src.attn))}
             ${field("Project:", e(src.project))}
@@ -336,20 +433,22 @@ export function poPrintHtml(fields, lines, letterhead, escape) {
       </tr>
     </table>
     <div class="po-bar"></div>
-    <p class="po-please">Please process the following order for In-Mar Systems:</p>
+    <p class="po-please">Please process the following order for ${e(companyLabel || "")}:</p>
     <table class="po-items">
       <colgroup><col style="width:0.55in"><col style="width:0.7in"><col style="width:1.65in"><col>${priceCols}</colgroup>
       <thead>
-        <tr><th>ITEM</th><th>QTY.</th><th>PART NO.</th><th>DESCRIPTION</th>${priceHead}</tr>
+        <tr><th>ITEM</th><th>QTY.</th><th>PART NO.</th><th>DESCRIPTION</th><th>UNIT PRICE</th><th>TOTAL</th></tr>
       </thead>
       <tbody>
         ${rows}
-        ${totalRow}<tr class="po-gap">${gapCells}</tr>
+        ${totalRow}<tr class="po-gap"><td></td><td></td><td></td><td></td><td></td><td></td></tr>
         <tr>
           <td></td>
           <td></td>
           <td><strong>Notes:</strong></td>
-          <td class="po-notes">${e(src.notes)}</td>${notesTail}
+          <td class="po-notes">${e(src.notes)}</td>
+          <td></td>
+          <td></td>
         </tr>
       </tbody>
     </table>
@@ -373,7 +472,7 @@ function keptPoLine(line, qty) {
   };
 }
 
-function poNumberSqlMissing(error) {
+function poRpcMissing(error) {
   if (!error) return false;
   const code = String(error.code || "");
   const raw = [error.message, error.details, error.hint, code].filter(Boolean).join(" ");
@@ -385,6 +484,22 @@ function isOneOffLine(line) {
   return !!line && !line.inventory_id && !stockPart(line);
 }
 
+function linkStatusLabel(kind, status) {
+  if (kind === "invoice" && status === "void") return "Void";
+  if (status === "void") return "Cancelled";
+  if (status === "draft" || status === "open") return "Open";
+  if (status === "closed") return "Closed";
+  if (status === "approved") return "Approved";
+  if (status === "sent") return "Sent";
+  if (status === "accepted") return "Accepted";
+  return status || "";
+}
+
+function newPoId() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  return "";
+}
+
 export function installPo() {
   const panel = document.getElementById("po");
   if (!panel) return;
@@ -394,17 +509,56 @@ export function installPo() {
   let lines = [];
   let picked = [];
   let startDate = "";
-  let poPrintBusy = false;
+  let poId = "";
+  let poCompany = "";
+  let companyLocked = false;
+  let poStatus = "";
+  let quoteLink = null;
+  let invoiceLink = null;
+  let poSaveBusy = false;
+  let pickerKind = "";
+  let pickerRows = [];
 
+  function closed() {
+    return poStatus === "closed";
+  }
   function readFields() {
     const out = {};
     for (const f of PO_FIELDS) out[f.key] = $(f.id).value;
     return out;
   }
+  function writeFields(fields) {
+    for (const f of PO_FIELDS) {
+      if ($(f.id)) $(f.id).value = fields[f.key] == null ? "" : fields[f.key];
+    }
+  }
+  function renderCompany() {
+    const lBtn = $("po-company-l");
+    const sBtn = $("po-company-s");
+    const pick = $("po-company-pick");
+    const locked = $("po-company-locked");
+    if (lBtn) lBtn.classList.toggle("company-picked", !companyLocked && poCompany === "L");
+    if (sBtn) sBtn.classList.toggle("company-picked", !companyLocked && poCompany === "S");
+    if (pick) pick.hidden = !!companyLocked;
+    if (locked) {
+      locked.hidden = !companyLocked;
+      locked.textContent = companyLocked ? poCompanyName(poCompany) : "";
+    }
+  }
+  function renderLinks() {
+    const box = $("po-links");
+    if (!box) return;
+    const one = (kind, link) => {
+      if (!link || !link.id) return "";
+      const label = esc(link.number || "—") + " " + esc(linkStatusLabel(kind, link.status));
+      return `<div class="btn-group"><button type="button" class="secondary tap" data-open-link="${kind}" data-link-id="${esc(link.id)}">${label}</button><button type="button" class="secondary tap" data-unlink="${kind}" aria-label="Unlink">×</button></div>`;
+    };
+    box.innerHTML = one("quote", quoteLink) + one("invoice", invoiceLink);
+  }
   function renderLines() {
     $("po-lines").innerHTML = lines.map((line, i) => {
       const vendor = isOneOffLine(line)
-        ? `<label class="po-vendor-lab">Part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Part #" data-vendor="${i}" value="${esc(line.vendor_part_number || "")}"></label>`
+        ? `<label class="po-vendor-lab">Part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Part #" data-vendor="${i}" value="${esc(line.vendor_part_number || "")}"${closed() ? " disabled" : ""}></label>`
         : `<div class="po-hit-pn item-meta">${esc(line.part_number)}</div>`;
       const priceValue = line.unit_price == null || line.unit_price === "" || !Number.isFinite(Number(line.unit_price))
         ? ""
@@ -412,9 +566,9 @@ export function installPo() {
       return `<div class="po-line">
       <div class="po-line-main"><div class="item-title">${esc(line.name)}</div>${vendor}</div>
       <div class="po-line-actions">
-      <input type="text" inputmode="numeric" autocomplete="off" aria-label="Qty" data-qty="${i}" value="${esc(line.qty)}">
-      <input type="text" inputmode="decimal" class="po-price" autocomplete="off" aria-label="Unit price" data-price="${i}" value="${esc(priceValue)}">
-      <button type="button" class="secondary tap" data-remove="${i}" aria-label="Remove">×</button>
+      <input type="text" inputmode="numeric" autocomplete="off" aria-label="Qty" data-qty="${i}" value="${esc(line.qty)}"${closed() ? " disabled" : ""}>
+      <input type="text" inputmode="decimal" class="po-price" autocomplete="off" aria-label="Unit price" data-price="${i}" value="${esc(priceValue)}"${closed() ? " disabled" : ""}>
+      <button type="button" class="secondary tap" data-remove="${i}" aria-label="Remove"${closed() ? " disabled" : ""}>×</button>
       </div>
     </div>`;
     }).join("");
@@ -422,7 +576,7 @@ export function installPo() {
   function renderMatches() {
     const box = $("po-matches");
     const raw = $("po-search").value;
-    if (raw.trim().length < 2) {
+    if (closed() || raw.trim().length < 2) {
       picked = [];
       box.innerHTML = "";
       return;
@@ -435,10 +589,33 @@ export function installPo() {
     }
     box.innerHTML = '<div class="customer-pick">' + found.map((line, i) => poMatchButton(line, i, esc)).join("") + "</div>";
   }
+  function applyLocks() {
+    const off = closed();
+    ["po-search", "po-oneoff-desc", "po-oneoff-qty", "po-oneoff-price", "po-oneoff-add", "po-link-quote", "po-link-invoice", "po-save", "po-to", "po-attn", "po-ship", "po-project", "po-invoice", "po-ref", "po-delivery", "po-thanks", "po-notes", "po-date"].forEach(id => {
+      const el = $(id);
+      if (el) el.disabled = off;
+    });
+    renderCompany();
+    renderLinks();
+  }
+  function hidePicker() {
+    pickerKind = "";
+    pickerRows = [];
+    const box = $("po-picker");
+    if (box) box.hidden = true;
+    if ($("po-picker-q")) $("po-picker-q").value = "";
+    if ($("po-picker-list")) $("po-picker-list").innerHTML = "";
+  }
   function applyStart() {
-    startDate = localPoDate();
+    startDate = shopToday();
+    poId = newPoId();
+    poCompany = "";
+    companyLocked = false;
+    poStatus = "";
+    quoteLink = null;
+    invoiceLink = null;
     const start = poStartValues(startDate);
-    for (const f of PO_FIELDS) $(f.id).value = start[f.key];
+    writeFields(start);
     $("po-number").readOnly = true;
     $("po-search").value = "";
     $("po-oneoff-desc").value = "";
@@ -446,29 +623,192 @@ export function installPo() {
     $("po-oneoff-price").value = "";
     lines = [];
     picked = [];
+    hidePicker();
     renderMatches();
     renderLines();
+    applyLocks();
   }
-  async function takePoNumber() {
+  function pickCompany(code) {
+    if (companyLocked) return;
+    if (code !== "L" && code !== "S") return;
+    const next = poApplyCompany(readFields(), poCompany, code);
+    poCompany = code;
+    $("po-ship").value = next.ship;
+    $("po-invoice").value = next.invoice;
+    renderCompany();
+  }
+  function filteredPickerRows() {
+    const q = String($("po-picker-q").value || "").trim().toLowerCase();
+    if (!q) return pickerRows;
+    return pickerRows.filter(row => {
+      const number = String(row.number || "").toLowerCase();
+      const who = String(row.customer_name || "").toLowerCase();
+      return number.includes(q) || who.includes(q);
+    });
+  }
+  function renderPicker() {
+    const list = $("po-picker-list");
+    const rows = filteredPickerRows();
+    if (!rows.length) {
+      list.innerHTML = '<p class="hint">No matches.</p>';
+      return;
+    }
+    list.innerHTML = '<div class="customer-pick">' + rows.map((row, i) => {
+      const label = esc(row.number || "—") + " " + esc(linkStatusLabel(pickerKind, row.status));
+      const who = row.customer_name ? `<span class="item-meta">${esc(row.customer_name)}</span>` : "";
+      return `<button type="button" class="customer-pick-row" data-pick="${i}"><span class="item-title">${label}</span>${who}</button>`;
+    }).join("") + "</div>";
+  }
+  async function openPicker(kind) {
+    if (closed()) return;
+    if (!shop().requireUser("linking documents")) return;
+    const client = shop().supabaseClient;
+    if (!client) return;
+    pickerKind = kind;
+    $("po-picker-label").textContent = kind === "invoice" ? "Link invoice" : "Link quote";
+    $("po-picker").hidden = false;
+    $("po-picker-q").value = "";
+    $("po-picker-list").innerHTML = '<p class="hint">Loading…</p>';
+    let query = client.from(kind === "invoice" ? "invoices" : "quotes")
+      .select(kind === "invoice" ? "id,number,status,customer_name,quote_id,invoice_date" : "id,number,status,customer_name,quote_date");
+    if (kind === "invoice") query = query.eq("status", "approved").not("number", "is", null).order("invoice_date", { ascending: false });
+    else query = query.in("status", ["draft", "sent", "accepted"]).order("quote_date", { ascending: false });
+    const { data, error } = await query.limit(50);
+    if (pickerKind !== kind) return;
+    if (error) {
+      $("po-picker-list").innerHTML = '<p class="hint">Couldn\'t load — try again</p>';
+      return;
+    }
+    pickerRows = data || [];
+    renderPicker();
+  }
+  async function choosePickerRow(row) {
+    const id = poLinkFromPicker({ type: "tap", id: row && row.id });
+    if (!id) return;
+    if (pickerKind === "quote") {
+      quoteLink = { id, number: row.number || "", status: row.status || "" };
+    } else if (pickerKind === "invoice") {
+      invoiceLink = { id, number: row.number || "", status: row.status || "" };
+      if (!quoteLink && row.quote_id && shop().supabaseClient) {
+        const { data } = await shop().supabaseClient.from("quotes").select("id,number,status").eq("id", row.quote_id).maybeSingle();
+        if (data && data.status !== "void") quoteLink = { id: data.id, number: data.number || "", status: data.status || "" };
+      }
+    }
+    hidePicker();
+    renderLinks();
+  }
+  async function savePo() {
+    if (poSaveBusy) return false;
+    if (closed()) {
+      const number = String($("po-number").value || "").trim();
+      shop().showStatus((number || "This PO") + " is closed. Reopen it to change it.", "error");
+      return false;
+    }
+    if (!shop().requireUser("saving POs")) return false;
+    if (poCompany !== "L" && poCompany !== "S") {
+      shop().showStatus("Pick In-Mar Solutions or In-Mar Systems", "error");
+      return false;
+    }
+    const problem = poSaveProblem(lines);
+    if (problem) {
+      shop().showStatus(problem, "error");
+      return false;
+    }
     const client = shop().supabaseClient;
     if (!client || typeof client.rpc !== "function") {
-      shop().showStatus("PO numbers need the PO SQL step. Nothing was printed.", "error");
-      return "";
+      shop().showStatus("Saving POs needs the PO5 SQL step. Nothing was saved or printed.", "error");
+      return false;
     }
-    const { data, error } = await client.rpc("shop_take_po_number");
-    if (error || data == null || String(data).trim() === "") {
-      if (!error || poNumberSqlMissing(error)) {
-        shop().showStatus("PO numbers need the PO SQL step. Nothing was printed.", "error");
-      } else {
-        shop().showStatus("Couldn't assign a PO number — try again", "error");
+    poSaveBusy = true;
+    try {
+      const { data, error } = await client.rpc("shop_save_po", {
+        p_po_id: poId,
+        p_company: poCompany,
+        p_po: poSaveBody(readFields(), {
+          quoteId: quoteLink && quoteLink.id,
+          invoiceId: invoiceLink && invoiceLink.id
+        }),
+        p_lines: poSaveLines(lines)
+      });
+      if (error || !data) {
+        if (poRpcMissing(error)) shop().showStatus("Saving POs needs the PO5 SQL step. Nothing was saved or printed.", "error");
+        else shop().showStatus(shop().plainDbError(error || { message: "Couldn't save — try again" }, "save"), "error");
+        return false;
       }
-      return "";
+      let saved = data;
+      if (typeof saved === "string") {
+        try { saved = JSON.parse(saved); } catch (e) { saved = null; }
+      }
+      if (!saved || !saved.number) {
+        shop().showStatus("Couldn't save — try again", "error");
+        return false;
+      }
+      $("po-number").value = saved.number;
+      if (saved.company === "L" || saved.company === "S") poCompany = saved.company;
+      companyLocked = true;
+      poStatus = saved.status || "open";
+      renderCompany();
+      applyLocks();
+      shop().showStatus("Saved " + saved.number, "success");
+      return true;
+    } finally {
+      poSaveBusy = false;
+      applyLocks();
     }
-    return String(data).trim();
+  }
+  function printCurrent() {
+    const fields = readFields();
+    const html = poPrintHtml(fields, lines, window.companyBlock(poCompany), s => shop().escapeHtml(s), poCompanyName(poCompany));
+    const banner = document.getElementById("status");
+    if (banner) {
+      banner.textContent = "";
+      banner.className = "status";
+    }
+    window.printDocWindow("In-Mar PO " + (fields.number || ""), html);
+  }
+  function loadRecord(po, poLines, quote, invoice) {
+    const row = po || {};
+    poId = row.id || newPoId();
+    poCompany = row.company === "L" || row.company === "S" ? row.company : "";
+    companyLocked = true;
+    poStatus = row.status || "open";
+    quoteLink = quote && quote.id ? { id: quote.id, number: quote.number || "", status: quote.status || "" } : (row.quote_id ? { id: row.quote_id, number: "", status: "" } : null);
+    invoiceLink = invoice && invoice.id ? { id: invoice.id, number: invoice.number || "", status: invoice.status || "" } : (row.invoice_id ? { id: row.invoice_id, number: "", status: "" } : null);
+    writeFields({
+      number: row.number || "",
+      date: row.po_date || "",
+      to: row.recipient || "",
+      attn: row.attn || "",
+      ship: row.ship_to || "",
+      project: row.project || "",
+      invoice: row.invoice_to || "",
+      ref: row.customer_po || "",
+      delivery: row.delivery_time || "",
+      thanks: row.thanks_name || "",
+      notes: row.notes || ""
+    });
+    $("po-number").readOnly = true;
+    lines = (poLines || []).map(line => ({
+      inventory_id: line.inventory_id || null,
+      part_number: line.part_number || "",
+      name: line.name || "",
+      qty: Number(line.qty) || 1,
+      unit_price: line.unit_price == null || line.unit_price === "" ? null : Number(line.unit_price),
+      vendor_part_number: line.vendor_part_number || ""
+    }));
+    $("po-search").value = "";
+    hidePicker();
+    renderMatches();
+    renderLines();
+    applyLocks();
+    if (typeof window.showPanel === "function") window.showPanel("po");
   }
 
+  $("po-company-l").addEventListener("click", () => pickCompany("L"));
+  $("po-company-s").addEventListener("click", () => pickCompany("S"));
   $("po-search").addEventListener("input", renderMatches);
   $("po-matches").addEventListener("click", e => {
+    if (closed()) return;
     const btn = e.target.closest("[data-add]");
     if (!btn) return;
     const line = picked[Number(btn.getAttribute("data-add"))];
@@ -477,6 +817,7 @@ export function installPo() {
     renderLines();
   });
   $("po-oneoff-add").addEventListener("click", () => {
+    if (closed()) return;
     const result = addOneOffToPoLines(
       lines,
       $("po-oneoff-desc").value,
@@ -495,6 +836,7 @@ export function installPo() {
     renderLines();
   });
   $("po-lines").addEventListener("change", e => {
+    if (closed()) return;
     const vendorInput = e.target.closest("[data-vendor]");
     if (vendorInput) {
       const i = Number(vendorInput.getAttribute("data-vendor"));
@@ -544,50 +886,78 @@ export function installPo() {
     input.value = String(n);
   });
   $("po-lines").addEventListener("click", e => {
+    if (closed()) return;
     const btn = e.target.closest("[data-remove]");
     if (!btn) return;
     lines.splice(Number(btn.getAttribute("data-remove")), 1);
     renderLines();
   });
-  $("po-print").addEventListener("click", async () => {
-    if (poPrintBusy) return;
-    const fields = readFields();
-    const problem = poPrintProblem(fields.number, lines) || poLinesProblem(lines);
-    if (problem) {
-      shop().showStatus(problem, "error");
+  $("po-link-quote").addEventListener("click", () => { openPicker("quote"); });
+  $("po-link-invoice").addEventListener("click", () => { openPicker("invoice"); });
+  $("po-picker-form").addEventListener("submit", e => {
+    e.preventDefault();
+    poLinkFromPicker({ type: "enter", text: $("po-picker-q").value });
+  });
+  $("po-picker-q").addEventListener("input", renderPicker);
+  $("po-picker-list").addEventListener("click", e => {
+    const btn = e.target.closest("[data-pick]");
+    if (!btn) return;
+    const row = filteredPickerRows()[Number(btn.getAttribute("data-pick"))];
+    if (row) choosePickerRow(row);
+  });
+  $("po-links").addEventListener("click", e => {
+    const unlink = e.target.closest("[data-unlink]");
+    if (unlink) {
+      if (closed()) return;
+      if (unlink.getAttribute("data-unlink") === "quote") quoteLink = null;
+      else invoiceLink = null;
+      renderLinks();
       return;
     }
-    poPrintBusy = true;
-    try {
-      let number = String(fields.number || "").trim();
-      if (!number) {
-        if (!shop().requireUser("printing POs")) return;
-        number = await takePoNumber();
-        if (!number) return;
-        $("po-number").value = number;
-      }
-      const printed = readFields();
-      printed.number = number;
-      const html = poPrintHtml(printed, lines, window.companyBlock("S"), s => shop().escapeHtml(s));
-      const banner = document.getElementById("status");
-      if (banner) {
-        banner.textContent = "";
-        banner.className = "status";
-      }
-      window.printDocWindow("In-Mar PO " + number, html);
-    } finally {
-      poPrintBusy = false;
-    }
+    const open = e.target.closest("[data-open-link]");
+    if (!open || typeof window.openFindDoc !== "function") return;
+    window.openFindDoc(open.getAttribute("data-open-link"), open.getAttribute("data-link-id"));
+  });
+  $("po-save").addEventListener("click", () => { savePo(); });
+  $("po-print").addEventListener("click", async () => {
+    if (poSaveBusy) return;
+    const ok = await savePo();
+    if (!ok) return;
+    printCurrent();
   });
   $("po-clear").addEventListener("click", () => {
     const fields = readFields();
-    const number = String(fields.number || "").trim();
-    if (number) {
-      if (!confirm("Clear this PO? It already has number " + number + ". That number won't be reused, and nothing else is saved.")) return;
-    } else if (!poIsPristine(fields, lines, $("po-search").value, startDate)) {
-      if (!confirm("Clear this PO? Nothing is saved, so it can't be brought back.")) return;
-    }
+    const dirty = !poIsPristine(fields, lines, $("po-search").value, startDate) || companyLocked || poCompany || quoteLink || invoiceLink;
+    if (dirty && !confirm("Clear this screen? Saved POs stay saved in Find POs.")) return;
     applyStart();
   });
+  window.openSavedPo = loadRecord;
+  window.printSavedPo = function (po, poLines) {
+    const row = po || {};
+    const fields = {
+      number: row.number || "",
+      date: row.po_date || "",
+      to: row.recipient || "",
+      attn: row.attn || "",
+      ship: row.ship_to || "",
+      project: row.project || "",
+      invoice: row.invoice_to || "",
+      ref: row.customer_po || "",
+      delivery: row.delivery_time || "",
+      thanks: row.thanks_name || "",
+      notes: row.notes || ""
+    };
+    const printed = (poLines || []).map(line => ({
+      inventory_id: line.inventory_id || null,
+      part_number: line.part_number || "",
+      name: line.name || "",
+      qty: line.qty,
+      unit_price: line.unit_price == null || line.unit_price === "" ? null : Number(line.unit_price),
+      vendor_part_number: line.vendor_part_number || ""
+    }));
+    const company = row.company === "L" || row.company === "S" ? row.company : "";
+    const html = poPrintHtml(fields, printed, window.companyBlock(company), s => shop().escapeHtml(s), poCompanyName(company));
+    window.printDocWindow("In-Mar PO " + (fields.number || ""), html);
+  };
   applyStart();
 }

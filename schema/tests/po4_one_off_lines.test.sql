@@ -1,6 +1,6 @@
 -- PO4 one-off line tests. Throwaway Postgres only. No live Supabase. ZZ names only.
 --
--- Load order: the same order as schema/tests/po4_po_numbers.test.sql, then this file.
+-- Load order: the stubs in schema/tests/sv1_save_quote.test.sql, then schema/po5_saved_pos.sql.
 -- Runs inside begin; ... rollback;
 --
 -- Check 7 is a comment, not a Void call. Approve refuses a line that has a

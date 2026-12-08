@@ -120,9 +120,10 @@ test("PO print shows price columns only when a line has a price, and escapes typ
     unit_price: null,
     vendor_part_number: "<b>nope</b>"
   };
-  const stockHtml = poPrintHtml({ number: "", ref: "" }, [stock], "", escape);
-  assert.equal(stockHtml.includes("UNIT PRICE"), false);
-  assert.equal(stockHtml.includes("PO TOTAL"), false);
+  const stockHtml = poPrintHtml({ number: "", ref: "" }, [stock], "", escape, "In-Mar Systems");
+  assert.equal(stockHtml.includes("UNIT PRICE"), true);
+  assert.equal(stockHtml.includes("PO TOTAL"), true);
+  assert.equal(stockHtml.includes("for In-Mar Systems:"), true);
   assert.equal(stockHtml.includes("ZZ-PART"), true);
   assert.equal(stockHtml.includes("nope"), false);
   assert.equal(stockHtml.includes("<b>"), false);
@@ -188,5 +189,7 @@ test("a stock line takes sell_price, and a stock line plus a one-off line total 
   assert.equal(lines[0].qty, 2);
   assert.equal(lines[0].unit_price, 19.99);
   const bare = addPartToPoLines([], { id: "shelf-2", part_number: "ZZ-BARE", name: "ZZ bare" });
-  assert.equal(bare[0].unit_price, 0);
+  assert.equal(bare[0].unit_price, null);
+  const zero = addPartToPoLines([], { id: "shelf-3", part_number: "ZZ-ZERO", name: "ZZ zero", sell_price: 0 });
+  assert.equal(zero[0].unit_price, null);
 });

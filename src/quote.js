@@ -11,6 +11,11 @@ export function findSearchText(raw) {
   return String(raw || '').replace(/[%_\\]/g, '').trim();
 }
 
+export function findLinkedKind(kind) {
+  if (kind === "quote" || kind === "invoice" || kind === "po") return kind;
+  return "";
+}
+
 export function findReprintAllowed(kind, quoteStatus, invoiceStatus, parentStatus) {
   if (kind === 'quote') return quoteStatus !== 'void';
   if (kind === 'invoice') {
@@ -165,10 +170,14 @@ export function assembleFindHits(items, window, cap) {
     if (!item) return;
     if (item.truncated) truncated = true;
     if (!item.row || item.row.id == null || item.row.id === '') return;
-    const kind = item.kind === 'invoice' ? 'invoice' : 'quote';
+    const kind = item.kind === 'invoice' ? 'invoice' : item.kind === 'po' ? 'po' : 'quote';
     const key = kind + ':' + item.row.id;
     if (seen.has(key)) return;
-    const when = kind === 'invoice' ? invoiceFindDate(item.row) : quoteFindDate(item.row);
+    const when = kind === 'invoice'
+      ? invoiceFindDate(item.row)
+      : kind === 'po'
+        ? ymdOnly(item.row.po_date)
+        : quoteFindDate(item.row);
     if (window && (!when || when < window.from || when > window.to)) return;
     seen.add(key);
     rows.push({
@@ -1758,7 +1767,15 @@ export function installQuote() {
       shop().showStatus('Open a saved quote to cancel it', 'error');
       return;
     }
-    if (!confirm(`Cancel ${num}? The number stays. Stock is not put back.`)) return;
+    let poLine = '';
+    try {
+      const linked = await shop().supabaseClient.from('purchase_orders').select('number').eq('quote_id', id).order('number');
+      if (!linked.error && linked.data && linked.data.length) {
+        const nums = linked.data.map(row => row && row.number).filter(Boolean).join(', ');
+        if (nums) poLine = `\nLinked POs stay linked and will show this quote as Cancelled: ${nums}.`;
+      }
+    } catch (e) { poLine = ''; }
+    if (!confirm(`Cancel ${num}? The number stays. Stock is not put back.${poLine}`)) return;
     const { error } = await shop().supabaseClient.from('quotes')
       .update({ status: 'void', updated_at: new Date().toISOString() })
       .eq('id', id);
@@ -2909,6 +2926,10 @@ export function installQuote() {
     return findRowStamp(raw);
   }
 
+  function poListStamp(row) {
+    return findRowStamp(row.po_date);
+  }
+
   function readFindWindow() {
     const fromEl = document.getElementById('find-from');
     const toEl = document.getElementById('find-to');
@@ -2981,8 +3002,37 @@ export function installQuote() {
     return specs;
   }
 
-  async function runFindBuckets(table, columns, specs, pattern) {
-    const columnsToSearch = pattern ? ['number', 'customer_name'] : [null];
+  function poFindSpecs(bounds) {
+    return [
+      (q) => {
+        let next = q;
+        if (bounds.from) next = next.gte('po_date', bounds.from);
+        if (bounds.to) next = next.lte('po_date', bounds.to);
+        return next.order('po_date', { ascending: false });
+      }
+    ];
+  }
+
+  function missingPoTable(error) {
+    const raw = [error && error.message, error && error.details, error && error.hint, error && error.code].filter(Boolean).join(' ');
+    return /purchase_orders|purchase_order_lines|shop_save_po|shop_set_po_status/i.test(raw)
+      && /does not exist|schema cache|could not find|PGRST202|42P01|PGRST205/i.test(raw);
+  }
+
+  async function loadLinkedPos(column, id) {
+    const client = shop().supabaseClient;
+    if (!client || !id) return { rows: [] };
+    const res = await client.from('purchase_orders').select('id,number,status').eq(column, id).order('number');
+    if (res.error) {
+      if (missingPoTable(res.error)) return { missing: true, rows: [] };
+      console.warn(res.error);
+      return { rows: [] };
+    }
+    return { rows: res.data || [] };
+  }
+
+  async function runFindBuckets(table, columns, specs, pattern, searchColumns) {
+    const columnsToSearch = pattern ? (searchColumns || ['number', 'customer_name']) : [null];
     const rows = [];
     let truncated = false;
     for (const spec of specs) {
@@ -3053,7 +3103,7 @@ export function installQuote() {
   }
 
   function openFindKind(kind) {
-    findKind = kind === 'invoice' ? 'invoice' : 'quote';
+    findKind = kind === 'invoice' ? 'invoice' : kind === 'po' ? 'po' : 'quote';
     findSeq += 1;
     findView = null;
     const box = document.getElementById('find-q');
@@ -3074,10 +3124,14 @@ export function installQuote() {
       detail.removeAttribute('aria-busy');
     }
     const title = document.getElementById('find-title');
-    if (title) title.textContent = findKind === 'invoice' ? 'Find invoices' : 'Find quotes';
+    if (title) title.textContent = findKind === 'invoice' ? 'Find invoices' : findKind === 'po' ? 'Find POs' : 'Find quotes';
     const hint = document.getElementById('find-hint');
     if (hint) {
-      const lead = findKind === 'invoice' ? 'Type an invoice number, customer or part.' : 'Type a quote number, customer or part.';
+      const lead = findKind === 'invoice'
+        ? 'Type an invoice number, customer or part.'
+        : findKind === 'po'
+          ? 'Type a PO number, recipient, or customer PO #.'
+          : 'Type a quote number, customer or part.';
       hint.textContent = `${lead} Last 7 days and From–To use Chicago time. An empty search with no dates does not list everything.`;
     }
     if (typeof window.showPanel === 'function') window.showPanel('find');
@@ -3106,7 +3160,10 @@ export function installQuote() {
     const dateWindow = readFindWindow();
     if (!q && !dateWindow) {
       if (seq !== findSeq) return;
-      if (results) results.innerHTML = '<p class="empty">Type a number, customer or part, or pick dates. An empty search with no dates does not list the book.</p>';
+      const emptyLead = findKind === 'po'
+        ? 'Type a PO number, recipient, or customer PO #, or pick dates. An empty search with no dates does not list the book.'
+        : 'Type a number, customer or part, or pick dates. An empty search with no dates does not list the book.';
+      if (results) results.innerHTML = `<p class="empty">${emptyLead}</p>`;
       return;
     }
     if (!shop().supabaseClient) {
@@ -3127,22 +3184,28 @@ export function installQuote() {
       return;
     }
     const pattern = q ? `%${q}%` : '';
-    const kind = findKind === 'invoice' ? 'invoice' : 'quote';
+    const kind = findKind === 'invoice' ? 'invoice' : findKind === 'po' ? 'po' : 'quote';
     const found = kind === 'invoice'
       ? await runFindBuckets('invoices', FIND_INVOICE_LIST_COLS, invoiceFindSpecs(bounds), pattern)
-      : await runFindBuckets('quotes', FIND_QUOTE_LIST_COLS, quoteFindSpecs(bounds), pattern);
+      : kind === 'po'
+        ? await runFindBuckets('purchase_orders', 'id,number,recipient,customer_po,po_date,status', poFindSpecs(bounds), pattern, ['number', 'recipient', 'customer_po'])
+        : await runFindBuckets('quotes', FIND_QUOTE_LIST_COLS, quoteFindSpecs(bounds), pattern);
     if (seq !== findSeq) return;
     if (found.error) {
       console.warn(found.error);
+      if (kind === 'po' && missingPoTable(found.error)) {
+        if (results) results.innerHTML = '<p class="empty">Find POs needs the PO5 SQL step.</p>';
+        return;
+      }
       if (results) results.innerHTML = `<p class="empty">${shop().escapeHtml(shop().plainDbError(found.error, 'load'))}</p>`;
       return;
     }
     const items = [];
-    const stampOf = kind === 'invoice' ? invoiceListStamp : quoteListStamp;
+    const stampOf = kind === 'invoice' ? invoiceListStamp : kind === 'po' ? poListStamp : quoteListStamp;
     found.rows.forEach(row => items.push({ kind, row, stamp: stampOf(row) }));
     if (found.truncated) items.push({ truncated: true });
     let partNote = '';
-    if (q) {
+    if (q && kind !== 'po') {
       const knownIds = new Set();
       found.rows.forEach(row => {
         const id = findDocId(row && row.id);
@@ -3164,7 +3227,7 @@ export function installQuote() {
     const picked = assembleFindHits(items, dateWindow, FIND_LIST_CAP);
     const narrow = picked.capped ? `<p class="hint">${findNarrowCopy(!!dateWindow)}</p>` : '';
     if (!picked.rows.length) {
-      const none = kind === 'invoice' ? 'No invoices match.' : 'No quotes match.';
+      const none = kind === 'invoice' ? 'No invoices match.' : kind === 'po' ? 'No POs match.' : 'No quotes match.';
       if (results) results.innerHTML = `<p class="empty">${none}</p>${narrow}${partNote}`;
       return;
     }
@@ -3172,6 +3235,14 @@ export function installQuote() {
       const row = entry.row;
       const id = findDocId(row.id);
       if (!id) return '';
+      if (entry.kind === 'po') {
+        const who = String(row.recipient || '').split('\n')[0];
+        const label = row.status === 'closed' ? 'Closed' : 'Open';
+        return `<button type="button" class="secondary tap find-hit" onclick="openFindDoc('po','${id}')">
+        <span class="item-title"><span class="item-num">${shop().escapeHtml(row.number || '')}</span> <span class="item-who">${shop().escapeHtml(who || '—')}</span></span>
+        <span class="item-meta">${shop().escapeHtml(row.po_date || '')}${label ? ' · ' + shop().escapeHtml(label) : ''}</span>
+      </button>`;
+      }
       const extra = entry.kind === 'invoice'
         ? `${entry.when || ''} · ${shop().money(Number(row.total) || 0)}`
         : (entry.when || '');
@@ -3189,17 +3260,17 @@ export function installQuote() {
   }
 
   function openFindLinkedDoc(kind, id) {
-    const safeKind = kind === 'invoice' ? 'invoice' : 'quote';
+    const safeKind = findLinkedKind(kind);
     const safe = findDocId(id);
-    if (!safe || !findView || !findDocId(findView.id)) return;
+    if (!safeKind || !safe || !findView || !findDocId(findView.id)) return;
     openFindDoc(safeKind, safe);
   }
 
   function findJumpButton(kind, id, label) {
-    const safeKind = kind === 'invoice' ? 'invoice' : 'quote';
+    const safeKind = findLinkedKind(kind);
     const safe = findDocId(id);
     const text = shop().escapeHtml(label || '—');
-    if (!safe) return text;
+    if (!safeKind || !safe) return text;
     return `<button type="button" class="secondary tap" onclick="openFindLinkedDoc('${safeKind}','${safe}')">${text}</button>`;
   }
 
@@ -3246,7 +3317,15 @@ export function installQuote() {
   async function loadFindDoc(kind, id) {
     const client = shop().supabaseClient;
     if (!client) return { error: { message: "Couldn't load — try again" } };
-    if (kind === 'invoice') return loadFindInvoice(id);
+    if (kind === 'po') return loadFindPo(id);
+    if (kind === 'invoice') {
+      const loaded = await loadFindInvoice(id);
+      if (loaded && !loaded.error && !loaded.missing && loaded.invoice) {
+        const linked = await loadLinkedPos('invoice_id', id);
+        loaded.pos = linked.missing ? null : linked.rows;
+      }
+      return loaded;
+    }
     const { data: quote, error } = await selectFindRow('quotes', FIND_QUOTE_COLS, id);
     if (error) return { error };
     if (!quote) return { missing: true };
@@ -3260,7 +3339,31 @@ export function installQuote() {
       sold = await loadFindInvoice(approved.id);
       if (sold.error) return sold;
     }
-    return { quote, lines: sortFindLines(lines), invoices: invRows || [], sold };
+    const linked = await loadLinkedPos('quote_id', id);
+    return { quote, lines: sortFindLines(lines), invoices: invRows || [], sold, pos: linked.missing ? null : linked.rows };
+  }
+
+  async function loadFindPo(id) {
+    const client = shop().supabaseClient;
+    const res = await client.from('purchase_orders').select('*').eq('id', id).maybeSingle();
+    if (res.error) {
+      if (missingPoTable(res.error)) return { missing: true };
+      return { error: res.error };
+    }
+    if (!res.data) return { missing: true };
+    const lineRes = await client.from('purchase_order_lines').select('*').eq('purchase_order_id', id).order('line_no');
+    if (lineRes.error) return { error: lineRes.error };
+    let quote = null;
+    if (res.data.quote_id) {
+      const q = await client.from('quotes').select('id,number,status').eq('id', res.data.quote_id).maybeSingle();
+      if (!q.error) quote = q.data || null;
+    }
+    let invoice = null;
+    if (res.data.invoice_id) {
+      const inv = await client.from('invoices').select('id,number,status').eq('id', res.data.invoice_id).maybeSingle();
+      if (!inv.error) invoice = inv.data || null;
+    }
+    return { po: res.data, lines: lineRes.data || [], quote, invoice };
   }
 
   function findLoadedState(kind, loaded) {
@@ -3298,10 +3401,109 @@ export function installQuote() {
     </table>`;
   }
 
+  function poStatusWord(status) {
+    return status === 'closed' ? 'Closed' : 'Open';
+  }
+
+  function renderPoFindDetail(loaded) {
+    const detail = document.getElementById('find-detail');
+    const results = document.getElementById('find-results');
+    if (!detail) return;
+    if (results) results.hidden = true;
+    detail.hidden = false;
+    detail.removeAttribute('aria-busy');
+    const po = loaded.po || {};
+    const esc = shop().escapeHtml;
+    const bit = (label, value) => `<div><span style="color:var(--muted);">${label}</span> ${esc(value || '—')}</div>`;
+    const lines = loaded.lines || [];
+    const lineRows = lines.map(line => {
+      const qty = Number(line.qty) || 0;
+      const price = line.unit_price == null ? null : Number(line.unit_price);
+      const amount = price == null ? '' : shop().money(centsToDollars(lineCents(qty, price)));
+      const part = line.part_number || line.vendor_part_number || '';
+      return `<tr>
+        <td>${esc(part)}</td>
+        <td>${esc(line.name || '')}</td>
+        <td>${esc(qty)}</td>
+        <td>${price == null ? '' : shop().money(price)}</td>
+        <td>${amount}</td>
+      </tr>`;
+    }).join('');
+    const quoteBtn = loaded.quote && loaded.quote.id
+      ? findJumpButton('quote', loaded.quote.id, `${loaded.quote.number || '—'} ${linkWord(loaded.quote.status)}`.trim())
+      : '—';
+    const invoiceBtn = loaded.invoice && loaded.invoice.id
+      ? findJumpButton('invoice', loaded.invoice.id, `${loaded.invoice.number || '—'} ${loaded.invoice.status === 'void' ? 'Void' : (loaded.invoice.status || '')}`.trim())
+      : '—';
+    const toggle = po.status === 'closed' ? 'Reopen' : 'Close';
+    detail.innerHTML = `
+      <button type="button" class="secondary tap" onclick="findBack()">Back</button>
+      <div class="info" style="margin-top:0.75rem;">
+        ${bit('PO', po.number)}
+        ${bit('Status', poStatusWord(po.status))}
+        ${bit('Company', po.company === 'L' ? 'In-Mar Solutions' : po.company === 'S' ? 'In-Mar Systems' : '')}
+        ${bit('Date', po.po_date)}
+        ${bit('Recipient', po.recipient)}
+        ${bit('Attn', po.attn)}
+        ${bit('Ship to', po.ship_to)}
+        ${bit('Project', po.project)}
+        ${bit('Invoice to', po.invoice_to)}
+        ${bit('Customer PO #', po.customer_po)}
+        ${bit('Delivery', po.delivery_time)}
+        ${bit('Thank you', po.thanks_name)}
+        <div><span style="color:var(--muted);">Quote</span> ${quoteBtn}</div>
+        <div><span style="color:var(--muted);">Invoice</span> ${invoiceBtn}</div>
+      </div>
+      ${po.notes ? `<div class="notes">${esc(po.notes)}</div>` : ''}
+      <table>
+        <thead><tr><th>Part</th><th>Description</th><th>Qty</th><th>Unit $</th><th>Amount</th></tr></thead>
+        <tbody>${lineRows}</tbody>
+      </table>
+      <div class="btn-group">
+        <button type="button" class="tap" id="find-po-open">Open</button>
+        <button type="button" class="secondary tap" id="find-po-reprint">Reprint</button>
+        <button type="button" class="secondary tap" id="find-po-status">${toggle}</button>
+      </div>`;
+    const openBtn = document.getElementById('find-po-open');
+    if (openBtn) openBtn.addEventListener('click', () => {
+      if (typeof window.openSavedPo === 'function') window.openSavedPo(po, lines, loaded.quote, loaded.invoice);
+    });
+    const reprintBtn = document.getElementById('find-po-reprint');
+    if (reprintBtn) reprintBtn.addEventListener('click', () => {
+      if (typeof window.printSavedPo === 'function') window.printSavedPo(po, lines);
+    });
+    const statusBtn = document.getElementById('find-po-status');
+    if (statusBtn) statusBtn.addEventListener('click', () => { setPoStatusFromFind(po); });
+  }
+
+  function linkWord(status) {
+    if (status === 'void') return 'Cancelled';
+    if (status === 'draft') return 'Open';
+    if (status === 'approved') return 'Approved';
+    if (status === 'sent') return 'Sent';
+    if (status === 'accepted') return 'Accepted';
+    return status || '';
+  }
+
+  async function setPoStatusFromFind(po) {
+    if (!po || !shop().requireUser('changing POs')) return;
+    const next = po.status === 'closed' ? 'open' : 'closed';
+    const { error } = await shop().supabaseClient.rpc('shop_set_po_status', { p_po_id: po.id, p_status: next });
+    if (error) {
+      shop().showStatus(shop().plainDbError(error, 'save'), 'error');
+      return;
+    }
+    await openFindDoc('po', po.id);
+  }
+
   function renderFindDetail(kind, loaded) {
     const detail = document.getElementById('find-detail');
     const results = document.getElementById('find-results');
     if (!detail) return;
+    if (kind === 'po') {
+      renderPoFindDetail(loaded);
+      return;
+    }
     detail.removeAttribute('aria-busy');
     if (results) results.hidden = true;
     detail.hidden = false;
@@ -3366,6 +3568,7 @@ export function installQuote() {
       ${loaded.invoice && loaded.invoice.notes ? `<div class="notes">${shop().escapeHtml(loaded.invoice.notes)}</div>` : ''}
       ${renderFindLines(lines)}
       ${kind === 'quote' && (loaded.invoices || []).length ? `<div class="btn-group" style="margin-top:0.65rem;">${(loaded.invoices || []).map(row => findJumpButton('invoice', row && row.id, `${row && row.number || '—'} ${findStatusLabel('invoice', row && row.status)}`.trim())).join('')}</div>` : ''}
+      ${loaded.pos && loaded.pos.length ? `<div class="info"><div><span style="color:var(--muted);">POs</span></div><div class="btn-group">${loaded.pos.map(row => findJumpButton('po', row && row.id, `${row && row.number || '—'} ${poStatusWord(row && row.status)}`.trim())).join('')}</div></div>` : ''}
       ${voidedLine ? `<p>${shop().escapeHtml(voidedLine)}</p>` : ''}
       ${note ? `<p class="hint">${shop().escapeHtml(note)}</p>` : ''}
       ${readOnlyNote ? `<p class="hint">${shop().escapeHtml(readOnlyNote)}</p>` : ''}
@@ -3538,7 +3741,7 @@ export function installQuote() {
   async function openFindDoc(kind, id, opts) {
     const fromHistory = !!(opts && opts.fromHistory);
     if (fromHistory && typeof window.showPanel === 'function') window.showPanel('find', { fromHistory: true });
-    if (kind !== 'quote' && kind !== 'invoice') {
+    if (kind !== 'quote' && kind !== 'invoice' && kind !== 'po') {
       showFindResults();
       return;
     }
@@ -3566,7 +3769,7 @@ export function installQuote() {
     }
     if (loaded.missing) {
       showFindResults();
-      shop().showStatus(safeKind === 'invoice' ? 'Invoice not found' : 'Quote not found', 'error');
+      shop().showStatus(safeKind === 'invoice' ? 'Invoice not found' : safeKind === 'po' ? 'PO not found' : 'Quote not found', 'error');
       return;
     }
     findView = { kind: safeKind, id: safe, loaded };
@@ -3647,6 +3850,14 @@ export function installQuote() {
     if (!findView) return;
     const viewAtStart = findView;
     const loaded = await loadFindDoc(viewAtStart.kind, viewAtStart.id);
+    if (viewAtStart.kind === 'po') {
+      if (!loaded || loaded.error || loaded.missing || !loaded.po) {
+        shop().showStatus(loaded && loaded.error ? shop().plainDbError(loaded.error, 'load') : 'PO not found', 'error');
+        return;
+      }
+      if (typeof window.printSavedPo === 'function') window.printSavedPo(loaded.po, loaded.lines || []);
+      return;
+    }
     if (findView !== viewAtStart) return;
     if (!loaded || loaded.error) {
       shop().showStatus(shop().plainDbError(loaded && loaded.error, 'load'), 'error');

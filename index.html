@@ -616,6 +616,7 @@
       <div class="find-home-row">
         <button type="button" class="find-home-tile tap" onclick="openFindKind('quote')">Find Quotes</button>
         <button type="button" class="find-home-tile tap" onclick="openFindKind('invoice')">Find Invoices</button>
+        <button type="button" class="find-home-tile tap" onclick="openFindKind('po')">Find POs</button>
       </div>
       <div class="value-cards" id="value-summary"></div>
       <p class="hint">Tap a tile to open it.</p>
@@ -1403,7 +1404,7 @@ notify pgrst, 'reload schema';</pre>
         panel: (st && safeView(st.panel)) || shopPanel,
         depth: (st && st.depth) || 0
       };
-      if (st && (st.kind === 'quote' || st.kind === 'invoice')) next.kind = st.kind;
+      if (st && (st.kind === 'quote' || st.kind === 'invoice' || st.kind === 'po')) next.kind = st.kind;
       if (st && st.id) next.id = st.id;
       shopHistoryState = next;
       updateShopBack();
