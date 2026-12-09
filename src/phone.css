@@ -1,0 +1,190 @@
+/* Phone layout. Screen rules only, except the date control, which is not a print layout. */
+
+input[type="date"], input[type="datetime-local"], input[type="time"] {
+  -webkit-appearance: none; appearance: none;
+  display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+  text-align: left; min-height: 48px;
+}
+input[type="date"]::-webkit-date-and-time-value,
+input[type="datetime-local"]::-webkit-date-and-time-value,
+input[type="time"]::-webkit-date-and-time-value { text-align: left; min-height: 1.5em; }
+input[type="date"]::-webkit-datetime-edit { padding: 0; }
+
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+  width: 0;
+  height: 0;
+}
+.pw-field.has-clear input { padding-right: 3.25rem; }
+.search-clear { font-size: 1.25rem; line-height: 1; }
+
+.item-title,
+.item-who,
+.lc-name,
+.po-line,
+.po-line-main,
+.find-hit,
+.customer-pick-row,
+#quotes-list td,
+#quote-lines,
+#quote-lines table,
+#quote-lines td,
+#quote-lines strong {
+  min-width: 0;
+  max-width: 100%;
+}
+#quote-lines strong { overflow-wrap: anywhere; display: inline; }
+#label-checklist label,
+#label-checklist label > span { min-width: 0; max-width: 100%; }
+#label-checklist strong {
+  display: block;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+.item-title,
+.item-who,
+.lc-name,
+.find-hit .item-who,
+.customer-pick-row .item-title,
+#quotes-list .item-who,
+.po-line .item-title {
+  overflow-wrap: anywhere;
+}
+.item-num,
+code.item-num,
+.lc-pn,
+.lc-pn-text,
+.lc-qty,
+.lc-unit,
+.lc-amt,
+.lc-bit,
+.po-amount,
+.po-op,
+th {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.item-num,
+code.item-num,
+.lc-pn,
+.lc-pn-text,
+.lc-qty,
+.lc-unit,
+.lc-amt,
+.lc-bit,
+.po-amount,
+.po-op {
+  white-space: nowrap;
+}
+.lc-qty,
+.lc-unit,
+.lc-amt,
+.lc-bit,
+.po-amount {
+  font-variant-numeric: tabular-nums;
+}
+
+#po .po-line {
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 0.65rem;
+  min-width: 0;
+  max-width: 100%;
+}
+#po .po-line-head { display: flex; justify-content: flex-end; min-width: 0; }
+#po .po-line-main { min-width: 0; max-width: 100%; }
+#po .po-pn {
+  white-space: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+#po .po-line-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  margin-top: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+#po .po-line-actions input {
+  flex: 1 1 44px;
+  min-width: 44px;
+  width: auto;
+  margin: 0;
+}
+#po .po-line-actions input.po-price {
+  flex: 1 1 44px;
+  min-width: 44px;
+  width: auto;
+}
+#po .po-remove { min-width: 44px; min-height: 44px; }
+
+table.line-cards { width: 100%; border-collapse: collapse; }
+table.line-cards th { white-space: nowrap; }
+table.line-cards td.lc-math { display: none; }
+#find-detail table.line-cards { table-layout: auto; }
+#find-detail table.line-cards th,
+#find-detail table.line-cards td.lc-pn,
+#find-detail table.line-cards td.lc-qty,
+#find-detail table.line-cards td.lc-unit,
+#find-detail table.line-cards td.lc-amt {
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: nowrap;
+}
+#find-detail table.line-cards td.lc-name { overflow-wrap: anywhere; min-width: 0; }
+
+@media screen and (max-width: 720px) {
+  .order-box { padding-left: 0; padding-right: 0; }
+}
+@media screen and (max-width: 640px) {
+  .adj-filters { flex-direction: column; align-items: stretch; }
+  .adj-filters > div { width: 100%; min-width: 0; flex: 1 1 auto; }
+
+  table.line-cards,
+  table.line-cards tbody { display: block; width: 100%; }
+  table.line-cards thead { display: none; }
+  table.line-cards tr {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.2rem;
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 0.65rem 0.75rem;
+    margin: 0 0 0.65rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  table.line-cards td {
+    display: block;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+  table.line-cards td.lc-qty,
+  table.line-cards td.lc-unit,
+  table.line-cards td.lc-amt { display: none; }
+  table.line-cards td.lc-math { display: block; white-space: normal; }
+  table.line-cards .lc-pn { overflow-x: auto; max-width: 100%; }
+  table.line-cards .lc-name { overflow-wrap: anywhere; }
+
+  #po .po-line-actions input { min-width: 0; }
+}
+
+@media (max-width: 520px) {
+  .tab,
+  .tab-row-quote .tab { font-size: 0.88rem; }
+}
+@media (max-width: 430px) {
+  .tab,
+  .tab-row-quote .tab { font-size: 0.68rem; padding-left: 0.04rem; padding-right: 0.04rem; }
+}

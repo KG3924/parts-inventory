@@ -2,6 +2,7 @@
 
 import { centsToDollars, lineCents, oneOffDescriptionProblem, parseUnitPrice, wholeQtyProblem } from "./doc-defaults.js";
 import { shopToday } from "./quote.js";
+import { suggestIsClosed } from "./search-clear.js";
 
 function shop() {
   const api = window.InmarShop;
@@ -41,6 +42,123 @@ export function poLinkFromPicker(input) {
   if (!input || input.type !== "tap") return null;
   const id = String(input.id || "").trim();
   return id || null;
+}
+
+const INVOICE_PICK_SELECT = "id,number,status,customer_name,quote_id,invoice_date";
+const QUOTE_PICK_SELECT = "id,number,status,customer_name,quote_date";
+
+function linkedDoc(link) {
+  return link && link.id ? link : null;
+}
+
+export function linkPickerPlan(kind, quoteLink, invoiceLink) {
+  const quote = linkedDoc(quoteLink);
+  const invoice = linkedDoc(invoiceLink);
+  if (kind === "invoice") {
+    if (quote) {
+      const number = quote.number || "Q-…";
+      return {
+        kind: "invoice",
+        emptyMessage: "No approved invoice for " + number + " yet.",
+        sections: [
+          { table: "invoices", select: INVOICE_PICK_SELECT, status: "approved", numberNotNull: true, quoteId: quote.id, order: "invoice_date", limit: 50, heading: "", tag: "" },
+          { table: "invoices", select: INVOICE_PICK_SELECT, status: "approved", numberNotNull: true, quoteId: null, order: "invoice_date", limit: 50, heading: "Invoices with no quote", tag: "no quote" }
+        ]
+      };
+    }
+    return {
+      kind: "invoice",
+      emptyMessage: "No matches.",
+      sections: [
+        { table: "invoices", select: INVOICE_PICK_SELECT, status: "approved", numberNotNull: true, order: "invoice_date", limit: 50, heading: "", tag: "" }
+      ]
+    };
+  }
+  if (invoice && invoice.quote_id) {
+    if (invoice.quote_status === "void") {
+      const invNum = invoice.number || "I-…";
+      const qNum = invoice.quote_number || "Q-…";
+      return {
+        kind: "quote",
+        blocked: true,
+        emptyMessage: invNum + " belongs to " + qNum + " , which is cancelled. Unlink the invoice to pick a different quote.",
+        sections: []
+      };
+    }
+    return {
+      kind: "quote",
+      emptyMessage: "No matches.",
+      sections: [
+        { table: "quotes", select: QUOTE_PICK_SELECT, id: invoice.quote_id, limit: 1, heading: "", tag: "" }
+      ]
+    };
+  }
+  return {
+    kind: "quote",
+    emptyMessage: "No matches.",
+    sections: [
+      { table: "quotes", select: QUOTE_PICK_SELECT, statuses: ["draft", "sent", "accepted"], order: "quote_date", limit: 50, heading: "", tag: "" }
+    ]
+  };
+}
+
+export async function loadLinkPicker(client, plan) {
+  const sections = [];
+  for (const spec of (plan && plan.sections) || []) {
+    let query = client.from(spec.table).select(spec.select);
+    if (spec.statuses) query = query.in("status", spec.statuses);
+    if (spec.status) query = query.eq("status", spec.status);
+    if (spec.numberNotNull) query = query.not("number", "is", null);
+    if (Object.prototype.hasOwnProperty.call(spec, "quoteId")) {
+      query = spec.quoteId ? query.eq("quote_id", spec.quoteId) : query.is("quote_id", null);
+    }
+    if (spec.id) query = query.eq("id", spec.id);
+    if (spec.order) query = query.order(spec.order, { ascending: false });
+    const { data, error } = await query.limit(spec.limit || 50);
+    if (error) return { error, sections };
+    sections.push({ heading: spec.heading || "", tag: spec.tag || "", rows: data || [] });
+  }
+  return { sections };
+}
+
+export function linkPickerHtml(sections, escape) {
+  const esc = typeof escape === "function" ? escape : (s => String(s == null ? "" : s));
+  const blocks = [];
+  (sections || []).forEach((section, sectionIndex) => {
+    const rows = section.rows || [];
+    if (!rows.length) return;
+    if (section.heading) blocks.push(`<div class="customer-pick-head">${esc(section.heading)}</div>`);
+    blocks.push(rows.map((row, i) => {
+      const label = esc(row.number || "—") + " " + esc(row.statusLabel || "");
+      const who = row.customer_name ? `<span class="item-meta">${esc(row.customer_name)}</span>` : "";
+      const tag = section.tag ? `<span class="badge">${esc(section.tag)}</span>` : "";
+      return `<button type="button" class="customer-pick-row" data-section="${sectionIndex}" data-pick="${i}"><span class="item-title">${label}</span>${tag}${who}</button>`;
+    }).join(""));
+  });
+  if (!blocks.length) return "";
+  return `<div class="customer-pick">${blocks.join("")}</div>`;
+}
+
+export function poLineCardHtml(line, index, escape, amountText, locked) {
+  const esc = typeof escape === "function" ? escape : (s => String(s == null ? "" : s));
+  const off = locked ? " disabled" : "";
+  const vendor = !line || (!line.inventory_id && !String(line.part_number || "").trim())
+    ? `<label class="po-vendor-lab">Part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Part #" data-vendor="${index}" value="${esc(line && line.vendor_part_number || "")}"${off}></label>`
+    : `<div class="po-pn item-meta">${esc(line.part_number || "")}</div>`;
+  const priceValue = !line || line.unit_price == null || line.unit_price === "" || !Number.isFinite(Number(line.unit_price))
+    ? ""
+    : Number(line.unit_price).toFixed(2);
+  return `<div class="po-line">
+      <div class="po-line-head"><button type="button" class="secondary tap po-remove" data-remove="${index}" aria-label="Remove"${off}>Remove</button></div>
+      <div class="po-line-main"><div class="item-title">${esc(line && line.name || "")}</div>${vendor}</div>
+      <div class="po-line-actions">
+      <input type="text" inputmode="numeric" autocomplete="off" aria-label="Qty" data-qty="${index}" value="${esc(line ? line.qty : "")}"${off}>
+      <span class="po-op">×</span>
+      <input type="text" inputmode="decimal" class="po-price" autocomplete="off" aria-label="Unit price" data-price="${index}" value="${esc(priceValue)}"${off}>
+      <span class="po-op">=</span>
+      <span class="po-amount" data-amount="${index}">${esc(amountText)}</span>
+      </div>
+    </div>`;
 }
 
 export const PO_FIELDS = [
@@ -237,7 +355,7 @@ export function poPanelHtml() {
   <p id="po-company-locked" class="hint" hidden></p>
   ${fields}
   <label for="po-search">Add a part</label>
-  <input type="search" id="po-search" autocomplete="off" placeholder="Type 2 or more letters of the name or part number">
+  <input type="search" id="po-search" name="po-part-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Type 2 or more letters of the name or part number">
   <div id="po-matches" aria-live="polite"></div>
   <div class="po-oneoff" id="po-oneoff">
     <label>Add a one-off line</label>
@@ -256,7 +374,7 @@ export function poPanelHtml() {
   <div id="po-picker" hidden>
     <form id="po-picker-form">
       <label for="po-picker-q" id="po-picker-label">Link</label>
-      <input type="search" id="po-picker-q" autocomplete="off" placeholder="Filter the list">
+      <input type="search" id="po-picker-q" name="po-link-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Filter the list">
     </form>
     <div id="po-picker-list"></div>
   </div>
@@ -517,7 +635,8 @@ export function installPo() {
   let invoiceLink = null;
   let poSaveBusy = false;
   let pickerKind = "";
-  let pickerRows = [];
+  let pickerSections = [];
+  let pickerEmptyMessage = "No matches.";
 
   function closed() {
     return poStatus === "closed";
@@ -555,27 +674,29 @@ export function installPo() {
     };
     box.innerHTML = one("quote", quoteLink) + one("invoice", invoiceLink);
   }
+  function amountFor(qty, price) {
+    const n = poQtyOrNull(qty);
+    const parsed = parseUnitPrice(price);
+    if (n == null || !parsed || parsed.problem || parsed.price == null) return "—";
+    return shop().money(centsToDollars(lineCents(n, parsed.price)));
+  }
   function renderLines() {
     $("po-lines").innerHTML = lines.map((line, i) => {
-      const vendor = isOneOffLine(line)
-        ? `<label class="po-vendor-lab">Part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Part #" data-vendor="${i}" value="${esc(line.vendor_part_number || "")}"${closed() ? " disabled" : ""}></label>`
-        : `<div class="po-hit-pn item-meta">${esc(line.part_number)}</div>`;
-      const priceValue = line.unit_price == null || line.unit_price === "" || !Number.isFinite(Number(line.unit_price))
-        ? ""
-        : Number(line.unit_price).toFixed(2);
-      return `<div class="po-line">
-      <div class="po-line-main"><div class="item-title">${esc(line.name)}</div>${vendor}</div>
-      <div class="po-line-actions">
-      <input type="text" inputmode="numeric" autocomplete="off" aria-label="Qty" data-qty="${i}" value="${esc(line.qty)}"${closed() ? " disabled" : ""}>
-      <input type="text" inputmode="decimal" class="po-price" autocomplete="off" aria-label="Unit price" data-price="${i}" value="${esc(priceValue)}"${closed() ? " disabled" : ""}>
-      <button type="button" class="secondary tap" data-remove="${i}" aria-label="Remove"${closed() ? " disabled" : ""}>×</button>
-      </div>
-    </div>`;
+      const amount = lineHasPrice(line)
+        ? shop().money(centsToDollars(lineCents(line.qty, line.unit_price)))
+        : "—";
+      return poLineCardHtml(line, i, esc, amount, closed());
     }).join("");
   }
   function renderMatches() {
     const box = $("po-matches");
-    const raw = $("po-search").value;
+    const search = $("po-search");
+    if (suggestIsClosed(search)) {
+      picked = [];
+      box.innerHTML = "";
+      return;
+    }
+    const raw = search.value;
     if (closed() || raw.trim().length < 2) {
       picked = [];
       box.innerHTML = "";
@@ -600,7 +721,8 @@ export function installPo() {
   }
   function hidePicker() {
     pickerKind = "";
-    pickerRows = [];
+    pickerSections = [];
+    pickerEmptyMessage = "No matches.";
     const box = $("po-picker");
     if (box) box.hidden = true;
     if ($("po-picker-q")) $("po-picker-q").value = "";
@@ -637,27 +759,37 @@ export function installPo() {
     $("po-invoice").value = next.invoice;
     renderCompany();
   }
-  function filteredPickerRows() {
+  function pickerEmpty(message) {
+    const list = $("po-picker-list");
+    list.textContent = "";
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = message || "No matches.";
+    list.appendChild(p);
+  }
+  function filteredSections() {
     const q = String($("po-picker-q").value || "").trim().toLowerCase();
-    if (!q) return pickerRows;
-    return pickerRows.filter(row => {
-      const number = String(row.number || "").toLowerCase();
-      const who = String(row.customer_name || "").toLowerCase();
-      return number.includes(q) || who.includes(q);
+    return pickerSections.map(section => {
+      const rows = (section.rows || []).filter(row => {
+        if (!q) return true;
+        const number = String(row.number || "").toLowerCase();
+        const who = String(row.customer_name || "").toLowerCase();
+        return number.includes(q) || who.includes(q);
+      }).map(row => ({ ...row, statusLabel: linkStatusLabel(pickerKind, row.status) }));
+      return { heading: section.heading, tag: section.tag, rows };
     });
   }
   function renderPicker() {
     const list = $("po-picker-list");
-    const rows = filteredPickerRows();
-    if (!rows.length) {
-      list.innerHTML = '<p class="hint">No matches.</p>';
+    const sections = filteredSections();
+    const any = sections.some(section => section.rows.length);
+    const typed = String($("po-picker-q").value || "").trim();
+    if (!any) {
+      const loaded = pickerSections.some(section => (section.rows || []).length);
+      pickerEmpty(loaded || typed ? "No matches." : (pickerEmptyMessage || "No matches."));
       return;
     }
-    list.innerHTML = '<div class="customer-pick">' + rows.map((row, i) => {
-      const label = esc(row.number || "—") + " " + esc(linkStatusLabel(pickerKind, row.status));
-      const who = row.customer_name ? `<span class="item-meta">${esc(row.customer_name)}</span>` : "";
-      return `<button type="button" class="customer-pick-row" data-pick="${i}"><span class="item-title">${label}</span>${who}</button>`;
-    }).join("") + "</div>";
+    list.innerHTML = linkPickerHtml(sections, esc);
   }
   async function openPicker(kind) {
     if (closed()) return;
@@ -665,21 +797,36 @@ export function installPo() {
     const client = shop().supabaseClient;
     if (!client) return;
     pickerKind = kind;
+    pickerSections = [];
+    pickerEmptyMessage = "No matches.";
     $("po-picker-label").textContent = kind === "invoice" ? "Link invoice" : "Link quote";
     $("po-picker").hidden = false;
     $("po-picker-q").value = "";
     $("po-picker-list").innerHTML = '<p class="hint">Loading…</p>';
-    let query = client.from(kind === "invoice" ? "invoices" : "quotes")
-      .select(kind === "invoice" ? "id,number,status,customer_name,quote_id,invoice_date" : "id,number,status,customer_name,quote_date");
-    if (kind === "invoice") query = query.eq("status", "approved").not("number", "is", null).order("invoice_date", { ascending: false });
-    else query = query.in("status", ["draft", "sent", "accepted"]).order("quote_date", { ascending: false });
-    const { data, error } = await query.limit(50);
+    let invoiceForPlan = invoiceLink;
+    if (kind === "quote" && invoiceLink && invoiceLink.quote_id) {
+      const { data } = await client.from("quotes").select("id,number,status").eq("id", invoiceLink.quote_id).maybeSingle();
+      invoiceForPlan = {
+        ...invoiceLink,
+        quote_number: data && data.number || "",
+        quote_status: data && data.status || ""
+      };
+    }
     if (pickerKind !== kind) return;
-    if (error) {
+    const plan = linkPickerPlan(kind, quoteLink, invoiceForPlan);
+    pickerEmptyMessage = plan.emptyMessage || "No matches.";
+    if (plan.blocked) {
+      pickerSections = [];
+      pickerEmpty(plan.emptyMessage);
+      return;
+    }
+    const loaded = await loadLinkPicker(client, plan);
+    if (pickerKind !== kind) return;
+    if (loaded.error) {
       $("po-picker-list").innerHTML = '<p class="hint">Couldn\'t load — try again</p>';
       return;
     }
-    pickerRows = data || [];
+    pickerSections = loaded.sections || [];
     renderPicker();
   }
   async function choosePickerRow(row) {
@@ -688,7 +835,7 @@ export function installPo() {
     if (pickerKind === "quote") {
       quoteLink = { id, number: row.number || "", status: row.status || "" };
     } else if (pickerKind === "invoice") {
-      invoiceLink = { id, number: row.number || "", status: row.status || "" };
+      invoiceLink = { id, number: row.number || "", status: row.status || "", quote_id: row.quote_id || null };
       if (!quoteLink && row.quote_id && shop().supabaseClient) {
         const { data } = await shop().supabaseClient.from("quotes").select("id,number,status").eq("id", row.quote_id).maybeSingle();
         if (data && data.status !== "void") quoteLink = { id: data.id, number: data.number || "", status: data.status || "" };
@@ -773,7 +920,9 @@ export function installPo() {
     companyLocked = true;
     poStatus = row.status || "open";
     quoteLink = quote && quote.id ? { id: quote.id, number: quote.number || "", status: quote.status || "" } : (row.quote_id ? { id: row.quote_id, number: "", status: "" } : null);
-    invoiceLink = invoice && invoice.id ? { id: invoice.id, number: invoice.number || "", status: invoice.status || "" } : (row.invoice_id ? { id: row.invoice_id, number: "", status: "" } : null);
+    invoiceLink = invoice && invoice.id
+      ? { id: invoice.id, number: invoice.number || "", status: invoice.status || "", quote_id: invoice.quote_id || null }
+      : (row.invoice_id ? { id: row.invoice_id, number: "", status: "", quote_id: null } : null);
     writeFields({
       number: row.number || "",
       date: row.po_date || "",
@@ -814,7 +963,10 @@ export function installPo() {
     const line = picked[Number(btn.getAttribute("data-add"))];
     if (!line) return;
     lines = addPartToPoLines(lines, line);
+    $("po-search").value = "";
+    $("po-search").blur();
     renderLines();
+    renderMatches();
   });
   $("po-oneoff-add").addEventListener("click", () => {
     if (closed()) return;
@@ -834,6 +986,19 @@ export function installPo() {
     $("po-oneoff-qty").value = "1";
     $("po-oneoff-price").value = "";
     renderLines();
+  });
+  $("po-lines").addEventListener("input", e => {
+    const qtyInput = e.target.closest("[data-qty]");
+    const priceInput = e.target.closest("[data-price]");
+    const input = qtyInput || priceInput;
+    if (!input) return;
+    const i = Number(input.getAttribute(qtyInput ? "data-qty" : "data-price"));
+    const row = input.closest(".po-line");
+    if (!row) return;
+    const qty = row.querySelector("[data-qty]");
+    const price = row.querySelector("[data-price]");
+    const amount = row.querySelector("[data-amount]");
+    if (amount) amount.textContent = amountFor(qty && qty.value, price && price.value);
   });
   $("po-lines").addEventListener("change", e => {
     if (closed()) return;
@@ -902,7 +1067,8 @@ export function installPo() {
   $("po-picker-list").addEventListener("click", e => {
     const btn = e.target.closest("[data-pick]");
     if (!btn) return;
-    const row = filteredPickerRows()[Number(btn.getAttribute("data-pick"))];
+    const section = filteredSections()[Number(btn.getAttribute("data-section"))];
+    const row = section && section.rows[Number(btn.getAttribute("data-pick"))];
     if (row) choosePickerRow(row);
   });
   $("po-links").addEventListener("click", e => {

@@ -443,6 +443,14 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `src/main.js` | Loads the quote and Customers screens |
 | `src/quote.js` | Quote, packing list, invoice, and Find behavior |
 | `src/po.js` | Purchase orders. Save gives the number (P-L or P-S). Print saves first. Recipient, company letterhead, one-off Part # in PART NO. A stock line starts at a sell price above 0, otherwise the price box is blank. Find POs, Open/Closed, one quote and one invoice link. Does not change stock. |
+| `src/phone.css` | Shared phone layout: date inputs, line cards, tab bar, long-name wrapping, search clear button |
+| `src/print-sheet.js` | In-page print sheet (Close, Print, Share PDF on documents). No `window.open` |
+| `src/pdf-share.js` | Share PDF via html2canvas and jsPDF, loaded only when a document sheet opens |
+| `src/line-cards.js` | Find detail line markup (table on a wide screen, cards on a phone) |
+| `src/label-css.js` | Moves label `@page` and body rules onto the print sheet without changing the label strings |
+| `src/label-fit.js` | Brother label name sizing, copied from the old print window |
+| `src/search-clear.js` | Clear button and attributes for every search box |
+| `tests/phone/` | Playwright WebKit phone checks. `npm run test:phone`. Not part of `npm test` |
 | `src/quote-markup.js` | Quote screen HTML |
 | `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/` |
 | `package.json` | `npm run dev` / `npm run build` |

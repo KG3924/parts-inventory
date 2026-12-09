@@ -1,0 +1,47 @@
+  function packingListDocumentHtml(inv, lines, quoteNumber) {
+    const rows = (lines || []).map(line => `<tr>
+      <td style="font-family:monospace;font-size:12px;">${shop().escapeHtml(line.part_number || '')}</td>
+      <td>${shop().escapeHtml(line.name || '')}</td>
+      <td style="text-align:center;font-weight:700;">${shop().escapeHtml(line.qty == null ? '' : String(line.qty))}</td>
+    </tr>`).join('');
+    const ship = String(inv.ship_to || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    const shipBlock = ship
+      ? `<div style="font-size:13px;font-weight:500;color:#64748b;">Ship to:</div>
+    <div style="font-weight:400;color:#1e293b;font-size:${shipToFontPx(ship)}px;line-height:1.3;white-space:pre-line;overflow-wrap:anywhere;">${shop().escapeHtml(ship)}</div>`
+      : '';
+    const pouchTitle = `<div style="font-weight:700;font-size:18px;line-height:18px;color:#1e3a5f;margin:0 0 8px;">PACKING LIST</div>`;
+    const fromQuote = quoteNumber
+      ? `<div style="font-size:13px;"><span style="font-weight:500;color:#64748b;">From quote:</span> <span style="font-weight:400;color:#1e293b;">${shop().escapeHtml(quoteNumber)}</span></div>`
+      : '';
+    return `
+    <div style="position:relative;box-sizing:border-box;height:2.94in;border-bottom:2px solid #1e3a5f;padding-bottom:16px;margin-bottom:20px;">
+  <div style="width:3.4in;max-width:3.4in;">
+    <div>${companyBlock(inv.company)}</div>
+    <div class="doc-title">PACKING LIST</div>
+    <div><strong>Date:</strong> ${shop().escapeHtml(inv.invoice_date || '')}</div>
+  </div>
+  <div style="position:absolute;left:4.6in;top:0;width:2.4in;height:2.5in;box-sizing:border-box;">
+    ${pouchTitle}
+    ${shipBlock}
+    <div style="margin-top:8px;font-size:13px;"><span style="font-weight:500;color:#64748b;">Invoice #:</span> <span style="font-weight:400;color:#1e293b;">${shop().escapeHtml(inv.number || '')}</span></div>
+    ${fromQuote}
+  </div>
+    </div>
+    <div class="info">
+  <div><span>Customer / consignee:</span> ${shop().escapeHtml(inv.customer_name) || '—'}</div>
+  <div><span>Project:</span> ${shop().escapeHtml(inv.project) || '—'}</div>
+  <div><span>Prepared By:</span> ${shop().escapeHtml(inv.prepared_by) || '—'}</div>
+  <div><span>FOB / ship point:</span> ${shop().escapeHtml(inv.fob_point) || '—'}</div>
+    </div>
+    <p class="legal">Contents only — not a quote or invoice.</p>
+    <table>
+  <thead><tr><th>Part #</th><th>Description</th><th style="text-align:center;">Qty shipped</th></tr></thead>
+  <tbody>${rows}</tbody>
+    </table>
+    <div style="display:flex;gap:40px;margin-top:36px;">
+  <div style="flex:1;border-top:1px solid #94a3b8;padding-top:6px;font-size:12px;color:#475569;">Packed by / date</div>
+  <div style="flex:1;border-top:1px solid #94a3b8;padding-top:6px;font-size:12px;color:#475569;">Received by / date — contents checked</div>
+    </div>
+    <div class="footer">Check contents on receipt.${letterheadName(inv.company)}</div>`;
+  }
+

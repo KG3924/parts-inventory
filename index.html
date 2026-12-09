@@ -155,12 +155,11 @@
     #po textarea { resize: vertical; font: inherit; }
     #po .po-line { margin-bottom: 0.75rem; }
     #po .po-line-main { min-width: 0; }
-    #po .po-line-actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.35rem; }
-    #po .po-line-actions input { width: 4.5rem; flex: 0 0 4.5rem; margin: 0; }
+    #po .po-line-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.35rem; min-width: 0; }
+    #po .po-line-actions input { margin: 0; flex: 1 1 44px; min-width: 44px; }
     #po .po-oneoff { margin: 0.75rem 0 0.25rem; }
     #po .po-vendor-lab { display: block; width: 100%; margin-top: 0.25rem; font-size: 0.85rem; color: var(--muted); font-weight: 400; }
     #po .po-line input.po-vendor { display: block; width: 100%; box-sizing: border-box; margin: 0.15rem 0 0; }
-    #po .po-line-actions input.po-price { width: 5.75rem; flex: 0 0 5.75rem; }
     #po .po-hit { display: block; font-weight: 600; }
     #po .po-hit-pn { display: block; color: var(--muted); font-size: 0.85rem; font-weight: 400; margin: 0; }
     .barcode-preview { text-align: center; padding: 1rem; background: white; border-radius: 8px; margin: 0.75rem 0; }
@@ -382,12 +381,15 @@
     .scan-match-row .mp { font-size: 0.9rem; color: var(--muted); }
     @media (max-width: 520px) {
       .stats { grid-template-columns: repeat(2, 1fr); }
-      .tab { font-size: 0.88rem; padding: 0.4rem 0.1rem; }
+      .tab, .tab-row-quote .tab { font-size: 0.88rem; padding: 0.4rem 0.1rem; }
+    }
+    @media (max-width: 430px) {
+      .tab, .tab-row-quote .tab { font-size: 0.68rem; padding-left: 0.04rem; padding-right: 0.04rem; }
     }
     @media (max-width: 380px) {
       .tabs { padding-left: 0.3rem; padding-right: 0.3rem; gap: 0.25rem; }
       .tab-row { gap: 0.2rem; }
-      .tab { font-size: 0.82rem; padding: 0.4rem 0.05rem; }
+      .tab, .tab-row-quote .tab { font-size: 0.68rem; padding: 0.35rem 0.02rem; }
     }
     /* BUG-037: on a phone each Inventory part is a card (name on top, Qty / Value / Status, then the buttons). Computer layout unchanged. */
     @media (max-width: 640px) {
@@ -493,18 +495,16 @@
     .inv-name .item-title { margin-bottom: 0.05rem; }
     .customer-pick-row .item-title { display: inline; }
     @media (max-width: 720px) {
+      .order-box { padding-left: 0; padding-right: 0; border-left: 0; border-right: 0; }
       .row { flex-direction: column; }
       .row > * { flex: 1 1 auto; min-width: 0; width: 100%; }
       input, select, textarea { max-width: 100%; }
-      input[type="date"], input[type="datetime-local"], input[type="time"] {
-        min-width: 0; width: 100%;
-      }
       #quote-lines { overflow-x: visible; max-width: 100%; }
       #quote-lines table, #quote-lines tbody { display: block; width: 100%; }
       #quote-lines thead { display: none; }
       #quote-lines tr {
         display: grid;
-        grid-template-columns: minmax(4.5rem, 0.75fr) minmax(7rem, 1.25fr) 48px;
+        grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr) 48px;
         gap: 0.35rem 0.5rem;
         align-items: start;
         padding: 0.75rem 0;
@@ -629,8 +629,8 @@
         <button type="button" class="secondary tap" onclick="shopBack()">Back</button>
         <h2 id="find-title">Find quotes</h2>
         <form id="find-form" action="#">
-          <label for="find-q">Number, customer or part</label>
-          <input id="find-q" type="search" autocomplete="off" enterkeyhint="search">
+          <label for="find-q" id="find-q-label">Number, customer or part</label>
+          <input id="find-q" name="find-lookup" type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
           <div class="row">
             <div>
               <label for="find-from">From</label>
@@ -658,7 +658,7 @@
           <span id="home-filter-label" style="color:var(--muted);"></span>
           <button type="button" class="secondary tap" onclick="clearHomeFilter()">Clear filter</button>
         </div>
-        <input type="search" id="search" placeholder="Search name, part #, barcode, source, category, location..." oninput="renderTable()">
+        <input type="search" id="search" name="inventory-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search name, part #, barcode, source, category, location..." oninput="renderTable()">
         <div class="filter-row">
           <div class="filter-row-label">Source</div>
           <div id="source-filters" class="source-filters"></div>
@@ -888,7 +888,7 @@
         <div class="row">
           <div>
             <label>Part # or name</label>
-            <input type="search" id="price-hist-q" placeholder="Optional filter" oninput="renderPriceHistory()">
+            <input type="search" id="price-hist-q" name="price-history-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Optional filter" oninput="renderPriceHistory()">
           </div>
         </div>
         <div class="btn-group" style="margin-bottom:0.75rem;">
@@ -929,7 +929,7 @@
         <p class="hint">QR opens this app to the part. Name/part # can change later without reprinting.</p>
         
         <div style="margin-bottom:0.75rem;">
-          <input type="search" id="label-search" placeholder="Filter parts..." oninput="populateLabelList()" style="margin-bottom:0.5rem;">
+          <input type="search" id="label-search" name="label-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Filter parts..." oninput="populateLabelList()" style="margin-bottom:0.5rem;">
           <div class="btn-group" style="margin-bottom:0.5rem;">
             <button class="secondary" onclick="selectAllLabels(true)">Select All Visible</button>
             <button class="secondary" onclick="selectAllLabels(false)">Clear</button>
@@ -970,6 +970,7 @@
         <p class="hint">At least 8 characters. They save it again on their phone.</p>
         <label for="pw-who">Person</label>
         <select id="pw-who"></select>
+        <form id="pw-form" autocomplete="off" onsubmit="return false">
         <label for="pw-new">New password</label>
         <div class="pw-field">
           <input type="password" id="pw-new" autocomplete="new-password" minlength="8">
@@ -983,6 +984,7 @@
         <div class="btn-group">
           <button type="button" onclick="setStaffPassword()">Set password</button>
         </div>
+        </form>
         <p class="hint" id="pw-status"></p>
         <hr style="border-color:var(--border); margin:1.25rem 0;">
         <h2>Backup</h2>
@@ -1048,7 +1050,7 @@
         <hr style="border-color:var(--border); margin:1.25rem 0;">
         <h2 style="font-size:0.95rem;">Database setup (run once in Supabase SQL Editor)</h2>
         <p class="hint">Columns and tables only. Shop access is signed-in users. Do not add open policies.</p>
-        <pre id="category-sql" style="font-size:0.65rem;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:0.65rem;overflow:auto;white-space:pre-wrap;max-height:240px;">-- Do not add "allow all" or anon policies. Shop access is signed-in only.
+        <pre id="category-sql" style="font-size:0.75rem;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:0.65rem;overflow:auto;white-space:pre-wrap;max-height:240px;">-- Do not add "allow all" or anon policies. Shop access is signed-in only.
 -- The lock already lives in schema/auth_lock_after_merge.sql (already applied on live).
 -- Inventory extras
 alter table inventory add column if not exists category text;
@@ -1507,6 +1509,12 @@ notify pgrst, 'reload schema';</pre>
     }
 
     window.addEventListener('popstate', (e) => {
+      if (window.printSheetIsOpen && window.printSheetIsOpen()) {
+        window.closePrintSheet();
+        history.pushState(currentHistoryState(), '', viewUrl(currentPanelName()));
+        updateShopBack();
+        return;
+      }
       if (document.body.classList.contains('auth-locked') || !window.__shopEntered) return;
       const st = e.state || {};
       if (skipLeaveConfirm) skipLeaveConfirm = false;
@@ -2965,18 +2973,13 @@ notify pgrst, 'reload schema';</pre>
         showStatus('Generate a report first', 'error');
         return;
       }
-      const html = `<!DOCTYPE html><html><head><title>Inventory Adjustments</title>
-        <style>body{font-family:system-ui,sans-serif;font-size:12px;padding:16px;}
+      const body = `<style>body{font-family:system-ui,sans-serif;font-size:12px;padding:16px;}
         table{width:100%;border-collapse:collapse;} th,td{border:1px solid #ccc;padding:6px;text-align:left;}
-        th{background:#f1f5f9;}</style></head><body>
+        th{background:#f1f5f9;}</style>
         <h1>Inventory Adjustment Report</h1>
-        <p>Generated ${new Date().toLocaleString()} · ${lastAdjustmentRows.length} rows</p>
-        ${document.getElementById('adj-report-table').innerHTML}
-        <script>window.onload=function(){window.print();}<\/script>
-</body></html>`;
-      const w = window.open('', '_blank');
-      w.document.write(html);
-      w.document.close();
+        <p>Generated ${escapeHtml(new Date().toLocaleString())} · ${lastAdjustmentRows.length} rows</p>
+        ${document.getElementById('adj-report-table').innerHTML}`;
+      window.printDocWindow('Inventory Adjustments', body, { plain: true });
     }
 
     function showItemFormError(msg) {
@@ -4051,86 +4054,24 @@ notify pgrst, 'reload schema';</pre>
         bodyHtml = pages.join('');
       }
 
-      const htmlDoc = `<!DOCTYPE html>
-<html><head>
-<meta charset="UTF-8">
-<title>QR Labels ${isBrother ? 'Brother DK-1201' : 'Letter 8/sheet'}</title>
-<style>${isBrother ? brotherCss : paperCss}</style>
-</head><body>
-${bodyHtml}
-<script>
-  function fitDkLabelName(nameEl) {
-    if (!nameEl || !nameEl.parentElement) return;
-    var box = nameEl.parentElement;
-    var w = box.clientWidth, h = box.clientHeight;
-    if (w < 8 || h < 8) return;
-    nameEl.style.margin = '0';
-    nameEl.style.padding = '0';
-    nameEl.style.fontWeight = '700';
-    nameEl.style.lineHeight = '1.12';
-    nameEl.style.overflow = 'hidden';
-    nameEl.style.display = 'block';
-    nameEl.style.wordBreak = 'break-word';
-    var minPx = 13, maxPx = Math.min(28, Math.floor(h / 1.12));
-    function fits(px, lines) {
-      nameEl.style.fontSize = px + 'px';
-      nameEl.style.whiteSpace = lines === 1 ? 'nowrap' : 'normal';
-      var lh = px * 1.12;
-      if (nameEl.scrollWidth > w + 1) return false;
-      if (nameEl.scrollHeight > h + 1) return false;
-      if (nameEl.scrollHeight > lh * lines + 2) return false;
-      return true;
-    }
-    function bestFor(lines) {
-      var lo = minPx, hi = maxPx, best = minPx, i, mid;
-      for (i = 0; i < 18; i++) {
-        mid = (lo + hi) / 2;
-        if (fits(mid, lines)) { best = mid; lo = mid; }
-        else hi = mid;
-      }
-      return best;
-    }
-    var one = bestFor(1), two = bestFor(2);
-    if (one >= two && one >= 16) {
-      nameEl.style.whiteSpace = 'nowrap';
-      nameEl.style.fontSize = one + 'px';
-    } else {
-      nameEl.style.whiteSpace = 'normal';
-      nameEl.style.fontSize = two + 'px';
-    }
-  }
-  function sizeThenPrint() {
-    var nodes = document.querySelectorAll('.dk-name');
-    for (var i = 0; i < nodes.length; i++) fitDkLabelName(nodes[i]);
-    window.focus();
-    window.print();
-  }
-  var imgs = Array.prototype.slice.call(document.images || []);
-  if (!imgs.length) { setTimeout(sizeThenPrint, 200); }
-  else {
-    var left = imgs.length;
-    function done(){ left--; if (left <= 0) setTimeout(sizeThenPrint, 150); }
-    imgs.forEach(function(img){
-      if (img.complete) done();
-      else { img.onload = done; img.onerror = done; }
-    });
-    setTimeout(sizeThenPrint, 2500);
-  }
-<\/script>
-</body></html>`;
-
-      const w = window.open('', '_blank');
-      if (!w) {
-        showStatus('Pop-up blocked — allow pop-ups to print labels', 'error');
-        return;
-      }
-      w.document.write(htmlDoc);
-      w.document.close();
-      showStatus(
-        isBrother
-          ? `Printing ${items.length} QR label(s) — set scale to 100% / Actual size (not Fit to Page)`
-          : `Printing ${items.length} shelf QR label(s) — ${Math.ceil(items.length / 8)} letter page(s); scale 100%`,
-        'success'
+      const rawCss = isBrother ? brotherCss : paperCss;
+      const parts = window.splitLabelCss(rawCss);
+      const pageCount = Math.max(1, Math.ceil(items.length / (isBrother ? 1 : 8)));
+      const note = isBrother
+        ? 'Set scale to 100% / Actual size (not Fit to Page)'
+        : 'Letter, ' + pageCount + ' page(s); scale 100%';
+      window.openPrintSheet(
+        'QR Labels ' + (isBrother ? 'Brother DK-1201' : 'Letter 8/sheet'),
+        bodyHtml,
+        {
+          kind: 'labels',
+          css: parts.shadowCss,
+          wrapperCss: parts.wrapperCss,
+          pageCss: parts.pageCss,
+          note: note,
+          screenMode: isBrother ? 'brother' : 'paper',
+          ready: root => window.prepareLabelSheet(root)
+        }
       );
     }
 
@@ -4458,8 +4399,36 @@ ${bodyHtml}
       showStatus(msg, 'success');
     }
 
+    function lockShop() {
+      document.body.classList.add('auth-locked');
+      const form = document.getElementById('login-form');
+      if (form) {
+        form.hidden = false;
+        form.inert = false;
+      }
+      ['login-email', 'login-password', 'login-btn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = false;
+      });
+      const show = document.querySelector('#login-form .pw-toggle');
+      if (show) show.disabled = false;
+    }
+
     async function enterShop() {
       document.body.classList.remove('auth-locked');
+      const form = document.getElementById('login-form');
+      if (form) {
+        form.hidden = true;
+        form.inert = true;
+      }
+      const pw = document.getElementById('login-password');
+      if (pw) pw.value = '';
+      ['login-email', 'login-password', 'login-btn'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+      });
+      const show = document.querySelector('#login-form .pw-toggle');
+      if (show) show.disabled = true;
       updateUserUI();
       if (window.InmarAuth) InmarAuth.fillStaffSelect(document.getElementById('pw-who'));
       if (!isConfigured) return;
@@ -4509,7 +4478,7 @@ ${bodyHtml}
     };
     if (window.InmarAuth) {
       InmarAuth.bindLoginForm(() => { enterShop(); });
-      InmarAuth.restore().then((ok) => { if (ok) enterShop(); });
+      InmarAuth.restore().then((ok) => { if (ok) enterShop(); else lockShop(); }).catch(() => { lockShop(); });
     }
   </script>
   <script type="module" src="/src/main.js"></script>

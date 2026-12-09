@@ -5,9 +5,15 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/*.mjs"
+    "test": "node --test tests/*.mjs",
+    "test:phone": "npm run build && node tests/phone/phone.test.mjs"
   },
   "devDependencies": {
+    "playwright": "^1.65.2",
     "vite": "^6.3.5"
+  },
+  "dependencies": {
+    "html2canvas": "1.4.1",
+    "jspdf": "4.2.1"
   }
 }

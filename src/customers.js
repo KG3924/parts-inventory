@@ -3,6 +3,8 @@
 // and open read-only. The database still owns the rules: one name per customer (capitals and
 // extra spaces don't count), no "Cash sale" customer, and who may mark In QuickBooks.
 
+import { suggestIsClosed } from "./search-clear.js";
+
 function shop() {
   const api = window.InmarShop;
   if (!api) throw new Error("Shop is not ready");
@@ -75,7 +77,7 @@ export const customersMarkup = `
 <div class="card" id="cust-list-view">
   <h2>Customers</h2>
   <label for="cust-search">Find a customer</label>
-  <input type="search" id="cust-search" autocomplete="off" placeholder="Type 2 or more letters of the name">
+  <input type="search" id="cust-search" name="customer-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Type 2 or more letters of the name">
   <div id="cust-results" aria-live="polite"></div>
 </div>
 <div class="card" id="cust-form-view" hidden>
@@ -164,6 +166,11 @@ export function installCustomers() {
   }
   async function runSearch() {
     clearTimeout(searchTimer);
+    if (suggestIsClosed($("cust-search"))) {
+      results = [];
+      $("cust-results").innerHTML = "";
+      return;
+    }
     const q = $("cust-search").value.trim();
     const seq = ++searchSeq;
     if (q.length < 2) { results = []; renderResults("short"); return; }
@@ -299,7 +306,10 @@ export function installCustomers() {
     const row = ev.target.closest("button.customer-pick-row");
     if (!row) return;
     const r = results[Number(row.dataset.i)];
-    if (r) openCustomer(r.id);
+    if (!r) return;
+    $("cust-search").value = "";
+    $("cust-search").blur();
+    openCustomer(r.id);
   });
   $("cust-qb").addEventListener("click", ev => {
     if (ev.target.closest("#cust-mark-qb-systems")) markInQb("qb_status_systems");
