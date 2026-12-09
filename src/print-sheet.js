@@ -336,12 +336,22 @@ export function openPrintSheet(title, bodyHtml, opts) {
           return;
         }
         if (result.download && result.file) {
+          if (share.url) {
+            try { URL.revokeObjectURL(share.url); } catch (e) { /* ignore */ }
+            share.url = "";
+          }
           const url = URL.createObjectURL(result.file);
           share.url = url;
           const link = document.createElement("a");
           link.href = url;
           link.download = result.file.name;
           link.textContent = "Save PDF (" + result.file.name + ")";
+          link.addEventListener("click", () => {
+            setTimeout(() => {
+              try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+              if (share.url === url) share.url = "";
+            }, 1500);
+          });
           msg.hidden = false;
           msg.textContent = "";
           msg.appendChild(link);

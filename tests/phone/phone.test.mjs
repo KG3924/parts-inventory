@@ -595,44 +595,100 @@ async function main() {
         window.__shareMeta = { text: data.text, url: data.url, title: data.title };
       };
     });
-    const rows = Array.from({ length: 80 }, (_, i) => `<tr><td style="padding:10px">ZZ-PART-${i}</td><td style="padding:10px">ZZ widget ${i}</td></tr>`).join("");
-    await page.evaluate((html) => window.printDocWindow("In-Mar PO P-L00042", html), `<table><thead><tr><th>Part #</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>`);
-    page.on("console", msg => { const t = msg.text(); if (t.startsWith("pdf:")) console.log(t); });
-    await page.click("#print-sheet button:text('Share PDF')");
-    const shareState = await page.waitForFunction(() => {
-      const msg = document.querySelector(".print-sheet-msg");
-      const text = msg && !msg.hidden ? msg.textContent : "";
-      if (window.__shared && window.__shared.length) return "shared";
-      if (text) return text;
-      return false;
-    }, null, { timeout: 25000 }).then(h => h.jsonValue()).catch(async () => {
-      return page.evaluate(() => ({
-        buttons: [...document.querySelectorAll("#print-sheet button")].map(b => b.textContent + (b.disabled ? " off" : "")),
-        msg: document.querySelector(".print-sheet-msg") && document.querySelector(".print-sheet-msg").textContent
-      }));
-    });
-    console.log("share state", JSON.stringify(shareState));
-    if (shareState !== "shared") check(false, "share " + JSON.stringify(shareState));
-    else {
-    const pdf = await page.evaluate(async () => {
-      const file = window.__shared[0];
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let binary = "";
-      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-      return { name: file.name, type: file.type, head: binary.slice(0, 5), b64: btoa(binary), meta: window.__shareMeta };
-    });
-    check(pdf.type === "application/pdf" && pdf.head === "%PDF-" && pdf.name === "In-Mar-PO-P-L00042.pdf", "share file " + pdf.name + " " + pdf.head);
-    check(pdf.meta.text == null && pdf.meta.url == null, "share extra " + JSON.stringify(pdf.meta));
-    const pdfPath = "/tmp/po6-share.pdf";
-    writeFileSync(pdfPath, Buffer.from(pdf.b64, "base64"));
-    const info = execFileSync("pdfinfo", [pdfPath], { encoding: "utf8" });
-    console.log(info);
-    check(/Page size:\s+612 x 792 pts/.test(info), "pdf page size");
-    const pages = Number((info.match(/Pages:\s+(\d+)/) || [])[1]);
-    console.log("pdf pages", pages);
-    check(pages >= 1, "pdf pages " + pages);
+    async function shareTable(rowCount, draft) {
+      const last = "ZZ-LAST-" + rowCount;
+      const bodyRows = Array.from({ length: rowCount }, (_, i) => {
+        const label = i === rowCount - 1 ? last : "ZZ-ROW-" + (i + 1);
+        return `<tr><td style="padding:8px">${label}</td><td style="padding:8px">ZZ widget</td></tr>`;
+      }).join("");
+      const stamp = draft ? '<div class="draft-stamp">DRAFT</div>' : "";
+      await page.evaluate(() => { if (window.closePrintSheet) window.closePrintSheet(); window.__shared = []; });
+      await page.evaluate((html) => window.printDocWindow("In-Mar PO P-L00042", html), stamp + `<table><tbody>${bodyRows}</tbody></table>`);
+      await page.click("#print-sheet button:text('Share PDF')");
+      const shareState = await page.waitForFunction(() => {
+        const msg = document.querySelector(".print-sheet-msg");
+        const text = msg && !msg.hidden ? msg.textContent : "";
+        if (window.__shared && window.__shared.length) return "shared";
+        if (text) return text;
+        return false;
+      }, null, { timeout: 180000 }).then(h => h.jsonValue());
+      if (shareState !== "shared") return { shareState, pages: 0, lastOnLast: false, stamped: [] };
+      const b64 = await page.evaluate(async () => {
+        const file = window.__shared[0];
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = "";
+        const step = 0x8000;
+        for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+        return { b64: btoa(binary), name: file.name, type: file.type, head: String.fromCharCode(...bytes.slice(0, 5)), meta: window.__shareMeta };
+      });
+      const pdfPath = "/tmp/po6-" + rowCount + (draft ? "-draft" : "") + ".pdf";
+      writeFileSync(pdfPath, Buffer.from(b64.b64, "base64"));
+      const info = execFileSync("pdfinfo", [pdfPath], { encoding: "utf8" });
+      const pages = Number((info.match(/Pages:\s+(\d+)/) || [])[1] || 0);
+      const dir = "/tmp/po6-" + rowCount + (draft ? "-draft" : "");
+      execFileSync("rm", ["-rf", dir]);
+      execFileSync("mkdir", ["-p", dir]);
+      execFileSync("pdftoppm", ["-png", "-r", "40", pdfPath, dir + "/p"]);
+      execFileSync("pdftoppm", ["-png", "-r", "120", "-f", String(pages), "-l", String(pages), pdfPath, dir + "/last"]);
+      const { readdirSync } = await import("node:fs");
+      const lastPng = readdirSync(dir).filter(name => name.startsWith("last-") && name.endsWith(".png")).sort().pop();
+      const ocr = execFileSync("tesseract", [dir + "/" + lastPng, "stdout", "--psm", "6"], { encoding: "utf8" });
+      const flat = String(ocr).toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const want = last.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const stamped = [];
+      if (draft) {
+        const pngs = readdirSync(dir).filter(name => name.startsWith("p-") && name.endsWith(".png")).sort();
+        for (const name of pngs) {
+          const hit = execFileSync("python3", ["-c", `
+import struct, zlib, sys
+def paeth(a,b,c):
+    p=a+b-c
+    pa,pb,pc=abs(p-a),abs(p-b),abs(p-c)
+    if pa<=pb and pa<=pc: return a
+    if pb<=pc: return b
+    return c
+data=open(sys.argv[1],'rb').read(); pos=8; w=h=None; bpp=4; idat=b''
+while pos<len(data):
+    n=struct.unpack('>I', data[pos:pos+4])[0]
+    typ=data[pos+4:pos+8]; chunk=data[pos+8:pos+8+n]; pos+=12+n
+    if typ==b'IHDR':
+        w,h=struct.unpack('>II', chunk[:8])
+        bpp = 4 if chunk[9] == 6 else 3
+    elif typ==b'IDAT': idat+=chunk
+    elif typ==b'IEND': break
+raw=zlib.decompress(idat); stride=w*bpp; i=0; prev=bytearray(stride); red=0
+for y in range(h):
+    filt=raw[i]; i+=1; row=bytearray(raw[i:i+stride]); i+=stride
+    for x in range(stride):
+        left=row[x-bpp] if x>=bpp else 0; up=prev[x]; upleft=prev[x-bpp] if x>=bpp else 0
+        if filt==1: row[x]=(row[x]+left)&255
+        elif filt==2: row[x]=(row[x]+up)&255
+        elif filt==3: row[x]=(row[x]+((left+up)//2))&255
+        elif filt==4: row[x]=(row[x]+paeth(left,up,upleft))&255
+    prev=row
+    for x in range(0, stride, bpp * 4):
+        if row[x] > row[x+1] + 12 and row[x] > row[x+2] + 12: red += 1
+print(red)
+`, dir + "/" + name], { encoding: "utf8" });
+          stamped.push(Number(hit.trim()) > 20);
+        }
+      }
+      return { shareState, pages, lastOnLast: flat.includes(want), name: b64.name, type: b64.type, head: b64.head, meta: b64.meta, letter: /Page size:\s+612 x 792 pts/.test(info), stamped };
     }
-    await page.evaluate(() => window.closePrintSheet());
+    const forty = await shareTable(40, true);
+    console.log("pdf 40", JSON.stringify({ pages: forty.pages, last: forty.lastOnLast, stamped: forty.stamped, state: forty.shareState }));
+    check(forty.shareState === "shared" && forty.type === "application/pdf" && forty.head === "%PDF-", "share 40 " + forty.shareState);
+    check(forty.letter, "letter 40");
+    check(forty.meta && forty.meta.text == null && forty.meta.url == null, "share extra 40");
+    check(forty.pages === 2, "pdf pages 40 " + forty.pages);
+    check(forty.lastOnLast, "last row of 40 on last page");
+    check(forty.stamped.length === forty.pages && forty.stamped.every(Boolean), "draft stamp pages " + forty.stamped.join(","));
+    const many = await shareTable(160, false);
+    console.log("pdf 160", JSON.stringify({ pages: many.pages, last: many.lastOnLast, state: many.shareState }));
+    check(many.shareState === "shared", "share 160 " + many.shareState);
+    check(many.pages === 7, "pdf pages 160 " + many.pages);
+    check(many.lastOnLast, "last row of 160 on last page");
+    await page.evaluate(() => window.closePrintSheet && window.closePrintSheet());
 
     await show(page, "labels");
     await page.evaluate(() => {

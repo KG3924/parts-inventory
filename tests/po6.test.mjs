@@ -60,7 +60,7 @@ const { findSearchLabel, installQuote } = await import("../src/quote.js");
 installQuote();
 const { lineCardsHtml } = await import("../src/line-cards.js");
 const { splitLabelCss } = await import("../src/label-css.js");
-const { safePdfName, pdfPageBreaks, deliverPdfFile, cleanupShareState, PDF_MAKE_FAIL, PDF_SHARE_FAIL, PDF_STANDALONE_HINT, PDF_READY, canvasLooksBlank } = await import("../src/pdf-share.js");
+const { safePdfName, pdfPageBreaks, deliverPdfFile, cleanupShareState, makePdfBlob, PDF_MAKE_FAIL, PDF_SHARE_FAIL, PDF_STANDALONE_HINT, PDF_READY, canvasLooksBlank, rejectBlankPage, stripDraftStamp } = await import("../src/pdf-share.js");
 const { documentFrameCss } = await import("../src/print-sheet.js");
 
 const Q = "11111111-1111-4111-8111-111111111111";
@@ -338,6 +338,18 @@ test("share flow fallbacks", async () => {
     }
   };
   assert.equal(canvasLooksBlank(canvas), true);
+  assert.throws(() => rejectBlankPage(canvas), (err) => err && err.name === "BlankCanvas");
+  const ink = {
+    width: 4,
+    height: 4,
+    getContext() {
+      return { getImageData() { return { data: [0, 0, 0, 255] }; } };
+    }
+  };
+  rejectBlankPage(ink);
+  const stamped = stripDraftStamp('<div class="draft-stamp">DRAFT</div><p>ZZ line</p>');
+  assert.equal(stamped.includes("draft-stamp"), false);
+  assert.equal(stamped.includes("ZZ line"), true);
   assert.equal(PDF_MAKE_FAIL.includes("Couldn't make the PDF"), true);
   assert.equal(PDF_READY, "PDF ready — tap to share");
 });
@@ -403,5 +415,79 @@ test("pdf libraries are imported only inside pdf-share.js", () => {
     } else {
       assert.equal(/jspdf|html2canvas/i.test(text), false, file);
     }
+  }
+});
+
+test("a blank later page throws", async () => {
+  const prevCreate = document.createElement;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevHook = globalThis.__html2canvasOverride;
+  const jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdABmX/9k=";
+  function canvasFor(data) {
+    const canvas = {
+      width: 8,
+      height: 8,
+      _data: data,
+      style: {},
+      getContext() {
+        return {
+          canvas,
+          getImageData() { return { data: canvas._data }; },
+          drawImage(src) { if (src && src._data) canvas._data = src._data; },
+          fillRect() {}, save() {}, restore() {}, translate() {}, rotate() {},
+          measureText() { return { width: 40 }; },
+          strokeRect() {}, fillText() {}, setTransform() {}, reset() {}
+        };
+      },
+      toDataURL() { return jpeg; }
+    };
+    return canvas;
+  }
+  const ink = new Uint8ClampedArray([0, 0, 0, 255]);
+  const white = new Uint8ClampedArray([255, 255, 255, 255]);
+  const opts = [];
+  globalThis.__html2canvasOverride = async (_el, options) => {
+    opts.push(options);
+    return canvasFor(opts.length === 1 ? ink : white);
+  };
+  globalThis.requestAnimationFrame = (fn) => { fn(); return 0; };
+  document.createElement = (tag) => {
+    const name = String(tag || "").toLowerCase();
+    if (name === "canvas") return canvasFor(white);
+    if (name === "iframe") {
+      const wrap = {
+        scrollHeight: 2000,
+        getBoundingClientRect() { return { top: 0, height: 2000, bottom: 2000, width: 700 }; },
+        children: [],
+        querySelectorAll() { return []; }
+      };
+      return {
+        style: {},
+        setAttribute() {},
+        remove() {},
+        contentDocument: {
+          images: [],
+          open() {}, write() {}, close() {},
+          querySelector() { return wrap; }
+        }
+      };
+    }
+    return prevCreate(tag);
+  };
+  try {
+    await assert.rejects(
+      () => makePdfBlob({ css: "", innerHtml: "<p>ZZ line</p>", state: { canvases: [] } }),
+      (err) => err && err.name === "BlankCanvas"
+    );
+    assert.equal(opts.length, 2);
+    assert.equal(opts[0].foreignObjectRendering, false);
+    assert.equal(opts[1].foreignObjectRendering, false);
+    assert.ok(opts[1].y > 0);
+  } finally {
+    document.createElement = prevCreate;
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevHook === undefined) delete globalThis.__html2canvasOverride;
+    else globalThis.__html2canvasOverride = prevHook;
   }
 });

@@ -59,30 +59,110 @@ export function pdfPageBreaks(bottoms, totalHeight, pageHeight) {
   return ends;
 }
 
+function pixelsLookBlank(data) {
+  if (!data || !data.length) return true;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] > 0 && (data[i] < 250 || data[i + 1] < 250 || data[i + 2] < 250)) return false;
+  }
+  return true;
+}
+
+// A short last page can be only a totals line. Shrinking the whole canvas
+// folds that ink into the sample, which a few scattered points can miss.
 export function canvasLooksBlank(canvas) {
   if (!canvas || !canvas.getContext) return true;
   const w = canvas.width || 0;
   const h = canvas.height || 0;
   if (w < 1 || h < 1) return true;
-  let ctx;
-  try { ctx = canvas.getContext("2d", { willReadFrequently: true }); }
-  catch (e) { return true; }
-  if (!ctx) return true;
-  const stepsX = 8;
-  const stepsY = 8;
   try {
-    for (let yi = 0; yi <= stepsY; yi++) {
-      for (let xi = 0; xi <= stepsX; xi++) {
-        const x = Math.min(w - 1, Math.floor((w - 1) * xi / stepsX));
-        const y = Math.min(h - 1, Math.floor((h - 1) * yi / stepsY));
-        const p = ctx.getImageData(x, y, 1, 1).data;
-        if (p[3] > 0 && (p[0] < 250 || p[1] < 250 || p[2] < 250)) return false;
+    const sw = Math.max(1, Math.min(48, w));
+    const sh = Math.max(1, Math.min(48, h));
+    if (typeof document !== "undefined" && document.createElement) {
+      const copy = document.createElement("canvas");
+      if (copy && typeof copy.getContext === "function") {
+        copy.width = sw;
+        copy.height = sh;
+        const sctx = copy.getContext("2d");
+        if (sctx && sctx.drawImage && sctx.getImageData) {
+          sctx.drawImage(canvas, 0, 0, sw, sh);
+          return pixelsLookBlank(sctx.getImageData(0, 0, sw, sh).data);
+        }
       }
     }
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx || !ctx.getImageData) return true;
+    return pixelsLookBlank(ctx.getImageData(0, 0, w, h).data);
   } catch (e) {
     return true;
   }
-  return true;
+}
+
+export function rejectBlankPage(canvas) {
+  if (canvasLooksBlank(canvas)) {
+    const err = new Error("blank");
+    err.name = "BlankCanvas";
+    throw err;
+  }
+}
+
+export function stripDraftStamp(html) {
+  return String(html || "").replace(/<div\b[^>]*\bdraft-stamp\b[^>]*>[\s\S]*?<\/div>/gi, "");
+}
+
+export function htmlHasDraftStamp(html) {
+  return /<div\b[^>]*\bdraft-stamp\b/i.test(String(html || ""));
+}
+
+// The paper stamp is position:fixed, so a sliced capture keeps it on one page.
+// Paint the same mark onto each page bitmap instead.
+export function paintDraftStamp(canvas) {
+  if (!canvas || !canvas.getContext) return canvas;
+  const w = canvas.width || 0;
+  const h = canvas.height || 0;
+  if (w < 2 || h < 2) return canvas;
+  // html2canvas can leave a clip on the bitmap's context. reset() would
+  // clear the page, so paint on a fresh copy of the same pixels.
+  let target = canvas;
+  let ctx = null;
+  if (typeof document !== "undefined" && document.createElement) {
+    const copy = document.createElement("canvas");
+    if (copy && typeof copy.getContext === "function") {
+      copy.width = w;
+      copy.height = h;
+      const cctx = copy.getContext("2d");
+      if (cctx && cctx.drawImage) {
+        cctx.drawImage(canvas, 0, 0);
+        target = copy;
+        ctx = cctx;
+        try { canvas.width = 0; canvas.height = 0; } catch (e) { /* ignore */ }
+      }
+    }
+  }
+  if (!ctx) {
+    ctx = canvas.getContext("2d");
+    if (!ctx) return canvas;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  const scale = w / PDF_PAGE_WIDTH;
+  ctx.save();
+  ctx.translate(w / 2, h * 0.4);
+  ctx.rotate(-Math.PI / 6);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "800 " + Math.round(120 * scale) + "px system-ui, sans-serif";
+  ctx.fillStyle = "rgba(220, 38, 38, 0.18)";
+  ctx.strokeStyle = "rgba(220, 38, 38, 0.18)";
+  ctx.lineWidth = Math.max(1, 8 * scale);
+  const label = "DRAFT";
+  const width = ctx.measureText(label).width;
+  const padX = 24 * scale;
+  const textH = 120 * scale;
+  ctx.strokeRect(-width / 2 - padX, -textH / 2, width + padX * 2, textH);
+  ctx.fillText(label, 0, 0);
+  ctx.restore();
+  return target;
 }
 
 export function isStandalone(nav, match) {
@@ -203,7 +283,7 @@ export function collectBreakBottoms(wrap) {
 }
 
 function captureDocumentHtml(css, innerHtml) {
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'"><style>
     html, body { margin: 0; padding: 0; background: #fff; }
     body { width: ${PDF_PAGE_WIDTH}px; }
     ${css}
@@ -220,9 +300,9 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
   iframe.setAttribute("sandbox", "allow-same-origin");
   iframe.setAttribute("title", "");
   iframe.style.cssText = frameStyle;
-  // html2canvas never returns for a node inside a sandboxed iframe in this WebKit.
-  // The sandboxed frame is the script-less copy we measure. A second frame with the
-  // same HTML and no scripts is what the canvas reads, then both are removed.
+  // The measure frame is sandboxed. html2canvas does not return for a node inside
+  // that frame, so the canvas reads a second frame. Both documents carry
+  // script-src 'none', and both frames are removed when the capture ends.
   const drawFrame = document.createElement("iframe");
   drawFrame.setAttribute("title", "");
   drawFrame.style.cssText = frameStyle;
@@ -233,7 +313,9 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
     state.drawFrame = drawFrame;
   }
   try {
-    const html = captureDocumentHtml(css || "", innerHtml || "");
+    const sourceHtml = innerHtml || "";
+    const hasDraft = htmlHasDraftStamp(sourceHtml);
+    const html = captureDocumentHtml(css || "", stripDraftStamp(sourceHtml));
     const doc = iframe.contentDocument;
     doc.open();
     doc.write(html);
@@ -255,17 +337,19 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
     const pixels = Math.ceil(PDF_PAGE_WIDTH * 2) * Math.ceil((total || 1) * 2);
     drawFrame.style.height = Math.max(PDF_PAGE_HEIGHT, (total || 1) + 40) + "px";
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    // Cropping with html2canvas y/height comes back blank under foreignObject in this WebKit.
-    // One capture stays under the iOS canvas limit for a normal PO; longer documents go page by page.
-    const full = pixels < 16000000
-      ? await html2canvas(drawWrap, {
+    // One foreignObject capture stays under the iOS canvas limit for a single page.
+    // Taller documents are drawn page by page. That crop is blank with foreignObject
+    // left on, so those pages are drawn with foreignObjectRendering false.
+    const pageByPage = pixels >= 16000000 || ends.length > 1;
+    const full = pageByPage
+      ? null
+      : await html2canvas(drawWrap, {
         scale: 2,
         backgroundColor: "#fff",
         windowWidth: 700,
         foreignObjectRendering: useForeign,
         logging: false
-      })
-      : null;
+      });
     if (full && state && state.canvases) state.canvases.push(full);
     let start = 0;
     for (let i = 0; i < ends.length; i++) {
@@ -288,18 +372,18 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
           y: start,
           height: slice,
           windowWidth: 700,
-          foreignObjectRendering: useForeign,
+          foreignObjectRendering: false,
           logging: false
         });
       }
       if (state && state.canvases) state.canvases.push(canvas);
-      if (canvasLooksBlank(canvas)) {
-        if (i > 0) break;
+      try {
+        rejectBlankPage(canvas);
+      } catch (err) {
         try { canvas.width = 0; canvas.height = 0; } catch (e) { /* ignore */ }
-        const err = new Error("blank");
-        err.name = "BlankCanvas";
         throw err;
       }
+      if (hasDraft) canvas = paintDraftStamp(canvas);
       const jpeg = canvas.toDataURL("image/jpeg", 0.92);
       if (i > 0) pdf.addPage();
       const drawH = (792 - PDF_MARGIN_PT * 2) * (slice / PDF_PAGE_HEIGHT);
