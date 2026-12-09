@@ -1,0 +1,681 @@
+import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
+import { extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { webkit } from "playwright";
+
+const root = join(fileURLToPath(new URL("../..", import.meta.url)));
+const dist = join(root, "dist");
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".jpg": "image/jpeg" };
+
+const Q1 = "11111111-1111-4111-8111-111111111111";
+const Q2 = "22222222-2222-4222-8222-222222222222";
+const I1 = "33333333-3333-4333-8333-333333333333";
+const I2 = "44444444-4444-4444-8444-444444444444";
+const I3 = "55555555-5555-4555-8555-555555555555";
+const P1 = "66666666-6666-4666-8666-666666666666";
+const USER = "88888888-8888-4888-8888-888888888888";
+const LONG = "ZZ" + "A".repeat(60);
+
+function serve() {
+  return new Promise(resolve => {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      let path = decodeURIComponent(url.pathname);
+      if (path === "/") path = "/index.html";
+      const file = normalize(join(dist, path));
+      if (!file.startsWith(dist)) { res.writeHead(403); res.end(); return; }
+      try {
+        const body = readFileSync(file);
+        res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
+        res.end(body);
+      } catch (e) {
+        res.writeHead(404); res.end("missing");
+      }
+    });
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
+
+const failures = [];
+function check(cond, msg) { if (!cond) failures.push(msg); }
+
+async function boot(context, path, zoom) {
+  const page = await context.newPage();
+  const aborted = [];
+  await page.addInitScript(init => {
+    try { localStorage.setItem("inmar_shift_expires_at", String(Date.now() + 12 * 60 * 60 * 1000)); } catch (e) {}
+    try { localStorage.setItem("parts-text-size", init.zoom); } catch (e) {}
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    window.QRCode = { toDataURL: () => Promise.resolve(png), toCanvas: () => Promise.resolve() };
+    window.Html5Qrcode = function () { this.start = () => Promise.resolve(); this.stop = () => Promise.resolve(); };
+    window.open = function () { throw new Error("window.open blocked"); };
+    const DB = init.db;
+    function rowsOf(state) {
+      let rows = (DB[state.table] || []).map(row => Object.assign({}, row));
+      for (const f of state.filters) {
+        if (f.op === "eq") rows = rows.filter(r => String(r[f.c]) === String(f.v));
+        else if (f.op === "in") rows = rows.filter(r => f.v.map(String).includes(String(r[f.c])));
+        else if (f.op === "is") rows = rows.filter(r => f.v == null ? r[f.c] == null : r[f.c] === f.v);
+        else if (f.op === "not" && f.cmp === "is" && f.v == null) rows = rows.filter(r => r[f.c] != null);
+        else if (f.op === "ilike") {
+          const needle = String(f.v || "").replace(/%/g, "").toLowerCase();
+          rows = rows.filter(r => String(r[f.c] == null ? "" : r[f.c]).toLowerCase().includes(needle));
+        }
+      }
+      if (state.limit) rows = rows.slice(0, state.limit);
+      return rows;
+    }
+    function query(table) {
+      const state = { table, filters: [], limit: 0, single: false };
+      const api = {
+        select() { return api; }, insert() { return api; }, update() { return api; }, delete() { return api; }, upsert() { return api; },
+        eq(c, v) { state.filters.push({ op: "eq", c, v }); return api; },
+        in(c, v) { state.filters.push({ op: "in", c, v }); return api; },
+        is(c, v) { state.filters.push({ op: "is", c, v }); return api; },
+        not(c, cmp, v) { state.filters.push({ op: "not", c, cmp, v }); return api; },
+        ilike(c, v) { state.filters.push({ op: "ilike", c, v }); return api; },
+        gte() { return api; }, lte() { return api; }, lt() { return api; }, gt() { return api; },
+        order() { return api; },
+        limit(n) { state.limit = n; return api; },
+        maybeSingle() { state.single = true; return api; },
+        then(ok, bad) {
+          try {
+            const rows = rowsOf(state);
+            ok({ data: state.single ? (rows[0] || null) : rows, error: null });
+          } catch (e) { if (bad) bad(e); }
+        }
+      };
+      return api;
+    }
+    const client = {
+      auth: {
+        getSession: async () => ({ data: { session: { user: { id: init.user } } } }),
+        signOut: async () => ({}),
+        setSession: async () => ({ data: { session: { user: { id: init.user } } }, error: null })
+      },
+      from: query,
+      rpc: async (name, args) => {
+        if (name === "shop_save_po") {
+          if (window.__saveDelay) await new Promise(r => setTimeout(r, window.__saveDelay));
+          return { data: { number: "P-L00001", company: args && args.p_company, status: "open" }, error: null };
+        }
+        if (name === "shop_customer_suggest") return { data: DB.customers || [], error: null };
+        if (name === "shop_find_docs_by_part") return { data: [], error: null };
+        if (name === "shop_set_po_status") return { data: { ok: true }, error: null };
+        return { data: null, error: null };
+      },
+      channel() { return { on() { return this; }, subscribe() { return this; } }; },
+      functions: { invoke: async () => ({ data: {}, error: null }) }
+    };
+    window.supabase = { createClient: () => client };
+  }, { zoom, user: USER, db: seed() });
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return route.continue();
+    if (/cdn\.jsdelivr\.net|unpkg\.com/.test(url)) {
+      return route.fulfill({ status: 200, contentType: "text/javascript", body: "/* local stub */" });
+    }
+    aborted.push(url);
+    return route.abort();
+  });
+  const errors = [];
+  page.on("pageerror", err => errors.push(String(err)));
+  await page.goto(path, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(400);
+  return { page, aborted, errors };
+}
+
+function seed() {
+  const parts = [];
+  for (let i = 0; i < 10; i++) {
+    parts.push({
+      id: "77777777-7777-4777-8777-77777777777" + i,
+      name: i === 0 ? LONG : "ZZ widget " + i + " with a long description for the card",
+      part_number: "ZZ-PART-" + i,
+      barcode: "ZZBC" + i,
+      category: "ZZ",
+      source: "ZZ",
+      qty: 4,
+      qty_used: 0,
+      sell_price: 12.5,
+      buy_price: 6,
+      location: "ZZ bin",
+      notes: "",
+      open_order: false,
+      reorder_level: 0,
+      exclude_from_valuation: false,
+      list_price: 10
+    });
+  }
+  const line = (n) => ({ line_no: n, part_number: "ZZ-PART-" + n, name: "ZZ line " + n + " " + LONG, qty: 2, unit_price: 12.5, inventory_id: parts[0].id, vendor_part_number: "" });
+  const lines = [0, 1, 2].map(line);
+  return {
+    inventory: parts,
+    profiles: [{ id: USER, full_name: "ZZ Test Staff" }],
+    customers: [{ id: "99999999-9999-4999-8999-999999999999", name: "ZZ Customer", qb_status: "new_not_in_qb" }],
+    quotes: [
+      { id: Q1, number: "Q-L00042", status: "sent", customer_name: "ZZ Customer", quote_date: "2026-12-01", created_at: "2026-12-01T12:00:00Z", company: "S" },
+      { id: Q2, number: "Q-L00099", status: "accepted", customer_name: "ZZ Other", quote_date: "2026-12-02", created_at: "2026-12-02T12:00:00Z", company: "S" }
+    ],
+    quote_lines: lines.map(l => Object.assign({ quote_id: Q1 }, l)),
+    invoices: [
+      { id: I1, number: "I-L00042", status: "approved", customer_name: "ZZ Customer", quote_id: Q1, invoice_date: "2026-12-03", created_at: "2026-12-03T12:00:00Z", total: 25, company: "S" },
+      { id: I2, number: "I-L00077", status: "approved", customer_name: "ZZ Loose", quote_id: null, invoice_date: "2026-12-04", created_at: "2026-12-04T12:00:00Z", total: 10, company: "S" },
+      { id: I3, number: "I-L00099", status: "approved", customer_name: "ZZ Other", quote_id: Q2, invoice_date: "2026-12-05", created_at: "2026-12-05T12:00:00Z", total: 10, company: "S" }
+    ],
+    invoice_lines: lines.map(l => Object.assign({ invoice_id: I1 }, l)),
+    purchase_orders: [{ id: P1, number: "P-L00042", status: "open", recipient: "ZZ Recipient", customer_po: "ZZ-PO", po_date: "2026-12-06", company: "S", quote_id: Q1, invoice_id: I1, ship_to: "ZZ ship", invoice_to: "ZZ invoice", notes: "ZZ-NOTE-MARKER" }],
+    purchase_order_lines: lines.map(l => Object.assign({ purchase_order_id: P1 }, l)),
+    app_settings: [],
+    inventory_adjustments: [{ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", created_at: "2026-12-01T12:00:00Z", changed_by: "ZZ Test Staff", action: "set_qty", name: "ZZ widget", part_number: "ZZ-PART-0", qty_before: 1, qty_after: 2, details: "ZZ adjust" }]
+  };
+}
+
+async function ready(page) {
+  await page.waitForFunction(() => document.body && !document.body.classList.contains("auth-locked") && document.querySelectorAll("#inventory-body tr").length >= 10, null, { timeout: 15000 });
+}
+
+async function overflowReport(page) {
+  return page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const bad = [];
+    if (document.documentElement.scrollWidth > vw + 1) bad.push("page " + document.documentElement.scrollWidth + ">" + vw);
+    const sheet = document.querySelector(".print-sheet-scroll");
+    const nodes = document.body.querySelectorAll("*");
+    for (const el of nodes) {
+      if (sheet && sheet.contains(el)) continue;
+      const s = getComputedStyle(el);
+      if (s.visibility === "hidden" || s.display === "none") continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      if (r.right > vw + 1.5) bad.push((el.id || el.className || el.tagName) + " right " + Math.round(r.right));
+    }
+    return bad.slice(0, 8);
+  });
+}
+
+async function tapAndFont(page) {
+  return page.evaluate(() => {
+    const bad = [];
+    const seen = new Set();
+    function vis(el) {
+      const s = getComputedStyle(el);
+      if (s.visibility === "hidden" || s.display === "none") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+    document.querySelectorAll("button, a, select, input").forEach(el => {
+      if (!vis(el)) return;
+      const type = (el.getAttribute("type") || "").toLowerCase();
+      if (type === "checkbox" || type === "radio") return;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      if (el.matches("input, select, textarea")) {
+        const fs = parseFloat(s.fontSize);
+        if (fs < 16) bad.push("input font " + fs + " " + (el.id || el.name));
+      }
+      if (r.width < 43.5 || r.height < 43.5) bad.push("tap " + Math.round(r.width) + "x" + Math.round(r.height) + " " + (el.id || el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 40));
+    });
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const text = node.textContent.replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const parent = node.parentElement;
+      if (!parent || !vis(parent)) continue;
+      if (parent.closest("#print-sheet")) continue;
+      const fs = parseFloat(getComputedStyle(parent).fontSize);
+      if (fs < 11.9 && !seen.has(parent.className + fs)) {
+        seen.add(parent.className + fs);
+        bad.push("text " + fs.toFixed(1) + " " + text.slice(0, 40));
+      }
+    }
+    return bad.slice(0, 12);
+  });
+}
+
+const PANELS = ["dashboard", "inventory", "add", "scan", "reports", "labels", "data", "customers", "quote", "po", "find"];
+
+async function show(page, name) {
+  await page.evaluate(n => { if (window.showPanel) window.showPanel(n); }, name);
+  await page.waitForTimeout(50);
+}
+
+async function main() {
+  const server = await serve();
+  const port = server.address().port;
+  const origin = "http://127.0.0.1:" + port;
+  const browser = await webkit.launch();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const widths = process.env.PHONE_FAST ? [] : [320, 375, 390, 430];
+    for (const width of widths) {
+      for (const zoom of ["100", "115"]) {
+        await context.setViewportSize ? null : null;
+        const { page, aborted, errors } = await boot(context, origin + "/index.html", zoom);
+        await page.setViewportSize({ width, height: width < 400 ? 700 : 900 });
+        await ready(page);
+        check(aborted.length === 0, "aborted " + width + " " + aborted.join(","));
+        check(errors.length === 0, "pageerror " + errors.join(" | "));
+        for (const panel of PANELS) {
+          await show(page, panel);
+          if (panel === "add") {
+            await page.evaluate(() => {
+              const box = document.getElementById("item-open-order");
+              if (box) { box.checked = true; if (window.toggleOrderFields) window.toggleOrderFields(); }
+            });
+          }
+          if (panel === "po") {
+            await page.evaluate(() => {
+              document.querySelectorAll("#inventory-body tr").forEach((_, i) => {});
+              const ids = [...document.querySelectorAll("#inventory-body button.quote-btn")].map(b => (b.getAttribute("onclick") || "").match(/'([^']+)'/)?.[1]).filter(Boolean);
+              ids.slice(0, 10).forEach(id => {
+                const item = (window.InmarShop && InmarShop.inventory || []).find(x => x.id === id);
+                if (!item || typeof addPartToPoLines !== "function") return;
+              });
+            });
+            await page.evaluate(async () => {
+              const shop = window.InmarShop;
+              const parts = (shop.inventory || []).slice(0, 10);
+              const input = document.getElementById("po-search");
+              for (const part of parts) {
+                input.value = part.part_number;
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+                const btn = document.querySelector("#po-matches [data-add='0']");
+                if (btn) btn.click();
+              }
+            });
+          }
+          if (panel === "quote") {
+            await page.evaluate(() => {
+              const ids = (window.InmarShop.inventory || []).slice(0, 10).map(i => i.id);
+              ids.forEach(id => { if (window.addToQuote) window.addToQuote(id); });
+            });
+          }
+          if (panel === "find") {
+            await page.evaluate(() => window.openFindKind && window.openFindKind("quote"));
+            await page.fill("#find-q", "ZZ");
+            await page.click("#find-go");
+            await page.waitForTimeout(200);
+          }
+          const over = await overflowReport(page);
+          check(over.length === 0, width + " @" + zoom + " " + panel + " overflow " + over.join("; "));
+          const taps = await tapAndFont(page);
+          check(taps.length === 0, width + " @" + zoom + " " + panel + " " + taps.join("; "));
+        }
+        const tabs = await page.evaluate(() => {
+          const rows = [...document.querySelectorAll(".tab-row")];
+          const fonts = rows.map(row => [...row.querySelectorAll(".tab")].map(t => getComputedStyle(t).fontSize));
+          const clipped = [...document.querySelectorAll(".tab")].filter(t => t.scrollWidth > t.clientWidth + 1).map(t => t.textContent);
+          return { fonts, clipped };
+        });
+        check(tabs.clipped.length === 0, "tabs clipped " + width + " " + tabs.clipped.join(","));
+        check(tabs.fonts.length === 2 && tabs.fonts[0][0] === tabs.fonts[1][0], "tab font " + JSON.stringify(tabs.fonts));
+        await page.close();
+      }
+    }
+    console.log("layout failures", failures.length);
+    failures.slice(0, 40).forEach(f => console.log("FAIL", f));
+
+    const { page, aborted } = await boot(context, origin + "/index.html", "100");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ready(page);
+    check(aborted.length === 0, "aborted main " + aborted.join(","));
+
+    const dateSelectors = ["#find-from", "#find-to", "#item-date-ordered", "#item-est-delivery", "#adj-from", "#adj-to", "#quote-date", "#quote-valid", "#inv-due", "#po-date"];
+    console.log("date selectors", dateSelectors.concat(["#search-from", "#search-to"]).join(", "));
+    async function dateOk(sel, above) {
+      return page.evaluate(({ sel, above }) => {
+        const el = document.querySelector(sel);
+        const ref = document.querySelector(above);
+        if (!el || !ref) return sel + " missing";
+        const es = getComputedStyle(el);
+        const er = el.getBoundingClientRect();
+        const rr = ref.getBoundingClientRect();
+        const app = es.appearance || es.webkitAppearance;
+        if (app !== "none") return sel + " appearance " + app;
+        if (Math.abs(er.width - rr.width) > 1) return sel + " width " + er.width + " vs " + rr.width;
+        if (er.right > document.documentElement.clientWidth + 1) return sel + " past edge";
+        if (er.height < 44) return sel + " height " + er.height;
+        if (parseFloat(es.borderTopWidth) < 1) return sel + " border";
+        if (es.textAlign !== "left" && es.textAlign !== "start") return sel + " align " + es.textAlign;
+        return "";
+      }, { sel, above });
+    }
+    await show(page, "find");
+    for (const sel of ["#find-from", "#find-to"]) check(!(await dateOk(sel, "#find-q")), await dateOk(sel, "#find-q"));
+    await show(page, "add");
+    await page.evaluate(() => { const b = document.getElementById("item-open-order"); b.checked = true; toggleOrderFields(); });
+    for (const sel of ["#item-date-ordered", "#item-est-delivery"]) check(!(await dateOk(sel, "#item-location")), await dateOk(sel, "#item-location"));
+    await show(page, "reports");
+    for (const sel of ["#adj-from", "#adj-to"]) check(!(await dateOk(sel, "#adj-user-filter")), await dateOk(sel, "#adj-user-filter"));
+    await show(page, "quote");
+    for (const sel of ["#quote-date", "#quote-valid"]) check(!(await dateOk(sel, "#quote-number")), await dateOk(sel, "#quote-number"));
+    await page.evaluate(() => {
+      const box = document.getElementById("invoice-box");
+      if (box) box.style.display = "block";
+    });
+    check(!(await dateOk("#inv-due", "#inv-po")), await dateOk("#inv-due", "#inv-po"));
+    await show(page, "po");
+    check(!(await dateOk("#po-date", "#po-number")), await dateOk("#po-date", "#po-number"));
+
+    const arch = await boot(context, origin + "/archive.html", "100");
+    await arch.page.setViewportSize({ width: 390, height: 844 });
+    await arch.page.waitForTimeout(500);
+    check(arch.aborted.length === 0, "archive aborted " + arch.aborted.join(","));
+    for (const sel of ["#search-from", "#search-to"]) {
+      const msg = await arch.page.evaluate(sel => {
+        const el = document.querySelector(sel);
+        const ref = document.querySelector("#search-q");
+        if (!el || !ref) return "missing";
+        const es = getComputedStyle(el);
+        const app = es.appearance || es.webkitAppearance;
+        if (app !== "none") return "appearance " + app;
+        if (Math.abs(el.getBoundingClientRect().width - ref.getBoundingClientRect().width) > 1) return "width";
+        return "";
+      }, sel);
+      check(!msg, "archive " + sel + " " + msg);
+    }
+    await arch.page.close();
+
+    await show(page, "find");
+    await page.evaluate(() => window.openFindKind("po"));
+    check(await page.locator("#find-q-label").innerText() === "Number, recipient or customer PO #", "po label");
+    await page.evaluate(() => window.openFindKind("quote"));
+    check(await page.locator("#find-q-label").innerText() === "Number, customer or part", "quote label");
+    await page.evaluate(() => window.openFindKind("invoice"));
+    check(await page.locator("#find-q-label").innerText() === "Number, customer or part", "invoice label");
+
+    await page.evaluate(() => window.openFindKind("quote"));
+    await page.fill("#find-q", "Q-L00042");
+    await page.click("#find-go");
+    await page.waitForTimeout(300);
+    await page.locator(".find-hit").first().click();
+    await page.waitForTimeout(300);
+    const cards = await page.evaluate(() => {
+      const table = document.querySelector("#find-detail table.line-cards");
+      if (!table) return (document.getElementById("find-detail") || {}).innerText || "no detail";
+      const head = getComputedStyle(table.querySelector("thead")).display;
+      const row = table.querySelector("tbody tr");
+      const pn = row.querySelector(".lc-pn").getBoundingClientRect();
+      const name = row.querySelector(".lc-name").getBoundingClientRect();
+      const math = row.querySelector(".lc-math").innerText;
+      return { head, pnAbove: pn.bottom <= name.top + 2, math };
+    });
+    check(cards.head === "none" && cards.pnAbove && cards.math.includes("×") && cards.math.includes("="), "line cards " + JSON.stringify(cards));
+    await page.setViewportSize({ width: 800, height: 900 });
+    const wide = await page.evaluate(() => {
+      const head = document.querySelector("#find-detail table.line-cards thead");
+      return head ? getComputedStyle(head).display : "missing";
+    });
+    check(wide !== "none", "wide table " + wide);
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    const searches = ["#find-q", "#search", "#price-hist-q", "#label-search", "#cust-search", "#po-search", "#po-picker-q", "#quote-part-search", "#quotes-search"];
+    for (const sel of searches) {
+      const panel = sel === "#search" ? "inventory" : sel === "#label-search" ? "labels" : sel.startsWith("#po") ? "po" : sel.startsWith("#quote") || sel === "#quotes-search" ? "quote" : sel === "#cust-search" ? "customers" : sel === "#price-hist-q" ? "reports" : "find";
+      await show(page, panel);
+      if (sel === "#price-hist-q") await show(page, "reports");
+      if (sel === "#po-picker-q") {
+        await page.evaluate(() => document.getElementById("po-link-quote").click());
+        await page.waitForSelector("#po-picker:not([hidden])");
+      }
+      const info = await page.evaluate(sel => {
+        const input = document.querySelector(sel);
+        if (!input) return { missing: true };
+        input.value = "ZZ";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        const btn = input.parentElement && input.parentElement.querySelector(".search-clear");
+        const cancel = getComputedStyle(input, "::-webkit-search-cancel-button").display;
+        const r = btn ? btn.getBoundingClientRect() : { width: 0, height: 0 };
+        return {
+          label: btn && btn.getAttribute("aria-label"),
+          w: r.width, h: r.height, cancel,
+          attrs: ["autocomplete", "autocorrect", "autocapitalize", "spellcheck", "enterkeyhint"].map(a => input.getAttribute(a)),
+          name: input.getAttribute("name")
+        };
+      }, sel);
+      check(!info.missing, sel + " missing");
+      if (!info.missing) {
+        check(info.label === "Clear search", sel + " label " + info.label);
+        check(info.w >= 44 && info.h >= 44, sel + " clear size " + info.w + "x" + info.h);
+        check(info.cancel === "none" || info.cancel === "", sel + " native cancel " + JSON.stringify(info.cancel));
+        check(info.attrs.join(",") === "off,off,off,false,search", sel + " attrs " + info.attrs.join(","));
+        check(info.name && !/user|login|email|pass|name/i.test(info.name), sel + " name " + info.name);
+        const cleared = await page.evaluate(sel => {
+          const input = document.querySelector(sel);
+          const btn = input.parentElement.querySelector(".search-clear");
+          btn.click();
+          return { value: input.value, focused: document.activeElement === input };
+        }, sel);
+        check(cleared.value === "" && cleared.focused, sel + " clear " + JSON.stringify(cleared));
+      }
+    }
+    await show(page, "po");
+    await page.fill("#po-search", "ZZ-P");
+    await page.waitForTimeout(50);
+    const suggest = await page.evaluate(() => {
+      const input = document.getElementById("po-search");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      const open = document.querySelector("#po-matches button");
+      return !!open;
+    });
+    check(suggest, "po suggest opened");
+    await page.keyboard.press("Escape");
+    const closedEsc = await page.evaluate(() => document.querySelector("#po-matches button") == null && document.getElementById("po-search").value.length > 0);
+    check(closedEsc, "escape keeps text and closes");
+    await page.evaluate(() => {
+      const input = document.getElementById("po-search");
+      input.focus();
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await page.locator("#po-matches button").first().click();
+    const picked = await page.evaluate(() => ({
+      value: document.getElementById("po-search").value,
+      focused: document.activeElement === document.getElementById("po-search"),
+      lines: document.querySelectorAll("#po-lines .po-line").length
+    }));
+    check(picked.value === "" && !picked.focused && picked.lines > 0, "pick clears " + JSON.stringify(picked));
+
+    const login = await page.evaluate(() => {
+      const form = document.getElementById("login-form");
+      const pw = [...document.querySelectorAll("input[type=password]")].filter(el => el.getBoundingClientRect().height > 0);
+      return { hidden: form.hidden, inert: form.inert, visiblePw: pw.map(el => el.id) };
+    });
+    check(login.hidden && login.inert && login.visiblePw.length === 0, "login locked away " + JSON.stringify(login));
+
+    const body = `<div class="header"><div><div class="doc-title">QUOTE</div></div><div class="meta">ZZ-SHEET-MARKER</div></div><table><tr><th>Part #</th><th>Description</th></tr><tr><td>ZZ-PART</td><td>ZZ widget</td></tr></table><p class="notes">ZZ note</p>`;
+    const oldCss = `body { font-family: system-ui, -apple-system, sans-serif; color: #1e293b; margin: 0; padding: 24px; font-size: 13px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e3a5f; padding-bottom: 16px; margin-bottom: 20px; }
+    .logo { max-height: 56px; width: auto; }
+    .doc-title { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; color: #1e3a5f; }
+    .meta { text-align: right; font-size: 13px; line-height: 1.5; }
+    .info { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-bottom: 20px; }
+    .info span { color: #64748b; font-weight: 500; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    th { background: #f1f5f9; text-align: left; padding: 8px; border: 1px solid #cbd5e1; font-size: 12px; }
+    td { padding: 8px; border: 1px solid #cbd5e1; }
+    .totals { margin-left: auto; width: 280px; }
+    .totals div { display: flex; justify-content: space-between; padding: 3px 0; }
+    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #1e3a5f; margin-top: 6px; padding-top: 6px; }
+    .notes { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; margin-top: 16px; white-space: pre-wrap; }
+    .legal { font-size: 11px; color: #475569; margin-top: 12px; }
+    .footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b; }
+    @media print { body { padding: 12px; } @page { margin: 0.6in; size: letter; } }`;
+    const oldPage = await context.newPage();
+    await oldPage.setViewportSize({ width: 816, height: 1056 });
+    await oldPage.emulateMedia({ media: "print" });
+    await oldPage.setContent(`<!DOCTYPE html><html><head><meta charset="UTF-8"><style>${oldCss}</style></head><body>${body}</body></html>`);
+    const oldShot = await oldPage.screenshot({ fullPage: true });
+    await page.setViewportSize({ width: 816, height: 1056 });
+    await page.evaluate(html => window.printDocWindow("In-Mar Quote Q-L00042", html), body);
+    await page.emulateMedia({ media: "print" });
+    const newShot = await page.screenshot({ fullPage: true });
+    const outside = await page.evaluate(() => {
+      const nodes = [...document.body.children].filter(el => el.id !== "print-sheet");
+      return nodes.every(el => getComputedStyle(el).display === "none");
+    });
+    check(outside, "print hides the app");
+    await page.emulateMedia({ media: "screen" });
+    const diff = await oldPage.evaluate(async ({ a, b }) => {
+      const load = src => new Promise(res => { const img = new Image(); img.onload = () => res(img); img.src = src; });
+      const ia = await load(a); const ib = await load(b);
+      const w = Math.min(ia.naturalWidth, ib.naturalWidth);
+      const h = Math.min(ia.naturalHeight, ib.naturalHeight);
+      const ca = document.createElement("canvas"); const cb = document.createElement("canvas");
+      ca.width = cb.width = w; ca.height = cb.height = h;
+      ca.getContext("2d").drawImage(ia, 0, 0); cb.getContext("2d").drawImage(ib, 0, 0);
+      const da = ca.getContext("2d").getImageData(0, 0, w, h).data;
+      const db = cb.getContext("2d").getImageData(0, 0, w, h).data;
+      let sum = 0;
+      for (let i = 0; i < da.length; i += 4) sum += Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]);
+      return { mean: sum / (da.length / 4 * 3), w, h, aw: ia.naturalWidth, ah: ia.naturalHeight, bw: ib.naturalWidth, bh: ib.naturalHeight };
+    }, { a: "data:image/png;base64," + oldShot.toString("base64"), b: "data:image/png;base64," + newShot.toString("base64") });
+    console.log("print pixel diff", JSON.stringify(diff));
+    check(diff.mean === 0, "print pixels " + diff.mean);
+    await oldPage.close();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.closePrintSheet && window.closePrintSheet());
+    const gone = await page.evaluate(() => ({
+      sheet: document.getElementById("print-sheet"),
+      html: document.documentElement.classList.contains("print-sheet-open"),
+      body: document.body.classList.contains("print-sheet-open"),
+      text: document.body.innerText.includes("ZZ-SHEET-MARKER"),
+      state: JSON.stringify(history.state || {})
+    }));
+    check(!gone.sheet && !gone.html && !gone.body && !gone.text && !gone.state.includes("ZZ-SHEET"), "close hygiene " + JSON.stringify(gone));
+
+    await page.evaluate(html => window.printDocWindow("In-Mar Quote Q-L00042", html), body);
+    const len = await page.evaluate(() => history.length);
+    const typed = "ZZ-KEEP";
+    await page.evaluate(v => { const el = document.getElementById("find-q"); if (el) el.value = v; }, typed);
+    await page.evaluate(() => history.back());
+    await page.waitForTimeout(100);
+    const after = await page.evaluate(() => ({
+      len: history.length,
+      open: !!document.getElementById("print-sheet"),
+      typed: document.getElementById("find-q") && document.getElementById("find-q").value
+    }));
+    check(!after.open && after.len === len && after.typed === typed, "back guard " + JSON.stringify(after));
+
+    await page.evaluate(() => { window.print = () => {}; });
+    await page.evaluate(html => window.printDocWindow("In-Mar Invoice I-L00042", html), body);
+    await page.click("#print-sheet button:text('Print')");
+    await page.waitForTimeout(1700);
+    const miss = await page.locator(".print-sheet-msg").innerText();
+    check(miss.includes("Print didn't open"), "print message " + miss);
+    await page.keyboard.press("Escape");
+    check(await page.evaluate(() => !document.getElementById("print-sheet")), "escape closes");
+
+    await show(page, "po");
+    await page.evaluate(() => {
+      document.getElementById("po-company-s").click();
+      window.__saveDelay = 800;
+      window.__opened = 0;
+      const orig = window.open;
+      window.open = function () { window.__opened += 1; throw new Error("window.open blocked"); };
+    });
+    const t0 = Date.now();
+    await page.click("#po-print");
+    await page.waitForSelector("#print-sheet", { timeout: 5000 });
+    const waited = Date.now() - t0;
+    const opened = await page.evaluate(() => window.__opened || 0);
+    check(waited >= 700 && opened === 0, "save then sheet " + waited + " opens " + opened);
+    await page.evaluate(() => window.closePrintSheet());
+
+    await page.evaluate(() => {
+      window.__shared = [];
+      navigator.canShare = () => true;
+      navigator.share = async (data) => {
+        window.__shared.push(data.files[0]);
+        window.__shareMeta = { text: data.text, url: data.url, title: data.title };
+      };
+    });
+    const rows = Array.from({ length: 80 }, (_, i) => `<tr><td style="padding:10px">ZZ-PART-${i}</td><td style="padding:10px">ZZ widget ${i}</td></tr>`).join("");
+    await page.evaluate((html) => window.printDocWindow("In-Mar PO P-L00042", html), `<table><thead><tr><th>Part #</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>`);
+    page.on("console", msg => { const t = msg.text(); if (t.startsWith("pdf:")) console.log(t); });
+    await page.click("#print-sheet button:text('Share PDF')");
+    const shareState = await page.waitForFunction(() => {
+      const msg = document.querySelector(".print-sheet-msg");
+      const text = msg && !msg.hidden ? msg.textContent : "";
+      if (window.__shared && window.__shared.length) return "shared";
+      if (text) return text;
+      return false;
+    }, null, { timeout: 25000 }).then(h => h.jsonValue()).catch(async () => {
+      return page.evaluate(() => ({
+        buttons: [...document.querySelectorAll("#print-sheet button")].map(b => b.textContent + (b.disabled ? " off" : "")),
+        msg: document.querySelector(".print-sheet-msg") && document.querySelector(".print-sheet-msg").textContent
+      }));
+    });
+    console.log("share state", JSON.stringify(shareState));
+    if (shareState !== "shared") check(false, "share " + JSON.stringify(shareState));
+    else {
+    const pdf = await page.evaluate(async () => {
+      const file = window.__shared[0];
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return { name: file.name, type: file.type, head: binary.slice(0, 5), b64: btoa(binary), meta: window.__shareMeta };
+    });
+    check(pdf.type === "application/pdf" && pdf.head === "%PDF-" && pdf.name === "In-Mar-PO-P-L00042.pdf", "share file " + pdf.name + " " + pdf.head);
+    check(pdf.meta.text == null && pdf.meta.url == null, "share extra " + JSON.stringify(pdf.meta));
+    const pdfPath = "/tmp/po6-share.pdf";
+    writeFileSync(pdfPath, Buffer.from(pdf.b64, "base64"));
+    const info = execFileSync("pdfinfo", [pdfPath], { encoding: "utf8" });
+    console.log(info);
+    check(/Page size:\s+612 x 792 pts/.test(info), "pdf page size");
+    const pages = Number((info.match(/Pages:\s+(\d+)/) || [])[1]);
+    console.log("pdf pages", pages);
+    check(pages >= 1, "pdf pages " + pages);
+    }
+    await page.evaluate(() => window.closePrintSheet());
+
+    await show(page, "labels");
+    await page.evaluate(() => {
+      document.querySelectorAll(".label-check").forEach((box, i) => { box.checked = i < 3; });
+      generateBatchLabels();
+    });
+    await page.click("#print-brother-btn");
+    await page.waitForSelector("#print-sheet");
+    const labelUi = await page.evaluate(() => ({
+      buttons: [...document.querySelectorAll("#print-sheet button")].map(b => b.textContent),
+      note: document.querySelector(".print-sheet-note") && document.querySelector(".print-sheet-note").textContent,
+      page: !!document.getElementById("print-sheet-page")
+    }));
+    check(!labelUi.buttons.includes("Share PDF"), "labels have share " + labelUi.buttons.join(","));
+    check(labelUi.note && labelUi.note.includes("100%"), "label note " + labelUi.note);
+    check(labelUi.page, "label page css");
+    await page.evaluate(() => window.closePrintSheet());
+    check(await page.evaluate(() => !document.getElementById("print-sheet-page")), "page css removed");
+
+    await show(page, "po");
+    await page.click("#po-link-quote");
+    await page.locator("#po-picker-list button", { hasText: "Q-L00042" }).click();
+    await page.click("#po-link-invoice");
+    await page.waitForTimeout(400);
+    const pickerText = await page.locator("#po-picker-list").innerText();
+    check(pickerText.includes("I-L00042") && pickerText.includes("no quote") && pickerText.includes("I-L00077") && !pickerText.includes("I-L00099"), "invoice picker " + pickerText.replace(/\n/g, " | "));
+    await page.evaluate(() => document.querySelector("[data-unlink='quote']").click());
+    await page.click("#po-link-invoice");
+    await page.waitForTimeout(400);
+    const wideText = await page.locator("#po-picker-list").innerText();
+    check(wideText.includes("I-L00099"), "unlink widens " + wideText.replace(/\n/g, " | "));
+
+    console.log("phone layout pass so far, failures", failures.length);
+    if (failures.length) failures.forEach(f => console.log("FAIL", f));
+  } finally {
+    await browser.close();
+    server.close();
+  }
+  if (failures.length) {
+    console.error(failures.length + " phone checks failed");
+    process.exit(1);
+  }
+  console.log("phone checks passed");
+}
+
+main().catch(err => { console.error(err); process.exit(1); });

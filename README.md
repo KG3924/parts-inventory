@@ -214,6 +214,22 @@ A database error keeps a known sale sentence exactly (`Q-… is cancelled…`, `
 
 ---
 
+## Phone layout
+
+The shop is used on an iPhone. These rules hold at 320–430px wide, at text size 100% and at the largest A (115%):
+
+- **(a)** No horizontal overflow on any screen.
+- **(b)** Date inputs are the same width as the text field above them, with a visible border and height, and the text on the left. The rule lives once in `src/phone.css` (also loaded by the archive).
+- **(c)** Line items are stacked cards on a narrow screen, not a squeezed row or table. Find quote, invoice, and PO detail stay tables at 641px and wider, and in print.
+- **(d)** Inputs are at least 16px. Buttons, tabs, and fields are at least 44px tall. Other text is at least 12px.
+- **(e)** Long names wrap (`overflow-wrap: anywhere`, and `min-width: 0` on the flex or grid child that holds the text). Part numbers, headers, qty, and money stay on one line.
+
+Search boxes share one clear button (×) and one set of attributes (`autocomplete`, `autocorrect`, `autocapitalize`, `spellcheck`, `enterkeyhint`, and a name that is not a login field). Suggestion lists close on ×, on a tap outside, on Escape, and after a pick. Filter boxes clear and show the full list again.
+
+Printing does not call `window.open`. Quote, invoice, packing list, PO, Find reprint, the adjustment report, and QR labels open an in-page sheet with Close and Print. Document sheets also have Share PDF. Close, Escape, and the browser Back button leave the sheet and return to the same screen.
+
+`npm run test:phone` builds the site and runs the WebKit phone checks. `npm test` does not run that file.
+
 ## Physical count (phone)
 
 Count is shelved. **`count.html`** only redirects to the shop home (`?view=dashboard`). It cannot read or write stock. [`COUNT.md`](COUNT.md) keeps the old walk-through as history.

@@ -1,6 +1,9 @@
 /* Read-only archive of the old Logs quotes and invoices.
    Reaches the database only through archive_list, archive_record, and archive_lookups. */
 
+import "./phone.css";
+import { installSearchBoxes } from "./search-clear.js";
+
 const BANNER = 'Records through Nov 23, 2026. Newer quotes and invoices are on the Logs site.';
 const NOT_READY = "Archive isn't available yet.";
 const LOAD_ERROR = "Couldn't load — try again.";
@@ -668,6 +671,7 @@ function bindChrome() {
 }
 
 bindChrome();
+installSearchBoxes(document);
 window.InmarArchive = { enter: enter, renderRecord: renderRecord };
 if (window.InmarAuth) {
   window.InmarAuth.bindLoginForm(() => { enter(); });

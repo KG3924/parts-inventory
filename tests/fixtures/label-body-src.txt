@@ -1,0 +1,31 @@
+let bodyHtml = '';
+      if (isBrother) {
+        bodyHtml = items.map((item, idx) => `
+          <div class="blabel">
+            ${qrImg(qrs[idx])}
+            <div class="txt">
+              <div class="dk-name-box"><div class="dk-name">${escapeHtml(shortLabelName(item.name, LABEL_DK_NAME_MAX))}</div></div>
+              <div class="p">${escapeHtml(shortLabelPn(item.part_number, LABEL_DK_PN_HARD))}</div>
+            </div>
+          </div>`).join('');
+      } else {
+        const pages = [];
+        for (let i = 0; i < items.length; i += 8) {
+          const chunk = items.slice(i, i + 8);
+          const cells = chunk.map((item, j) => {
+            const idx = i + j;
+            return `<div class="plabel">
+              ${qrImg(qrs[idx])}
+              <div class="txt">
+                <div class="n">${escapeHtml(shortLabelName(item.name, 48))}</div>
+                <div class="p">${escapeHtml(shortLabelPn(item.part_number, 36))}</div>
+              </div>
+            </div>`;
+          }).join('');
+          const pad = Array(Math.max(0, 8 - chunk.length)).fill('<div class="plabel" style="visibility:hidden;border:none;"></div>').join('');
+          pages.push(`<div class="sheet">${cells}${pad}</div>`);
+        }
+        bodyHtml = pages.join('');
+      }
+
+      

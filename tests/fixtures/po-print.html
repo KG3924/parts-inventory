@@ -1,0 +1,98 @@
+<style>
+    body, .po-page, .po-page table, .po-page th, .po-page td { font-family: "Times New Roman", Times, serif; color: #000; }
+    .po-page { font-size: 12pt; line-height: 1.25; }
+    .po-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .po-letter { flex: 1 1 auto; min-width: 0; }
+    .po-letter .logo { max-height: 0.78in; width: auto; }
+    .po-id { flex: 0 0 auto; text-align: right; padding-top: 2px; }
+    .po-kicker { font-size: 18pt; font-weight: 700; letter-spacing: 0.04em; line-height: 1.05; white-space: nowrap; }
+    .po-pono { margin-top: 6px; font-size: 12pt; }
+    table.po-meta { width: 100%; border-collapse: collapse; margin-top: 14px; }
+    table.po-meta td, table.po-fields td, table.po-foot td { border: none; background: transparent; padding: 0; }
+    table.po-fields { width: 100%; border-collapse: collapse; }
+    table.po-meta td.po-side { width: 50%; vertical-align: top; }
+    table.po-meta td.po-side-right { padding-left: 0.28in; }
+    table.po-fields td.po-lab { font-weight: 700; text-align: right; vertical-align: top; white-space: nowrap; padding: 2px 10px 8px 0; width: 1%; }
+    table.po-fields td.po-val { vertical-align: top; white-space: pre-wrap; padding: 0 0 8px 0; }
+    .po-bar { height: 10px; background: #c8c8c8; margin: 8px 0 8px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .po-please { font-style: italic; margin: 0 0 8px; }
+    table.po-items { width: 100%; border-collapse: collapse; }
+    table.po-items th, table.po-items td { border: 1px solid #000; background: #fff; padding: 4px 6px; vertical-align: top; font-weight: 400; }
+    table.po-items th { font-weight: 700; text-align: center; white-space: nowrap; }
+    td.po-num, td.po-qty { text-align: center; }
+    tr.po-gap td { height: 0.9in; }
+    td.po-notes { white-space: pre-wrap; }
+    table.po-foot { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    table.po-foot td.po-del { vertical-align: top; padding-top: 10px; white-space: pre-wrap; }
+    table.po-foot td.po-ty { vertical-align: top; text-align: right; width: 42%; padding-top: 10px; white-space: pre-wrap; }
+    .po-sign { font-weight: 700; font-style: italic; }
+  </style>
+  <div class="po-page">
+    <div class="po-top">
+      <div class="po-letter"><div>ZZ letterhead</div></div>
+      <div class="po-id">
+        <div class="po-kicker">PURCHASE ORDER</div>
+        <div class="po-pono">Purchase Order No: <strong>P-L00001</strong></div>
+      </div>
+    </div>
+    <table class="po-meta">
+      <tr>
+        <td class="po-side">
+          <table class="po-fields">
+            <tr><td class="po-lab">Date:</td><td class="po-val">12/01/2026</td></tr>
+            <tr><td class="po-lab">Recipient:</td><td class="po-val">ZZ Recipient</td></tr>
+            <tr><td class="po-lab">Attn:</td><td class="po-val">ZZ</td></tr>
+            <tr><td class="po-lab">Project:</td><td class="po-val">ZZ project</td></tr>
+            <tr><td class="po-lab">Customer PO #:</td><td class="po-val">ZZ-PO</td></tr>
+          </table>
+        </td>
+        <td class="po-side po-side-right">
+          <table class="po-fields">
+            <tr><td class="po-lab">Ship To:</td><td class="po-val">ZZ ship</td></tr>
+            <tr><td class="po-lab">Invoice To:</td><td class="po-val">ZZ invoice</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+    <div class="po-bar"></div>
+    <p class="po-please">Please process the following order for In-Mar Systems:</p>
+    <table class="po-items">
+      <colgroup><col style="width:0.55in"><col style="width:0.7in"><col style="width:1.65in"><col><col style="width:0.95in"><col style="width:0.95in"></colgroup>
+      <thead>
+        <tr><th>ITEM</th><th>QTY.</th><th>PART NO.</th><th>DESCRIPTION</th><th>UNIT PRICE</th><th>TOTAL</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+      <td class="po-num">1</td>
+      <td class="po-qty">2</td>
+      <td>ZZ-PART</td>
+      <td>ZZ widget</td>
+      <td style="text-align:right;">$12.50</td>
+      <td style="text-align:right;">$25.00</td>
+    </tr>
+        <tr>
+          <td></td>
+          <td></td>
+          <td></td>
+          <td style="text-align:right;"><strong>PO TOTAL</strong></td>
+          <td></td>
+          <td style="text-align:right;"><strong>$25.00</strong></td>
+        </tr>
+        <tr class="po-gap"><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+        <tr>
+          <td></td>
+          <td></td>
+          <td><strong>Notes:</strong></td>
+          <td class="po-notes">ZZ note</td>
+          <td></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+    <table class="po-foot">
+      <tr>
+        <td class="po-del"><strong>Delivery Time:</strong> ZZ days</td>
+        <td class="po-ty">Thank You,<br><span class="po-sign">ZZ</span></td>
+      </tr>
+    </table>
+  </div>

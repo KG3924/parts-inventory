@@ -1,10 +1,17 @@
 import { addCalendarDays, centsToDollars, lineCents, oneOffDescriptionProblem, parseUnitPrice, quoteValidDays, wholeQtyProblem } from "./doc-defaults.js";
+import { lineCardsHtml } from "./line-cards.js";
+import { openPrintSheet } from "./print-sheet.js";
 import { quoteMarkup } from "./quote-markup.js";
+import { suggestIsClosed } from "./search-clear.js";
 
 function shop() {
   const api = window.InmarShop;
   if (!api) throw new Error("Shop is not ready");
   return api;
+}
+
+export function findSearchLabel(kind) {
+  return kind === 'po' ? 'Number, recipient or customer PO #' : 'Number, customer or part';
 }
 
 export function findSearchText(raw) {
@@ -1874,41 +1881,11 @@ export function installQuote() {
   }
 
   function printDocWindow(title, bodyHtml, opts) {
-    const autoPrint = opts && opts.view
-      ? ''
-      : '<script>window.onload=function(){ setTimeout(function(){ window.print(); }, 400); };<\/script>';
-    const html = `<!DOCTYPE html>
-  <html><head><meta charset="UTF-8"><title>${shop().escapeHtml(title)}</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; color: #1e293b; margin: 0; padding: 24px; font-size: 13px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1e3a5f; padding-bottom: 16px; margin-bottom: 20px; }
-    .logo { max-height: 56px; width: auto; }
-    .doc-title { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; color: #1e3a5f; }
-    .meta { text-align: right; font-size: 13px; line-height: 1.5; }
-    .info { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; margin-bottom: 20px; }
-    .info span { color: #64748b; font-weight: 500; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
-    th { background: #f1f5f9; text-align: left; padding: 8px; border: 1px solid #cbd5e1; font-size: 12px; }
-    td { padding: 8px; border: 1px solid #cbd5e1; }
-    .totals { margin-left: auto; width: 280px; }
-    .totals div { display: flex; justify-content: space-between; padding: 3px 0; }
-    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #1e3a5f; margin-top: 6px; padding-top: 6px; }
-    .notes { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; margin-top: 16px; white-space: pre-wrap; }
-    .legal { font-size: 11px; color: #475569; margin-top: 12px; }
-    .draft-stamp { position: fixed; top: 40%; left: 50%; transform: translate(-50%, -50%) rotate(-30deg); font-size: 120px; font-weight: 800; color: rgba(220, 38, 38, 0.18); border: 8px solid rgba(220, 38, 38, 0.18); padding: 0 24px; pointer-events: none; z-index: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    .footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b; }
-    @media print { body { padding: 12px; } @page { margin: 0.6in; size: letter; } }
-  </style></head><body>
-  ${bodyHtml}
-  ${autoPrint}
-  </body></html>`;
-    const w = window.open('', '_blank');
-    if (!w) {
-      shop().showStatus('Pop-up blocked — allow pop-ups to print', 'error');
-      return;
-    }
-    w.document.write(html);
-    w.document.close();
+    openPrintSheet(title, bodyHtml, {
+      kind: 'document',
+      plain: !!(opts && opts.plain),
+      share: true
+    });
   }
 
   function companyBlock(company) {
@@ -3125,6 +3102,8 @@ export function installQuote() {
     }
     const title = document.getElementById('find-title');
     if (title) title.textContent = findKind === 'invoice' ? 'Find invoices' : findKind === 'po' ? 'Find POs' : 'Find quotes';
+    const searchLabel = document.getElementById('find-q-label');
+    if (searchLabel) searchLabel.textContent = findSearchLabel(findKind);
     const hint = document.getElementById('find-hint');
     if (hint) {
       const lead = findKind === 'invoice'
@@ -3360,7 +3339,7 @@ export function installQuote() {
     }
     let invoice = null;
     if (res.data.invoice_id) {
-      const inv = await client.from('invoices').select('id,number,status').eq('id', res.data.invoice_id).maybeSingle();
+      const inv = await client.from('invoices').select('id,number,status,quote_id').eq('id', res.data.invoice_id).maybeSingle();
       if (!inv.error) invoice = inv.data || null;
     }
     return { po: res.data, lines: lineRes.data || [], quote, invoice };
@@ -3381,24 +3360,28 @@ export function installQuote() {
     };
   }
 
+  function lineMoneyPair(qty, price) {
+    const priced = price != null && price !== '' && Number.isFinite(Number(price));
+    if (!priced) return { unit: '—', amount: '—' };
+    return {
+      unit: shop().money(Number(price)),
+      amount: shop().money(centsToDollars(lineCents(qty || 0, price)))
+    };
+  }
+
   function renderFindLines(lines) {
     if (!lines || !lines.length) return '<p class="empty">No lines.</p>';
-    return `<table>
-      <thead><tr><th>Part</th><th>Qty</th><th>Unit $</th><th>Amount</th></tr></thead>
-      <tbody>
-        ${lines.map(line => {
-          const qty = Number(line.qty) || 0;
-          const price = Number(line.unit_price) || 0;
-          const amount = centsToDollars(lineCents(line.qty || 0, line.unit_price || 0));
-          return `<tr>
-            <td><code>${shop().escapeHtml(line.part_number || '')}</code> ${shop().escapeHtml(line.name || '')}</td>
-            <td>${qty}</td>
-            <td>${shop().money(price)}</td>
-            <td>${shop().money(amount)}</td>
-          </tr>`;
-        }).join('')}
-      </tbody>
-    </table>`;
+    return lineCardsHtml((lines || []).map(line => {
+      const qty = Number(line.qty) || 0;
+      const pair = lineMoneyPair(qty, line.unit_price);
+      return {
+        part: line.part_number || '',
+        name: line.name || '',
+        qtyText: String(qty),
+        unitText: pair.unit,
+        amountText: pair.amount
+      };
+    }), s => shop().escapeHtml(s));
   }
 
   function poStatusWord(status) {
@@ -3416,19 +3399,20 @@ export function installQuote() {
     const esc = shop().escapeHtml;
     const bit = (label, value) => `<div><span style="color:var(--muted);">${label}</span> ${esc(value || '—')}</div>`;
     const lines = loaded.lines || [];
-    const lineRows = lines.map(line => {
+    const lineTable = lineCardsHtml(lines.map(line => {
       const qty = Number(line.qty) || 0;
-      const price = line.unit_price == null ? null : Number(line.unit_price);
-      const amount = price == null ? '' : shop().money(centsToDollars(lineCents(qty, price)));
-      const part = line.part_number || line.vendor_part_number || '';
-      return `<tr>
-        <td>${esc(part)}</td>
-        <td>${esc(line.name || '')}</td>
-        <td>${esc(qty)}</td>
-        <td>${price == null ? '' : shop().money(price)}</td>
-        <td>${amount}</td>
-      </tr>`;
-    }).join('');
+      const price = line.unit_price == null || line.unit_price === '' ? null : Number(line.unit_price);
+      const pair = price == null || !Number.isFinite(price)
+        ? { unit: '—', amount: '—' }
+        : { unit: shop().money(price), amount: shop().money(centsToDollars(lineCents(qty, price))) };
+      return {
+        part: line.part_number || line.vendor_part_number || '',
+        name: line.name || '',
+        qtyText: String(qty),
+        unitText: pair.unit,
+        amountText: pair.amount
+      };
+    }), esc);
     const quoteBtn = loaded.quote && loaded.quote.id
       ? findJumpButton('quote', loaded.quote.id, `${loaded.quote.number || '—'} ${linkWord(loaded.quote.status)}`.trim())
       : '—';
@@ -3455,10 +3439,7 @@ export function installQuote() {
         <div><span style="color:var(--muted);">Invoice</span> ${invoiceBtn}</div>
       </div>
       ${po.notes ? `<div class="notes">${esc(po.notes)}</div>` : ''}
-      <table>
-        <thead><tr><th>Part</th><th>Description</th><th>Qty</th><th>Unit $</th><th>Amount</th></tr></thead>
-        <tbody>${lineRows}</tbody>
-      </table>
+      ${lineTable}
       <div class="btn-group">
         <button type="button" class="tap" id="find-po-open">Open</button>
         <button type="button" class="secondary tap" id="find-po-reprint">Reprint</button>
@@ -4122,6 +4103,10 @@ export function installQuote() {
     const partMatches = document.getElementById('quote-part-matches');
     const renderQuotePartMatches = () => {
       if (!partSearch || !partMatches) return;
+      if (suggestIsClosed(partSearch)) {
+        partMatches.innerHTML = '';
+        return;
+      }
       const raw = partSearch.value;
       if (raw.trim().length < 2) {
         partMatches.innerHTML = '';
@@ -4148,6 +4133,9 @@ export function installQuote() {
       const id = btn.getAttribute('data-part-id');
       if (!id) return;
       addToQuote(id);
+      partSearch.value = '';
+      partSearch.blur();
+      renderQuotePartMatches();
     });
     applySaleLocks();
     document.addEventListener('click', (e) => {
