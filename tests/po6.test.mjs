@@ -60,7 +60,7 @@ const { findSearchLabel, installQuote } = await import("../src/quote.js");
 installQuote();
 const { lineCardsHtml } = await import("../src/line-cards.js");
 const { splitLabelCss } = await import("../src/label-css.js");
-const { safePdfName, pdfPageBreaks, deliverPdfFile, cleanupShareState, makePdfBlob, PDF_MAKE_FAIL, PDF_SHARE_FAIL, PDF_STANDALONE_HINT, PDF_READY, canvasLooksBlank, rejectBlankPage, stripDraftStamp } = await import("../src/pdf-share.js");
+const { safePdfName, pdfPageBreaks, deliverPdfFile, cleanupShareState, makePdfBlob, PDF_MAKE_FAIL, PDF_SHARE_FAIL, PDF_STANDALONE_HINT, PDF_READY, canvasLooksBlank, rejectBlankPage, removeDraftStamps, stripDraftStamp } = await import("../src/pdf-share.js");
 const { documentFrameCss } = await import("../src/print-sheet.js");
 
 const Q = "11111111-1111-4111-8111-111111111111";
@@ -347,9 +347,77 @@ test("share flow fallbacks", async () => {
     }
   };
   rejectBlankPage(ink);
-  const stamped = stripDraftStamp('<div class="draft-stamp">DRAFT</div><p>ZZ line</p>');
-  assert.equal(stamped.includes("draft-stamp"), false);
-  assert.equal(stamped.includes("ZZ line"), true);
+  const thin = {
+    width: 1400,
+    height: 1800,
+    getContext() {
+      return {
+        calls: 0,
+        getImageData(x, y, w, h) {
+          this.calls += 1;
+          const data = new Uint8ClampedArray(w * h * 4);
+          data.fill(255);
+          const line = 1500;
+          if (y <= line && line < y + h) {
+            const row = line - y;
+            for (let col = 0; col < w; col++) {
+              const i = (row * w + col) * 4;
+              data[i] = 30;
+              data[i + 1] = 30;
+              data[i + 2] = 30;
+            }
+          }
+          return { data };
+        }
+      };
+    }
+  };
+  const thinCtx = thin.getContext();
+  thin.getContext = () => thinCtx;
+  assert.equal(canvasLooksBlank(thin), false);
+  assert.equal(thinCtx.calls, 4);
+  const whitePage = {
+    width: 20,
+    height: 900,
+    getContext() {
+      return {
+        getImageData(x, y, w, h) {
+          return { data: new Uint8ClampedArray(w * h * 4).fill(255) };
+        }
+      };
+    }
+  };
+  assert.equal(canvasLooksBlank(whitePage), true);
+  const stamp = { gone: false, remove() { this.gone = true; } };
+  removeDraftStamps({
+    querySelectorAll(sel) { return sel === ".draft-stamp" ? [stamp] : []; }
+  });
+  assert.equal(stamp.gone, true);
+  const prevParser = globalThis.DOMParser;
+  globalThis.DOMParser = class {
+    parseFromString(html) {
+      const open = html.indexOf(">") + 1;
+      const close = html.lastIndexOf("</div>");
+      const root = { innerHTML: html.slice(open, close) };
+      root.querySelectorAll = (sel) => {
+        if (sel !== ".draft-stamp" || !root.innerHTML.includes("draft-stamp")) return [];
+        return [{
+          remove() {
+            root.innerHTML = root.innerHTML.replace(/<div class="draft-stamp">[\s\S]*?<\/div>/, "");
+          }
+        }];
+      };
+      return { getElementById(id) { return id === "po6-root" ? root : null; } };
+    }
+  };
+  try {
+    const stamped = stripDraftStamp('<div class="draft-stamp">DRAFT</div><p>ZZ line</p>');
+    assert.equal(stamped.includes("draft-stamp"), false);
+    assert.equal(stamped.includes("ZZ line"), true);
+  } finally {
+    if (prevParser === undefined) delete globalThis.DOMParser;
+    else globalThis.DOMParser = prevParser;
+  }
   assert.equal(PDF_MAKE_FAIL.includes("Couldn't make the PDF"), true);
   assert.equal(PDF_READY, "PDF ready — tap to share");
 });

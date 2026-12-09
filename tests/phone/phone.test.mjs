@@ -595,15 +595,20 @@ async function main() {
         window.__shareMeta = { text: data.text, url: data.url, title: data.title };
       };
     });
-    async function shareTable(rowCount, draft) {
+    async function shareTable(rowCount, draft, extra) {
+      const pad = extra && extra.pad != null ? extra.pad : 8;
+      const head = extra && extra.head
+        ? `<thead><tr><th style="padding:${pad}px">Part #</th><th style="padding:${pad}px">Description</th></tr></thead>`
+        : "";
       const last = "ZZ-LAST-" + rowCount;
       const bodyRows = Array.from({ length: rowCount }, (_, i) => {
         const label = i === rowCount - 1 ? last : "ZZ-ROW-" + (i + 1);
-        return `<tr><td style="padding:8px">${label}</td><td style="padding:8px">ZZ widget</td></tr>`;
+        return `<tr><td style="padding:${pad}px">${label}</td><td style="padding:${pad}px">ZZ widget</td></tr>`;
       }).join("");
       const stamp = draft ? '<div class="draft-stamp">DRAFT</div>' : "";
+      const fileTag = rowCount + (draft ? "-draft" : "") + (pad !== 8 ? "-p" + pad : "") + (head ? "-h" : "");
       await page.evaluate(() => { if (window.closePrintSheet) window.closePrintSheet(); window.__shared = []; });
-      await page.evaluate((html) => window.printDocWindow("In-Mar PO P-L00042", html), stamp + `<table><tbody>${bodyRows}</tbody></table>`);
+      await page.evaluate((html) => window.printDocWindow("In-Mar PO P-L00042", html), stamp + `<table>${head}<tbody>${bodyRows}</tbody></table>`);
       await page.click("#print-sheet button:text('Share PDF')");
       const shareState = await page.waitForFunction(() => {
         const msg = document.querySelector(".print-sheet-msg");
@@ -621,11 +626,11 @@ async function main() {
         for (let i = 0; i < bytes.length; i += step) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
         return { b64: btoa(binary), name: file.name, type: file.type, head: String.fromCharCode(...bytes.slice(0, 5)), meta: window.__shareMeta };
       });
-      const pdfPath = "/tmp/po6-" + rowCount + (draft ? "-draft" : "") + ".pdf";
+      const pdfPath = "/tmp/po6-" + fileTag + ".pdf";
       writeFileSync(pdfPath, Buffer.from(b64.b64, "base64"));
       const info = execFileSync("pdfinfo", [pdfPath], { encoding: "utf8" });
       const pages = Number((info.match(/Pages:\s+(\d+)/) || [])[1] || 0);
-      const dir = "/tmp/po6-" + rowCount + (draft ? "-draft" : "");
+      const dir = "/tmp/po6-" + fileTag;
       execFileSync("rm", ["-rf", dir]);
       execFileSync("mkdir", ["-p", dir]);
       execFileSync("pdftoppm", ["-png", "-r", "40", pdfPath, dir + "/p"]);
@@ -688,6 +693,16 @@ print(red)
     check(many.shareState === "shared", "share 160 " + many.shareState);
     check(many.pages === 7, "pdf pages 160 " + many.pages);
     check(many.lastOnLast, "last row of 160 on last page");
+    const padded = await shareTable(80, false, { pad: 10, head: true });
+    console.log("pdf 80 pad", JSON.stringify({ pages: padded.pages, last: padded.lastOnLast, state: padded.shareState }));
+    check(padded.shareState === "shared", "share 80 " + padded.shareState);
+    check(padded.pages === 4, "pdf pages 80 " + padded.pages);
+    check(padded.lastOnLast, "last row of padded 80 on last page");
+    const sixty = await shareTable(60, false, { pad: 10 });
+    console.log("pdf 60 pad", JSON.stringify({ pages: sixty.pages, last: sixty.lastOnLast, state: sixty.shareState }));
+    check(sixty.shareState === "shared", "share 60 " + sixty.shareState);
+    check(sixty.pages === 3, "pdf pages 60 " + sixty.pages);
+    check(sixty.lastOnLast, "last row of 60 on last page");
     await page.evaluate(() => window.closePrintSheet && window.closePrintSheet());
 
     await show(page, "labels");

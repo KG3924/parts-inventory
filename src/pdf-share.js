@@ -67,31 +67,30 @@ function pixelsLookBlank(data) {
   return true;
 }
 
-// A short last page can be only a totals line. Shrinking the whole canvas
-// folds that ink into the sample, which a few scattered points can miss.
+// Read the bitmap at full size. A downscaled copy turns a padded table's
+// hairline borders into white, so a real page looks blank. Strips stay small
+// enough to read, and the first non-white pixel means the page has ink.
+const BLANK_STRIP = 400;
 export function canvasLooksBlank(canvas) {
   if (!canvas || !canvas.getContext) return true;
   const w = canvas.width || 0;
   const h = canvas.height || 0;
   if (w < 1 || h < 1) return true;
+  let ctx;
+  try { ctx = canvas.getContext("2d", { willReadFrequently: true }); }
+  catch (e) { ctx = null; }
+  if (!ctx) {
+    try { ctx = canvas.getContext("2d"); }
+    catch (e) { return true; }
+  }
+  if (!ctx || !ctx.getImageData) return true;
   try {
-    const sw = Math.max(1, Math.min(48, w));
-    const sh = Math.max(1, Math.min(48, h));
-    if (typeof document !== "undefined" && document.createElement) {
-      const copy = document.createElement("canvas");
-      if (copy && typeof copy.getContext === "function") {
-        copy.width = sw;
-        copy.height = sh;
-        const sctx = copy.getContext("2d");
-        if (sctx && sctx.drawImage && sctx.getImageData) {
-          sctx.drawImage(canvas, 0, 0, sw, sh);
-          return pixelsLookBlank(sctx.getImageData(0, 0, sw, sh).data);
-        }
-      }
+    for (let y = 0; y < h; y += BLANK_STRIP) {
+      const sh = Math.min(BLANK_STRIP, h - y);
+      const data = ctx.getImageData(0, y, w, sh).data;
+      if (!pixelsLookBlank(data)) return false;
     }
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx || !ctx.getImageData) return true;
-    return pixelsLookBlank(ctx.getImageData(0, 0, w, h).data);
+    return true;
   } catch (e) {
     return true;
   }
@@ -105,8 +104,26 @@ export function rejectBlankPage(canvas) {
   }
 }
 
+export function removeDraftStamps(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return;
+  const nodes = root.querySelectorAll(".draft-stamp");
+  const list = [];
+  for (let i = 0; i < nodes.length; i++) list.push(nodes[i]);
+  list.forEach(el => {
+    if (!el) return;
+    if (typeof el.remove === "function") el.remove();
+    else if (el.parentNode) el.parentNode.removeChild(el);
+  });
+}
+
 export function stripDraftStamp(html) {
-  return String(html || "").replace(/<div\b[^>]*\bdraft-stamp\b[^>]*>[\s\S]*?<\/div>/gi, "");
+  const source = String(html || "");
+  if (typeof DOMParser !== "function") return source;
+  const doc = new DOMParser().parseFromString('<div id="po6-root">' + source + "</div>", "text/html");
+  const root = doc.getElementById ? doc.getElementById("po6-root") : null;
+  if (!root) return source;
+  removeDraftStamps(root);
+  return root.innerHTML;
 }
 
 export function htmlHasDraftStamp(html) {
@@ -315,7 +332,7 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
   try {
     const sourceHtml = innerHtml || "";
     const hasDraft = htmlHasDraftStamp(sourceHtml);
-    const html = captureDocumentHtml(css || "", stripDraftStamp(sourceHtml));
+    const html = captureDocumentHtml(css || "", sourceHtml);
     const doc = iframe.contentDocument;
     doc.open();
     doc.write(html);
@@ -324,6 +341,10 @@ export async function makePdfBlob({ css, innerHtml, signal, state, foreignObject
     drawDoc.open();
     drawDoc.write(html);
     drawDoc.close();
+    // position:fixed would land on one sliced page. Drop it from the parsed
+    // documents and paint the mark onto each page bitmap instead.
+    removeDraftStamps(doc);
+    removeDraftStamps(drawDoc);
     await waitImages(doc, 2500);
     await waitImages(drawDoc, 2500);
     throwIfAborted(signal);
