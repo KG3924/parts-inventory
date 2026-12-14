@@ -560,6 +560,8 @@
       #find-detail table { table-layout: fixed; }
       #find-detail th, #find-detail td { overflow-wrap: anywhere; }
     }
+    .label-fit-flag { width: 3.5in; max-width: 100%; margin: -8px auto 14px; padding: 4px 8px; box-sizing: border-box; background: #fef3c7; border: 1px solid #f59e0b; border-radius: 4px; color: #92400e; font-size: 0.8rem; font-weight: 600; }
+    .dk1201-preview .dk-name-box { flex: 1 1 auto; min-height: 0; }
   </style>
 </head>
 <body class="auth-locked">
@@ -950,7 +952,7 @@
           <button type="button" id="print-brother-btn" onclick="printLabelsBrother()">Print on Brother QL (DK-1201)</button>
           <button type="button" class="secondary" id="print-paper-btn" onclick="printLabelsPaper()">Print on letter paper (8 / sheet)</button>
         </div>
-        <p class="hint">DK-1201: print at <strong>100% / Actual size</strong>. Names ≤ 32 chars. Letter: 8 / sheet.</p>
+        <p class="hint">DK-1201: print at <strong>100% / Actual size</strong>. The full name always prints; a long name prints smaller. Letter: 8 / sheet.</p>
         <div id="batch-label-preview" style="background:white; border-radius:8px; padding:0.75rem; border:1px solid var(--border); overflow-x:auto;"></div>
       </div>
     </div>
@@ -3759,84 +3761,6 @@ notify pgrst, 'reload schema';</pre>
     /** Last generated label payload for print windows (avoids re-selecting). */
     let lastLabelItems = [];
 
-    /**
-     * DK-1201 text budget (3.5" × 1.1", 0.95" QR, ~2.37" × ~0.73" name box).
-     * Name auto-sizes to the largest font that fits the leftover space above the part #.
-     * 32 chars stays large (~20–26px, 1–2 lines). Part # stays 16px at QR bottom.
-     */
-    const LABEL_DK_NAME_MAX = 32;
-    const LABEL_DK_PN_ONE_LINE = 22;
-    const LABEL_DK_PN_HARD = 28;
-
-    function shortLabelName(name, max) {
-      const n = String(name || '');
-      return n.length > max ? n.slice(0, max - 1) + '…' : n;
-    }
-    function shortLabelPn(pn, max) {
-      const n = String(pn || '');
-      return n.length > max ? n.slice(0, max - 1) + '…' : n;
-    }
-
-    /**
-     * Grow item-name font until it fills the leftover box (1 line if that is bigger, else 2).
-     * Used by on-screen preview and the Brother print popup.
-     */
-    function fitDkLabelName(nameEl) {
-      if (!nameEl) return;
-      const box = nameEl.parentElement;
-      if (!box) return;
-      const w = box.clientWidth;
-      const h = box.clientHeight;
-      if (w < 8 || h < 8) return;
-
-      nameEl.style.margin = '0';
-      nameEl.style.padding = '0';
-      nameEl.style.fontWeight = '700';
-      nameEl.style.lineHeight = '1.12';
-      nameEl.style.overflow = 'hidden';
-      nameEl.style.display = 'block';
-      nameEl.style.wordBreak = 'break-word';
-      nameEl.style.hyphens = 'none';
-
-      const minPx = 13;
-      const maxPx = Math.min(28, Math.floor(h / 1.12));
-
-      function fits(px, lines) {
-        nameEl.style.fontSize = px + 'px';
-        nameEl.style.whiteSpace = lines === 1 ? 'nowrap' : 'normal';
-        const lh = px * 1.12;
-        if (nameEl.scrollWidth > w + 1) return false;
-        if (nameEl.scrollHeight > h + 1) return false;
-        if (nameEl.scrollHeight > lh * lines + 2) return false;
-        return true;
-      }
-
-      function bestFor(lines) {
-        let lo = minPx, hi = maxPx, best = minPx;
-        for (let i = 0; i < 18; i++) {
-          const mid = (lo + hi) / 2;
-          if (fits(mid, lines)) { best = mid; lo = mid; }
-          else hi = mid;
-        }
-        return best;
-      }
-
-      const one = bestFor(1);
-      const two = bestFor(2);
-      if (one >= two && one >= 16) {
-        nameEl.style.whiteSpace = 'nowrap';
-        nameEl.style.fontSize = one + 'px';
-      } else {
-        nameEl.style.whiteSpace = 'normal';
-        nameEl.style.fontSize = two + 'px';
-      }
-    }
-
-    function fitAllDkLabelNames(root) {
-      const scope = root || document;
-      scope.querySelectorAll('.dk-name').forEach(fitDkLabelName);
-    }
-
     function generateBatchLabels() {
       const checked = [...document.querySelectorAll('.label-check:checked')].map(cb => cb.value);
       if (checked.length === 0) {
@@ -3860,19 +3784,16 @@ notify pgrst, 'reload schema';</pre>
       preview.innerHTML = `
         <p style="margin:0 0 10px;font-size:0.8rem;color:var(--muted);line-height:1.35;">
           Actual size · Brother DK-1201 <strong>3.5&quot; × 1.1&quot;</strong> ·
-          name auto-sizes (keep ≤ ${LABEL_DK_NAME_MAX} chars) ·
-          part # ≤ ${LABEL_DK_PN_ONE_LINE} chars
+          the full name and part # always print; a long name prints smaller (never below 10px). A note under a label means the name is too long to read well: shorten it in Inventory.
         </p>
         <div id="batch-label-frames"></div>`;
 
       const frames = document.getElementById('batch-label-frames');
       frames.innerHTML = lastLabelItems.map((item, idx) => {
-        const shortName = shortLabelName(item.name, LABEL_DK_NAME_MAX);
-        const pnShow = shortLabelPn(item.part_number, LABEL_DK_PN_HARD);
         return `
         <div class="dk1201-preview" style="
           color:#000; font-family:Arial,Helvetica,sans-serif;
-          width:3.5in; height:1.1in; max-width:100%;
+          width:calc(3.5in + 2px); height:1.1in; max-width:100%;
           margin:0 auto 14px;
           padding:0.06in 0.06in 0.06in 0.08in;
           border:1px dashed #999;
@@ -3894,16 +3815,15 @@ notify pgrst, 'reload schema';</pre>
           <div style="
             flex:1 1 auto; min-width:0; height:0.95in;
             text-align:left; display:flex; flex-direction:column;
-            justify-content:flex-end; overflow:hidden;
+            justify-content:flex-end;
           ">
-            <div class="dk-name-box" style="flex:1 1 auto; min-height:0; overflow:hidden;">
-              <div class="dk-name">${escapeHtml(shortName)}</div>
+            <div class="dk-name-box" style="min-height:0; overflow:hidden;">
+              <div class="dk-name">${escapeHtml(item.name)}</div>
             </div>
-            <div style="
-              flex:0 0 auto; font-weight:700;font-size:16px;line-height:1.15;letter-spacing:0.01em;
-              overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+            <div class="p" style="
+              flex:0 0 auto; font-weight:700; font-size:16px; line-height:1.15;
               word-break:break-all; padding-top:2px;
-            ">${escapeHtml(pnShow)}</div>
+            ">${escapeHtml(item.part_number)}</div>
           </div>
         </div>`;
       }).join('');
@@ -3917,9 +3837,7 @@ notify pgrst, 'reload schema';</pre>
       });
 
       card.style.display = 'block';
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => fitAllDkLabelNames(frames));
-      });
+      window.fitPreviewLabels(frames);
       showStatus(`${items.length} QR labels ready — preview is actual DK-1201 size; print at 100%`, 'success');
     }
 
@@ -3979,13 +3897,18 @@ notify pgrst, 'reload schema';</pre>
           image-rendering: pixelated; image-rendering: crisp-edges;
           -webkit-print-color-adjust: exact; print-color-adjust: exact;
         }
-        .plabel .txt { flex: 1 1 auto; min-width: 0; text-align: left; }
-        .plabel .n { font-weight: 600; font-size: 12px; line-height: 1.25;
-          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 6px; color: #222; }
-        .plabel .p { font-weight: 700; font-size: 16px; line-height: 1.2;
-          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .plabel .txt {
+          flex: 1 1 auto; min-width: 0; min-height: 0; align-self: stretch;
+          text-align: left; overflow: hidden;
+          display: flex; flex-direction: column; justify-content: center;
+        }
+        .plabel .n {
+          flex: 0 1 auto; min-height: 0; max-height: calc(100% - 48px); overflow: clip;
+          font-weight: 600; font-size: 12px; line-height: 1.25; margin-bottom: 6px; color: #222;
+        }
+        .plabel .p { flex: 0 0 auto; font-weight: 700; font-size: 16px; line-height: 1.2; word-break: break-all; }
       `;
-      // DK-1201 die-cut ≈ 3.5" × 1.1". QR 0.95"; leftover ~2.37" for name (2 lines) + PN.
+      // DK-1201 die-cut ≈ 3.5" × 1.1". QR 0.95"; leftover ~2.37" for the name and part #.
       const brotherCss = `
         @page { size: 3.5in 1.1in; margin: 0; }
         * { box-sizing: border-box; }
@@ -3999,6 +3922,7 @@ notify pgrst, 'reload schema';</pre>
           page-break-inside: avoid;
           display: flex; flex-direction: row; align-items: center; gap: 0.06in;
           overflow: hidden; background: #fff;
+          font-family: Arial, Helvetica, sans-serif;
         }
         .blabel:last-child { page-break-after: auto; }
         .blabel .qr-img {
@@ -4008,14 +3932,13 @@ notify pgrst, 'reload schema';</pre>
         }
         .blabel .txt {
           flex: 1 1 auto; min-width: 0; height: 0.95in;
-          text-align: left; overflow: hidden;
+          text-align: left;
           display: flex; flex-direction: column; justify-content: flex-end;
         }
         .blabel .dk-name-box { flex: 1 1 auto; min-height: 0; overflow: hidden; }
         .blabel .dk-name { font-weight: 700; line-height: 1.12; color: #111; }
         .blabel .p {
           flex: 0 0 auto; font-weight: 700; font-size: 16px; line-height: 1.15; padding-top: 2px;
-          overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
           word-break: break-all;
         }
       `;
@@ -4030,8 +3953,8 @@ notify pgrst, 'reload schema';</pre>
           <div class="blabel">
             ${qrImg(qrs[idx])}
             <div class="txt">
-              <div class="dk-name-box"><div class="dk-name">${escapeHtml(shortLabelName(item.name, LABEL_DK_NAME_MAX))}</div></div>
-              <div class="p">${escapeHtml(shortLabelPn(item.part_number, LABEL_DK_PN_HARD))}</div>
+              <div class="dk-name-box"><div class="dk-name">${escapeHtml(item.name)}</div></div>
+              <div class="p">${escapeHtml(item.part_number)}</div>
             </div>
           </div>`).join('');
       } else {
@@ -4043,8 +3966,8 @@ notify pgrst, 'reload schema';</pre>
             return `<div class="plabel">
               ${qrImg(qrs[idx])}
               <div class="txt">
-                <div class="n">${escapeHtml(shortLabelName(item.name, 48))}</div>
-                <div class="p">${escapeHtml(shortLabelPn(item.part_number, 36))}</div>
+                <div class="n">${escapeHtml(item.name)}</div>
+                <div class="p">${escapeHtml(item.part_number)}</div>
               </div>
             </div>`;
           }).join('');

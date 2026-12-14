@@ -1,11 +1,11 @@
-let bodyHtml = '';
+      let bodyHtml = '';
       if (isBrother) {
         bodyHtml = items.map((item, idx) => `
           <div class="blabel">
             ${qrImg(qrs[idx])}
             <div class="txt">
-              <div class="dk-name-box"><div class="dk-name">${escapeHtml(shortLabelName(item.name, LABEL_DK_NAME_MAX))}</div></div>
-              <div class="p">${escapeHtml(shortLabelPn(item.part_number, LABEL_DK_PN_HARD))}</div>
+              <div class="dk-name-box"><div class="dk-name">${escapeHtml(item.name)}</div></div>
+              <div class="p">${escapeHtml(item.part_number)}</div>
             </div>
           </div>`).join('');
       } else {
@@ -17,8 +17,8 @@ let bodyHtml = '';
             return `<div class="plabel">
               ${qrImg(qrs[idx])}
               <div class="txt">
-                <div class="n">${escapeHtml(shortLabelName(item.name, 48))}</div>
-                <div class="p">${escapeHtml(shortLabelPn(item.part_number, 36))}</div>
+                <div class="n">${escapeHtml(item.name)}</div>
+                <div class="p">${escapeHtml(item.part_number)}</div>
               </div>
             </div>`;
           }).join('');
@@ -28,4 +28,3 @@ let bodyHtml = '';
         bodyHtml = pages.join('');
       }
 
-      

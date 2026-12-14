@@ -4,12 +4,13 @@ import { installCustomers } from "./customers.js";
 import { installPo } from "./po.js";
 import { installSearchBoxes } from "./search-clear.js";
 import { splitLabelCss } from "./label-css.js";
-import { prepareLabelSheet } from "./label-fit.js";
+import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
 import { installPrintSheetCss } from "./print-sheet.js";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
 window.prepareLabelSheet = prepareLabelSheet;
+window.fitPreviewLabels = fitPreviewLabels;
 installQuote();
 installCustomers();
 installPo();
