@@ -216,6 +216,29 @@ function collectScript() {
         lines: rects.length
       };
     }
+    function drawnNameBottom(name, nameBox) {
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      const rects = [...range.getClientRects()].filter(r => r.width > 0.5 && r.height > 0.5);
+      if (!rects.length) return null;
+      let bottom = Math.max(...rects.map(r => r.bottom));
+      let node = name;
+      const frame = name.closest(".plabel, .blabel, .dk1201-preview");
+      while (node && node !== frame) {
+        const oy = getComputedStyle(node).overflowY;
+        if (oy === "hidden" || oy === "clip" || oy === "scroll" || oy === "auto") {
+          bottom = Math.min(bottom, node.getBoundingClientRect().bottom);
+        }
+        node = node.parentElement;
+      }
+      if (nameBox && nameBox !== name) {
+        const oy = getComputedStyle(nameBox).overflowY;
+        if (oy === "hidden" || oy === "clip" || oy === "scroll" || oy === "auto") {
+          bottom = Math.min(bottom, nameBox.getBoundingClientRect().bottom);
+        }
+      }
+      return bottom;
+    }
     function clipInfo(el) {
       const s = getComputedStyle(el);
       return {
@@ -265,6 +288,7 @@ function collectScript() {
         pnBox: { w: pn.clientWidth, h: pn.clientHeight, sw: pn.scrollWidth, sh: pn.scrollHeight, top: pb.top, bottom: pb.bottom },
         nameText: textBox(name),
         pnText: textBox(pn),
+        drawnNameBottom: drawnNameBottom(name, nameBox),
         frame: { left: frame.left, right: frame.right, top: frame.top, bottom: frame.bottom },
         qr: ib ? { x: ib.x - frame.x, y: ib.y - frame.y, w: ib.width, h: ib.height } : null,
         flagInside: !!label.querySelector(".label-fit-flag"),
@@ -272,6 +296,12 @@ function collectScript() {
       };
     });
   };
+}
+
+function cellWidth(rows) {
+  const row = rows && rows[0];
+  if (!row) return 0;
+  return row.frame.right - row.frame.left;
 }
 
 function assertLabels(rows, view, previewSizes) {
@@ -286,7 +316,8 @@ function assertLabels(rows, view, previewSizes) {
     check(row.pn === part.part_number, tag + " pn sliced " + row.pn);
     check(!row.name.includes("…") && !row.name.includes("...") && !row.pn.includes("…") && !row.pn.includes("..."), tag + " ellipsis");
     for (const [which, style] of [["name", row.nameStyle], ["pn", row.pnStyle]]) {
-      check(style.overflow !== "hidden", tag + " " + which + " overflow " + style.overflow);
+      const letterNameClip = view.startsWith("letter") && which === "name";
+      if (!letterNameClip) check(style.overflow !== "hidden", tag + " " + which + " overflow " + style.overflow);
       check(style.textOverflow !== "ellipsis", tag + " " + which + " text-overflow");
       check(style.whiteSpace !== "nowrap", tag + " " + which + " nowrap");
       check(style.clamp === "none" || style.clamp === "" || style.clamp === "unset", tag + " " + which + " clamp " + style.clamp);
@@ -317,13 +348,16 @@ function assertLabels(rows, view, previewSizes) {
     if (part.name.length >= 400 && (view === "preview" || view.startsWith("brother"))) {
       check(textPast, tag + " long name was not cut");
     }
-    if (part.name.startsWith("Rigid Blade with Attachment clip 550") && view !== "letter") {
+    if (part.name.length >= 400) {
+      check(row.drawnNameBottom != null && row.drawnNameBottom <= row.pnBox.top + 0.5, tag + " drawn name over pn " + (row.drawnNameBottom == null ? "none" : row.drawnNameBottom.toFixed(2)) + " > " + row.pnBox.top.toFixed(2));
+    }
+    if (part.name.startsWith("Rigid Blade with Attachment clip 550") && view !== "letter-print") {
       check(row.nameText && row.nameText.lines >= 2, tag + " did not wrap");
     }
-    if ((part.part_number.length === 29 || part.part_number.length === 60) && view !== "letter") {
+    if ((part.part_number.length === 29 || part.part_number.length === 60) && view !== "letter-print") {
       check(row.pnText && row.pnText.lines >= 2, tag + " pn lines " + (row.pnText && row.pnText.lines));
     }
-    if (part.part_number.length === 29 && view === "letter") {
+    if (part.part_number.length === 29 && view.startsWith("letter")) {
       check(row.pn === part.part_number, tag + " pn not full");
     }
     if (part.name.length === 121 && (view === "preview" || view.startsWith("brother"))) {
@@ -338,7 +372,7 @@ function assertLabels(rows, view, previewSizes) {
     }
     check(!row.flagInside, tag + " flag inside label");
     if (view !== "preview") check(row.sheetFlags === 0, tag + " print flag " + row.sheetFlags);
-    const expect = QR_BOX[view.startsWith("brother") ? "brother" : view === "letter" ? "letter" : "preview"];
+    const expect = QR_BOX[view.startsWith("brother") ? "brother" : view.startsWith("letter") ? "letter" : "preview"];
     check(row.qr && near(row.qr.x, expect.x, 0.05) && near(row.qr.y, expect.y, 0.05) && near(row.qr.w, expect.w, 0.05) && near(row.qr.h, expect.h, 0.05), tag + " qr box " + (row.qr ? [row.qr.x, row.qr.y, row.qr.w, row.qr.h].map(n => n.toFixed(2)).join(",") : "none"));
     sizes.set(part.barcode, { name: row.nameStyle.fontSize, pn: row.pnStyle.fontSize });
     if (view === "preview") {
@@ -443,15 +477,33 @@ async function run(browserType, name) {
     await openPrint(page, "paper");
     const letterPage = await page.locator("#print-sheet-page").textContent();
     check(/size:\s*letter/.test(letterPage), name + " letter @page " + letterPage);
+    const letterScreen = await page.evaluate(collectScript(), "letter");
+    console.log(name, "letter screen cell", cellWidth(letterScreen));
+    assertLabels(letterScreen, "letter-screen", previewSizes);
     await page.emulateMedia({ media: "print" });
-    const letter = await page.evaluate(collectScript(), "letter");
-    assertLabels(letter, "letter", previewSizes);
+    const letterPrint = await page.evaluate(collectScript(), "letter");
+    console.log(name, "letter print cell", cellWidth(letterPrint));
+    assertLabels(letterPrint, "letter-print", previewSizes);
     await checkQrImages(page, ".plabel:visible", name + " letter");
     if (name === "chromium") {
       const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
       const pages = pdfPages(pdf);
       check(pages === Math.ceil(PARTS.length / 8), name + " letter pages " + pages);
     }
+    await page.evaluate(async () => {
+      const mount = document.querySelector("#print-sheet .print-sheet-scroll > div");
+      const root = mount.shadowRoot;
+      const wrap = root.querySelector(".doc-wrap");
+      const gap = 0.1 * 96;
+      wrap.style.width = (364 * 2 + gap) + "px";
+      wrap.style.maxWidth = "none";
+      await window.prepareLabelSheet(root);
+    });
+    const letterReal = await page.evaluate(collectScript(), "letter");
+    const realW = cellWidth(letterReal);
+    console.log(name, "letter real cell", realW);
+    check(Math.abs(realW - 364) <= 12, name + " letter real cell " + realW);
+    assertLabels(letterReal, "letter-real", previewSizes);
     await page.emulateMedia({ media: "screen" });
     await page.evaluate(() => window.closePrintSheet());
     console.log(name, "failures so far", failures.length);

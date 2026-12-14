@@ -99,7 +99,9 @@ export function fitLabel(label, kind) {
     const lines = Math.max(1, Math.floor((avail + 0.5) / lh));
     clipBox.style.height = (lines * lh) + "px";
     clipBox.style.flex = "0 0 auto";
-    if (kind !== "paper") clipBox.style.overflow = "hidden"; // Letter already clips on .plabel .txt
+    // Clip the name box itself. On Letter the name is .n, and .txt also holds the
+    // part #, so clipping only .txt lets a too-long name paint over the part #.
+    clipBox.style.overflow = "hidden";
   }
   label.dataset.fitName = String(n.px);
   label.dataset.fitPn = String(p.px);
