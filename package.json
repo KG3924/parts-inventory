@@ -6,7 +6,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test tests/*.mjs",
-    "test:phone": "npm run build && node tests/phone/phone.test.mjs"
+    "test:phone": "npm run build && node tests/phone/phone.test.mjs",
+    "test:labels": "node tests/labels/label-fit.test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2",

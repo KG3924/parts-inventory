@@ -456,6 +456,52 @@ test("label css moves body rules and keeps the page text", () => {
   assert.match(brother.wrapperCss, /width: 3\.5in/);
 });
 
+test("label fixtures keep the full name and do not ellipsize it", () => {
+  const html = read("index.html");
+  assert.equal(/shortLabel|LABEL_DK_/.test(html), false);
+  for (const file of ["tests/fixtures/brotherCss.txt", "tests/fixtures/paperCss.txt", "tests/fixtures/label-body-src.txt"]) {
+    const text = read(file);
+    assert.equal(/text-overflow/i.test(text), false, file + " text-overflow");
+    assert.equal(/line-clamp/i.test(text), false, file + " line-clamp");
+    assert.equal(/nowrap/i.test(text), false, file + " nowrap");
+  }
+  function textElement(sel) {
+    return sel.split(",").some(part => {
+      const s = part.trim();
+      if (/\.dk-name-box\b/.test(s)) return false;
+      if (/\.dk-name\b/.test(s)) return true;
+      if (/(^|[^\w-])\.n\b/.test(s)) return true;
+      if (/(^|[^\w-])\.p\b/.test(s)) return true;
+      if (/\.blabel\s+\.txt\b/.test(s)) return true;
+      return false;
+    });
+  }
+  function allowedOverflow(sel) {
+    return sel.split(",").every(part => {
+      const s = part.trim();
+      if (textElement(s)) return false;
+      return /^(html\s*,\s*body|html|body)$/.test(s)
+        || s === ".blabel"
+        || s === ".plabel"
+        || s === ".dk1201-preview"
+        || /\.dk-name-box\b/.test(s)
+        || s === ".plabel .txt";
+    });
+  }
+  for (const file of ["tests/fixtures/brotherCss.txt", "tests/fixtures/paperCss.txt"]) {
+    const text = read(file);
+    const re = /([^{}@]+)\{([^}]*)\}/g;
+    let match;
+    while ((match = re.exec(text))) {
+      const sel = match[1].trim();
+      const body = match[2];
+      if (!/overflow\s*:\s*hidden/i.test(body)) continue;
+      assert.equal(textElement(sel), false, file + " hides " + sel);
+      assert.equal(allowedOverflow(sel), true, file + " unexpected overflow on " + sel);
+    }
+  }
+});
+
 test("new helpers escape text", () => {
   const bad = "<img src=x onerror=1>";
   const html = [

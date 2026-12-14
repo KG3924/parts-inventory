@@ -55,3 +55,7 @@ HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
+
+## qrcode 1.5.4
+
+MIT. Copyright (c) 2012 Ryan Day. The label check vendors the browser build at tests/labels/qrcode.js, the same file as https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.js. The shop page still loads that build from the CDN.
