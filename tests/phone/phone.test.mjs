@@ -43,7 +43,7 @@ function serve() {
 const failures = [];
 function check(cond, msg) { if (!cond) failures.push(msg); }
 
-async function boot(context, path, zoom, withVendor) {
+async function boot(context, path, zoom, withVendor, withArea) {
   const page = await context.newPage();
   const aborted = [];
   await page.addInitScript(init => {
@@ -150,7 +150,7 @@ async function boot(context, path, zoom, withVendor) {
       functions: { invoke: async () => ({ data: {}, error: null }) }
     };
     window.supabase = { createClient: () => client };
-  }, { zoom, user: USER, db: seed(withVendor) });
+  }, { zoom, user: USER, db: seed(withVendor, withArea) });
   await page.route("**/*", route => {
     const url = route.request().url();
     if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return route.continue();
@@ -167,7 +167,7 @@ async function boot(context, path, zoom, withVendor) {
   return { page, aborted, errors };
 }
 
-function seed(withVendor) {
+function seed(withVendor, withArea) {
   const parts = [];
   for (let i = 0; i < 10; i++) {
     parts.push({
@@ -227,6 +227,18 @@ function seed(withVendor) {
     list_price: 10
   });
   if (withVendor) parts.forEach(part => { part.vendor_part_number = part.part_number === "ZZ-WYNN-1" ? "ZZ-V-100" : ""; });
+  if (withArea) {
+    parts.forEach(part => { part.area = null; });
+    parts[0].area = "Mezzanine";
+    parts[0].location = "ZZ-A1";
+    parts[0].name = "ZZ Blade 10in";
+    parts[1].area = "Parts Room";
+    parts[1].location = "ZZ-A1";
+    parts[2].area = "Mezzanine";
+    parts[2].location = "";
+    parts[3].area = "Mezzanine";
+    parts[3].location = "ZZ-B2";
+  }
   const line = (n) => ({ line_no: n, part_number: "ZZ-PART-" + n, name: "ZZ line " + n + " " + LONG, qty: 2, unit_price: 12.5, inventory_id: parts[0].id, vendor_part_number: "" });
   const lines = [0, 1, 2].map(line);
   return {
@@ -950,6 +962,164 @@ print(red)
     });
     check(vendorField === "ZZ-V-100", "shelf vendor field " + vendorField);
     await vend.page.close();
+
+    const noAreaSave = await boot(context, origin + "/index.html", "100");
+    await noAreaSave.page.setViewportSize({ width: 390, height: 844 });
+    await ready(noAreaSave.page);
+    const missingAreaUi = await noAreaSave.page.evaluate(() => ({
+      hint: document.getElementById("area-hint") && !document.getElementById("area-hint").hidden,
+      wrapHidden: document.getElementById("item-area-wrap") && document.getElementById("item-area-wrap").hidden,
+      shelvesHint: (document.getElementById("shelves-root") || {}).innerText || ""
+    }));
+    await show(noAreaSave.page, "shelves");
+    const missingShelves = await noAreaSave.page.evaluate(() => document.getElementById("shelves-root").innerText);
+    check(missingAreaUi.wrapHidden, "area field hidden when column missing");
+    check(missingShelves.includes("Area needs the sg2_area_shelf SQL step."), "missing area hint " + missingShelves.slice(0, 80));
+    check(missingShelves.includes("New shelf code") && missingShelves.includes("No shelf yet"), "missing area keeps #59 shelves " + missingShelves.slice(0, 120));
+    await show(noAreaSave.page, "add");
+    await noAreaSave.page.fill("#item-name", "ZZ Blade 10in");
+    await noAreaSave.page.fill("#item-barcode", "ZZ-NEW-1");
+    await noAreaSave.page.click("#item-save-btn");
+    await noAreaSave.page.waitForTimeout(300);
+    const addWrite = await noAreaSave.page.evaluate(() => {
+      const writes = (window.__writes || []).filter(w => w.table === "inventory");
+      return writes.map(w => ({ op: w.op, hasArea: Object.prototype.hasOwnProperty.call(w.payload || {}, "area"), hasQty: Object.prototype.hasOwnProperty.call(w.payload || {}, "qty") && w.op === "update" }));
+    });
+    check(addWrite.length > 0 && addWrite.every(w => !w.hasArea), "add part omitted area " + JSON.stringify(addWrite));
+    await show(noAreaSave.page, "inventory");
+    await noAreaSave.page.evaluate(() => window.editItem && window.editItem((window.InmarShop.inventory || [])[0].id));
+    await noAreaSave.page.waitForTimeout(80);
+    await noAreaSave.page.fill("#item-name", "ZZ widget renamed");
+    await noAreaSave.page.click("#item-save-btn");
+    await noAreaSave.page.waitForTimeout(300);
+    await show(noAreaSave.page, "shelves");
+    await noAreaSave.page.locator(".shelf-row").first().click();
+    await noAreaSave.page.waitForTimeout(80);
+    await noAreaSave.page.evaluate(() => {
+      const card = document.querySelector(".shelf-card");
+      if (!card) return;
+      const notes = card.querySelector("[data-f=notes]");
+      notes.value = "ZZ note";
+      notes.dispatchEvent(new Event("input", { bubbles: true }));
+      card.querySelector("button").click();
+    });
+    await noAreaSave.page.waitForTimeout(300);
+    const missingWrites = await noAreaSave.page.evaluate(() => (window.__writes || []).filter(w => w.table === "inventory").map(w => Object.prototype.hasOwnProperty.call(w.payload || {}, "area")));
+    check(missingWrites.length >= 2 && missingWrites.every(flag => !flag), "edit and shelf writes omitted area " + JSON.stringify(missingWrites));
+    await noAreaSave.page.close();
+
+    const areaRun = await boot(context, origin + "/index.html", "100", false, true);
+    await areaRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(areaRun.page);
+    for (const width of [320, 375, 390, 430]) {
+      for (const zoom of ["100", "115"]) {
+        await areaRun.page.setViewportSize({ width, height: width < 400 ? 700 : 900 });
+        await areaRun.page.evaluate(z => document.documentElement.setAttribute("data-zoom", z), zoom);
+        await show(areaRun.page, "shelves");
+        if (await areaRun.page.evaluate(() => !!(history.state && history.state.shelf))) {
+          await areaRun.page.goBack();
+          await areaRun.page.waitForTimeout(80);
+        }
+        const listText = await areaRun.page.evaluate(() => document.getElementById("shelves-root").innerText);
+        check(listText.includes("Mezzanine") && listText.includes("Parts Room") && listText.includes("Warehouse Rack"), width + " @" + zoom + " area headings " + listText.slice(0, 160));
+        check(listText.includes("No shelf"), width + " @" + zoom + " no shelf bucket");
+        const listOver = await overflowReport(areaRun.page);
+        check(listOver.length === 0, width + " @" + zoom + " area shelves overflow " + listOver.join("; "));
+        const taps = await tapAndFont(areaRun.page);
+        check(taps.length === 0, width + " @" + zoom + " area shelves " + taps.join("; "));
+        await areaRun.page.evaluate(() => {
+          const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+          if (heading) heading.click();
+        });
+        await areaRun.page.waitForTimeout(80);
+        const areaScreen = await areaRun.page.evaluate(() => document.getElementById("shelves-root").innerText);
+        check(areaScreen.includes("Mezzanine") && areaScreen.includes("ZZ-A1"), width + " @" + zoom + " area screen " + areaScreen.slice(0, 120));
+        const areaOver = await overflowReport(areaRun.page);
+        check(areaOver.length === 0, width + " @" + zoom + " area screen overflow " + areaOver.join("; "));
+        await areaRun.page.evaluate(() => {
+          const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+          if (row) row.click();
+        });
+        await areaRun.page.waitForTimeout(80);
+        const shelfScreen = await areaRun.page.evaluate(() => {
+          const title = (document.querySelector("#shelves-root h2") || {}).textContent || "";
+          const parts = [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value);
+          return { title, parts };
+        });
+        check(shelfScreen.title.includes("Mezzanine") && shelfScreen.title.includes("ZZ-A1"), width + " @" + zoom + " shelf title " + shelfScreen.title);
+        check(shelfScreen.parts.includes("ZZ-PART-0") && !shelfScreen.parts.includes("ZZ-PART-1"), width + " @" + zoom + " mezzanine shelf parts " + JSON.stringify(shelfScreen.parts));
+        const shelfOver = await overflowReport(areaRun.page);
+        check(shelfOver.length === 0, width + " @" + zoom + " area shelf overflow " + shelfOver.join("; "));
+        await show(areaRun.page, "add");
+        const editOver = await overflowReport(areaRun.page);
+        check(editOver.length === 0, width + " @" + zoom + " edit overflow " + editOver.join("; "));
+        await show(areaRun.page, "labels");
+        const labelsOver = await overflowReport(areaRun.page);
+        check(labelsOver.length === 0, width + " @" + zoom + " labels overflow " + labelsOver.join("; "));
+      }
+    }
+    await areaRun.page.setViewportSize({ width: 390, height: 844 });
+    await show(areaRun.page, "shelves");
+    if (await areaRun.page.evaluate(() => !!(history.state && history.state.shelf))) {
+      await areaRun.page.goBack();
+      await areaRun.page.waitForTimeout(80);
+    }
+    await areaRun.page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".shelf-row")].filter(b => b.textContent.startsWith("ZZ-A1"));
+      const room = rows.find(b => {
+        let n = b.previousElementSibling;
+        while (n && !n.classList.contains("area-heading")) n = n.previousElementSibling;
+        return n && n.textContent.startsWith("Parts Room");
+      });
+      if (room) room.click();
+    });
+    await areaRun.page.waitForTimeout(80);
+    const roomParts = await areaRun.page.evaluate(() => [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value));
+    check(roomParts.includes("ZZ-PART-1") && !roomParts.includes("ZZ-PART-0"), "parts room ZZ-A1 only " + JSON.stringify(roomParts));
+    await areaRun.page.goBack();
+    await areaRun.page.waitForTimeout(80);
+    const afterBack = await areaRun.page.evaluate(() => document.getElementById("shelves-root").innerText);
+    check(afterBack.includes("Mezzanine") && afterBack.includes("Parts Room"), "back to shelves " + afterBack.slice(0, 80));
+    await areaRun.page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".shelf-row")].filter(b => b.textContent.startsWith("ZZ-A1"));
+      const mezz = rows.find(b => {
+        let n = b.previousElementSibling;
+        while (n && !n.classList.contains("area-heading")) n = n.previousElementSibling;
+        return n && n.textContent.startsWith("Mezzanine");
+      });
+      if (mezz) mezz.click();
+    });
+    await areaRun.page.waitForTimeout(80);
+    await areaRun.page.reload({ waitUntil: "domcontentloaded" });
+    await ready(areaRun.page);
+    await show(areaRun.page, "shelves");
+    const afterReload = await areaRun.page.evaluate(() => document.getElementById("shelves-root").innerText);
+    check(afterReload.includes("Shelves") || afterReload.includes("Mezzanine"), "reload shelves list " + afterReload.slice(0, 80));
+    await show(areaRun.page, "inventory");
+    await areaRun.page.evaluate(() => window.editItem && window.editItem((window.InmarShop.inventory || []).find(i => i.part_number === "ZZ-PART-0").id));
+    await areaRun.page.waitForTimeout(80);
+    const editLabels = await areaRun.page.evaluate(() => ({
+      area: !!document.getElementById("item-area"),
+      shelf: [...document.querySelectorAll("#add label")].some(l => l.textContent.trim() === "Shelf"),
+      locId: !!document.getElementById("item-location")
+    }));
+    check(editLabels.area && editLabels.shelf && editLabels.locId, "edit part area above shelf " + JSON.stringify(editLabels));
+    await areaRun.page.fill("#item-area", "mezzanine");
+    await areaRun.page.locator("#item-area").blur();
+    await areaRun.page.waitForTimeout(250);
+    const snapped = await areaRun.page.inputValue("#item-area");
+    check(snapped === "Mezzanine", "area snaps to Mezzanine " + snapped);
+    await areaRun.page.click("#item-save-btn");
+    await areaRun.page.waitForTimeout(300);
+    const areaWrites = await areaRun.page.evaluate(() => (window.__writes || []).filter(w => w.table === "inventory").map(w => w.payload));
+    check(areaWrites.every(p => !Object.prototype.hasOwnProperty.call(p || {}, "qty") || p.qty === undefined), "area writes no qty " + JSON.stringify(areaWrites));
+    await show(areaRun.page, "labels");
+    const labelFilter = await areaRun.page.evaluate(() => ({
+      text: document.getElementById("label-shelf").innerText,
+      groups: document.querySelectorAll("#label-shelf optgroup").length
+    }));
+    check(labelFilter.groups > 0 && (labelFilter.text.includes("ZZ-A1") || labelFilter.text.includes("Mezzanine")), "labels grouped by area " + JSON.stringify(labelFilter));
+    await areaRun.page.close();
 
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));

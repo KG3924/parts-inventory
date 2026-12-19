@@ -85,7 +85,9 @@
       min-height: 44px; min-width: 44px; font-size: 1rem; padding: 0.65rem 1rem;
     }
     #add-part-btn, #home-more-btn, #home-shelves-btn { width: 100%; margin-bottom: 0.75rem; }
-    .shelf-row { width: 100%; margin-bottom: 0.5rem; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+    .shelf-row, .area-heading, .area-none-row { width: 100%; margin-bottom: 0.5rem; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+    .area-heading { font-weight: 700; }
+    .shelf-place { overflow-wrap: anywhere; min-width: 0; }
     .shelf-add-row { display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border); min-height: 44px; }
     .shelf-add-row.on-shelf { opacity: 0.7; }
     .shelf-add-text { min-width: 0; overflow-wrap: anywhere; }
@@ -675,7 +677,7 @@
           <span id="home-filter-label" style="color:var(--muted);"></span>
           <button type="button" class="secondary tap" onclick="clearHomeFilter()">Clear filter</button>
         </div>
-        <input type="search" id="search" name="inventory-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search name, part #, barcode, source, category, location..." oninput="renderTable()">
+        <input type="search" id="search" name="inventory-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search name, part #, barcode, source, category, shelf, area..." oninput="renderTable()">
         <div class="filter-row">
           <div class="filter-row-label">Source</div>
           <div id="source-filters" class="source-filters"></div>
@@ -748,6 +750,7 @@
           <p class="hint">Vendor's number. Not printed on labels.</p>
         </div>
         <p class="hint" id="vendor-part-hint" hidden>Vendor part # needs the sg1_vendor_part_number SQL step.</p>
+        <p class="hint" id="area-hint" hidden>Area needs the sg2_area_shelf SQL step.</p>
         <div class="row">
           <div>
             <label>Qty (new)</label>
@@ -809,7 +812,15 @@
           <span><strong>Exclude from inventory valuation</strong><br>
           <span class="hint" style="margin:0.15rem 0 0;">Whole SKU skipped (consignment). Used qty is already excluded.</span></span>
         </label>
-        <label>Location / Bin</label>
+        <div id="item-area-wrap" hidden>
+          <label for="item-area">Area</label>
+          <div class="combo" data-kind="area">
+            <input type="text" id="item-area" maxlength="40" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Pick or type" oninput="filterCombo('area')">
+            <button type="button" class="combo-caret" tabindex="-1" onclick="toggleCombo('area')">▾</button>
+            <div class="combo-menu" id="combo-area"></div>
+          </div>
+        </div>
+        <label>Shelf</label>
         <div class="combo" data-kind="location">
           <input type="text" id="item-location" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Pick or type" oninput="filterCombo('location')">
           <button type="button" class="combo-caret" tabindex="-1" onclick="toggleCombo('location')">▾</button>
@@ -1263,6 +1274,7 @@ notify pgrst, 'reload schema';</pre>
     let hasQtyUsedColumn = false;
     let hasLocationColumn = true;
     let hasVendorPartColumn = true;
+    let hasAreaColumn = false;
     let hasPriceHistoryTable = false;
     let hasCostLayersTable = false;
     let costingMethod = 'fifo';
@@ -1433,6 +1445,7 @@ notify pgrst, 'reload schema';</pre>
       if (shopHistoryState.kind) st.kind = shopHistoryState.kind;
       if (shopHistoryState.id) st.id = shopHistoryState.id;
       if (shopHistoryState.shelf) st.shelf = shopHistoryState.shelf;
+      if (shopHistoryState.area) st.area = shopHistoryState.area;
       return st;
     }
     function noteShopHistory(st) {
@@ -1443,6 +1456,7 @@ notify pgrst, 'reload schema';</pre>
       if (st && (st.kind === 'quote' || st.kind === 'invoice' || st.kind === 'po')) next.kind = st.kind;
       if (st && st.id) next.id = st.id;
       if (st && st.shelf) next.shelf = st.shelf;
+      if (st && st.area) next.area = st.area;
       shopHistoryState = next;
       updateShopBack();
     }
@@ -1459,7 +1473,7 @@ notify pgrst, 'reload schema';</pre>
       else showPanel('dashboard');
     }
 
-    const PART_FORM_FIELDS = ['item-name','item-barcode','item-vendor-part','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
+    const PART_FORM_FIELDS = ['item-name','item-barcode','item-vendor-part','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-area','item-location','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
     const PART_FORM_CHECKS = ['item-exclude-value','item-open-order'];
     function partFormSnapshot() {
       const vals = PART_FORM_FIELDS.map(id => {
@@ -2291,7 +2305,8 @@ notify pgrst, 'reload schema';</pre>
             supabaseClient.from('inventory').select('list_price').limit(1),
             supabaseClient.from('inventory').select('qty_used').limit(1),
             supabaseClient.from('inventory').select('location').limit(1),
-            supabaseClient.from('inventory').select('vendor_part_number').limit(1)
+            supabaseClient.from('inventory').select('vendor_part_number').limit(1),
+            supabaseClient.from('inventory').select('area').limit(1)
           );
         }
         let results;
@@ -2316,7 +2331,9 @@ notify pgrst, 'reload schema';</pre>
           hasQtyUsedColumn = !missed(9);
           hasLocationColumn = !missed(10);
           hasVendorPartColumn = !missed(11);
+          hasAreaColumn = !missed(12);
           syncVendorPartUi();
+          syncAreaUi();
         }
       })();
       tablesProbePromise = run;
@@ -2332,6 +2349,16 @@ notify pgrst, 'reload schema';</pre>
     window.shopMarkVendorMissing = function () {
       hasVendorPartColumn = false;
       syncVendorPartUi();
+    };
+    function syncAreaUi() {
+      const wrap = document.getElementById('item-area-wrap');
+      const hint = document.getElementById('area-hint');
+      if (wrap) wrap.hidden = !hasAreaColumn;
+      if (hint) hint.hidden = hasAreaColumn;
+    }
+    window.shopMarkAreaMissing = function () {
+      hasAreaColumn = false;
+      syncAreaUi();
     };
 
     async function loadInventory() {
@@ -2358,8 +2385,10 @@ notify pgrst, 'reload schema';</pre>
         hasQtyUsedColumn = Object.prototype.hasOwnProperty.call(row0, 'qty_used');
         hasLocationColumn = Object.prototype.hasOwnProperty.call(row0, 'location');
         hasVendorPartColumn = Object.prototype.hasOwnProperty.call(row0, 'vendor_part_number');
+        hasAreaColumn = Object.prototype.hasOwnProperty.call(row0, 'area');
       }
       syncVendorPartUi();
+      syncAreaUi();
       inventoryLoaded = true;
       inventoryLoadFailed = false;
       renderAll();
@@ -2407,11 +2436,19 @@ notify pgrst, 'reload schema';</pre>
         if (kind === 'category' && i.category) set.add(String(i.category).trim());
         if (kind === 'location' && i.location) set.add(String(i.location).trim());
       });
+      if (kind === 'area') {
+        const kit = window.ShelfKit;
+        if (kit && kit.areaList) return kit.areaList(inventory).filter(a => a.key).map(a => a.name);
+        return ['Mezzanine', 'Parts Room', 'Warehouse Rack'];
+      }
       return [...set].filter(Boolean).sort((a, b) => a.localeCompare(b));
     }
 
     function comboInputId(kind) {
-      return kind === 'source' ? 'item-source' : kind === 'category' ? 'item-category' : 'item-location';
+      if (kind === 'source') return 'item-source';
+      if (kind === 'category') return 'item-category';
+      if (kind === 'area') return 'item-area';
+      return 'item-location';
     }
 
     function closeAllCombos() {
@@ -2445,6 +2482,9 @@ notify pgrst, 'reload schema';</pre>
     function canonicalComboValue(kind, typed) {
       const t = String(typed || '').trim();
       if (!t) return '';
+      if (kind === 'area' && window.ShelfKit && window.ShelfKit.canonicalArea) {
+        return window.ShelfKit.canonicalArea(t, inventory);
+      }
       const hit = comboValues(kind).find(v => v.toLowerCase() === t.toLowerCase());
       return hit || t;
     }
@@ -2476,7 +2516,7 @@ notify pgrst, 'reload schema';</pre>
     }
 
     function bindCombos() {
-      ['source', 'category', 'location'].forEach(kind => {
+      ['source', 'category', 'location', 'area'].forEach(kind => {
         const inp = document.getElementById(comboInputId(kind));
         if (!inp || inp.dataset.comboBound) return;
         inp.dataset.comboBound = '1';
@@ -2696,6 +2736,7 @@ notify pgrst, 'reload schema';</pre>
           (i.source || '').toLowerCase().includes(q) ||
           (i.category || '').toLowerCase().includes(q) ||
           (i.location || '').toLowerCase().includes(q) ||
+          (hasAreaColumn && (i.area || '').toLowerCase().includes(q)) ||
           (i.notes || '').toLowerCase().includes(q);
         const src = i.source || 'Unspecified';
         const cat = i.category || 'Uncategorized';
@@ -2745,7 +2786,7 @@ notify pgrst, 'reload schema';</pre>
             <div class="item-meta">${escapeHtml(i.part_number)}</div>
             ${hasVendorPartColumn && i.vendor_part_number ? `<div class="item-meta">${escapeHtml(i.vendor_part_number)}</div>` : ''}
             ${meta.length ? `<div class="meta-line">${meta.join('')}</div>` : ''}
-            ${i.location ? '<div class="item-meta">' + escapeHtml(i.location) + '</div>' : ''}
+            ${placeLineHtml(i)}
           </td>
           <td class="qty ${qtyClass}" data-label="Qty">${i.qty || 0}${used ? `<br><small style="color:var(--muted);font-weight:400">used ${used}</small>` : ''}</td>
           <td class="inv-value" data-label="Value" style="font-size:0.8rem;">
@@ -3162,7 +3203,9 @@ notify pgrst, 'reload schema';</pre>
         list_price: parseFloat(document.getElementById('item-list-price')?.value) || null,
         list_currency: currentPricingProfile().code,
         sell_factor: parseFloat(document.getElementById('item-sell-factor')?.value) || null,
-        location: canonicalComboValue('location', document.getElementById('item-location').value) || null,
+        location: (hasAreaColumn && window.ShelfKit && window.ShelfKit.canonicalShelfInArea
+          ? window.ShelfKit.canonicalShelfInArea(document.getElementById('item-location').value, inventory, document.getElementById('item-area') ? document.getElementById('item-area').value : '')
+          : canonicalComboValue('location', document.getElementById('item-location').value)) || null,
         notes: document.getElementById('item-notes').value.trim() || null,
         open_order: openOrder,
         date_ordered: openOrder ? (document.getElementById('item-date-ordered').value || null) : null,
@@ -3181,6 +3224,23 @@ notify pgrst, 'reload schema';</pre>
         }
         const vendorOpened = document.getElementById('edit-id').dataset.openVendor;
         if (!id || vendorOpened == null || String(vendorTyped) !== String(vendorOpened)) payload.vendor_part_number = vendorNow;
+      }
+      if (hasAreaColumn) {
+        const areaRaw = document.getElementById('item-area');
+        const areaTyped = areaRaw ? areaRaw.value : '';
+        if (window.ShelfKit && window.ShelfKit.areaText && String(areaTyped || '').trim().length > 40) {
+          showItemFormError('Area must be 40 characters or fewer.');
+          return;
+        }
+        const areaNow = (window.ShelfKit && window.ShelfKit.canonicalArea)
+          ? (window.ShelfKit.canonicalArea(areaTyped, inventory) || null)
+          : (String(areaTyped || '').trim() || null);
+        payload.area = areaNow;
+        if (id) {
+          const openedArea = document.getElementById('edit-id').dataset.openArea;
+          const areaBox = areaRaw ? areaRaw.value : '';
+          if (openedArea != null && areaBox === openedArea) delete payload.area;
+        }
       }
       if (id) {
         const openedLoc = document.getElementById('edit-id').dataset.openLocation;
@@ -3225,6 +3285,17 @@ notify pgrst, 'reload schema';</pre>
         if (error && /barcode/i.test(error.message || '')) {
           hasBarcodeColumn = false;
           delete payload.barcode;
+          const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+          error = retry.error;
+          insertedId = retry.data?.id;
+        }
+      }
+      if (error && window.ShelfKit && window.ShelfKit.missingAreaColumn && window.ShelfKit.missingAreaColumn(error) && Object.prototype.hasOwnProperty.call(payload, 'area')) {
+        hasAreaColumn = false;
+        syncAreaUi();
+        delete payload.area;
+        if (id) ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
+        else {
           const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
           error = retry.error;
           insertedId = retry.data?.id;
@@ -3349,7 +3420,7 @@ notify pgrst, 'reload schema';</pre>
       if (clearBtn) clearBtn.hidden = false;
       const findZone = document.getElementById('item-find-zone');
       if (findZone) findZone.hidden = true;
-      ['item-name','item-barcode','item-vendor-part','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes',
+      ['item-name','item-barcode','item-vendor-part','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-area','item-location','item-notes',
        'item-date-ordered','item-est-delivery','item-ordered-qty'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
@@ -3391,6 +3462,7 @@ notify pgrst, 'reload schema';</pre>
       editEl.dataset.openQty = String(item.qty || 0);
       editEl.dataset.openUsed = String(qtyUsedOf(item));
       editEl.dataset.openLocation = item.location || '';
+      editEl.dataset.openArea = item.area || '';
       editEl.dataset.openVendor = item.vendor_part_number || '';
       editEl.dataset.openPart = item.part_number || '';
       document.getElementById('item-reorder').value = (item.reorder_level != null && item.reorder_level !== '') ? item.reorder_level : 0;
@@ -3407,6 +3479,9 @@ notify pgrst, 'reload schema';</pre>
       if (factorEl && item.sell_factor != null) factorEl.value = item.sell_factor;
       document.getElementById('item-sell-price').value = item.sell_price ?? '';
       if (item.list_price != null && item.sell_factor != null) applySellFromList();
+      const areaEl = document.getElementById('item-area');
+      if (areaEl) areaEl.value = item.area || '';
+      editEl.dataset.openArea = areaEl ? areaEl.value : '';
       document.getElementById('item-location').value = item.location || '';
       editEl.dataset.openLocation = document.getElementById('item-location').value;
       document.getElementById('item-notes').value = item.notes || '';
@@ -3551,7 +3626,7 @@ notify pgrst, 'reload schema';</pre>
             ${item.source ? `<span class="badge source-tag">${escapeHtml(item.source)}</span>` : ''}
             ${item.category ? `<span class="badge category">${escapeHtml(item.category)}</span>` : ''}
           </div>
-          ${item.location ? `<div style="font-size:0.8rem;color:var(--muted);margin-top:0.25rem;">Location: ${escapeHtml(item.location)}</div>` : ''}
+          ${scanPlaceHtml(item)}
           <div style="margin:0.85rem 0 0.5rem;font-size:1rem;">
             New: <strong style="font-size:1.25rem;">${q}</strong>
             ${qtyUsedOf(item) ? ` · Used: <strong>${qtyUsedOf(item)}</strong>` : ''}
@@ -3852,12 +3927,40 @@ notify pgrst, 'reload schema';</pre>
       return loc ? loc : '';
     }
 
+    function placeLineHtml(item) {
+      if (!hasAreaColumn) return item.location ? '<div class="item-meta">' + escapeHtml(item.location) + '</div>' : '';
+      if (!item.area && !item.location) return '';
+      const text = (window.ShelfKit && window.ShelfKit.placeText) ? window.ShelfKit.placeText(item.area, item.location) : (item.location || '');
+      return '<div class="item-meta">' + escapeHtml(text) + '</div>';
+    }
+
+    function scanPlaceHtml(item) {
+      if (!hasAreaColumn) return item.location ? `<div style="font-size:0.8rem;color:var(--muted);margin-top:0.25rem;">Location: ${escapeHtml(item.location)}</div>` : '';
+      if (!item.area && !item.location) return '';
+      const text = (window.ShelfKit && window.ShelfKit.placeText) ? window.ShelfKit.placeText(item.area, item.location) : (item.location || '');
+      return `<div style="font-size:0.8rem;color:var(--muted);margin-top:0.25rem;overflow-wrap:anywhere;">${escapeHtml(text)}</div>`;
+    }
+
     function labelVisibleParts() {
       const q = (document.getElementById('label-search')?.value || '').toLowerCase();
       const shelf = document.getElementById('label-shelf')?.value || '';
       return inventory.filter(i => {
         if (q && !itemMatchesQuery(i, q)) return false;
         if (!shelf) return true;
+        if (hasAreaColumn && window.ShelfKit && window.ShelfKit.parseLabelShelfFilter) {
+          const parsed = window.ShelfKit.parseLabelShelfFilter(shelf);
+          if (parsed.all) return true;
+          if (parsed.legacy) {
+            const loc = shelfFilterValue(i);
+            if (parsed.shelf === '__none__') return !loc;
+            return loc.toLowerCase() === String(parsed.shelf || '').toLowerCase();
+          }
+          const areaOk = ((window.ShelfKit.areaKey ? window.ShelfKit.areaKey(i.area) : String(i.area || '').trim().toLowerCase()) === String(parsed.area || '').trim().toLowerCase());
+          if (!areaOk) return false;
+          const loc = shelfFilterValue(i);
+          if (parsed.none) return !loc;
+          return loc.toLowerCase() === String(parsed.shelf || '').toLowerCase();
+        }
         const loc = shelfFilterValue(i);
         if (shelf === '__none__') return !loc;
         return loc.toLowerCase() === shelf.toLowerCase();
@@ -3868,32 +3971,51 @@ notify pgrst, 'reload schema';</pre>
       const sel = document.getElementById('label-shelf');
       if (!sel) return;
       const current = sel.value;
-      const codes = [];
-      const seen = new Set();
-      inventory.forEach(i => {
-        const loc = shelfFilterValue(i);
-        if (!loc) return;
-        const key = loc.toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        codes.push(loc);
-      });
-      codes.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
       sel.innerHTML = '';
       const all = document.createElement('option');
       all.value = '';
       all.textContent = 'All shelves';
       sel.appendChild(all);
-      codes.forEach(code => {
-        const opt = document.createElement('option');
-        opt.value = code;
-        opt.textContent = code;
-        sel.appendChild(opt);
-      });
-      const none = document.createElement('option');
-      none.value = '__none__';
-      none.textContent = 'No shelf';
-      sel.appendChild(none);
+      if (hasAreaColumn && window.ShelfKit && window.ShelfKit.groupByAreaThenShelf && window.ShelfKit.labelShelfFilterValue) {
+        const grouped = window.ShelfKit.groupByAreaThenShelf(inventory);
+        grouped.areas.forEach(area => {
+          const group = document.createElement('optgroup');
+          group.label = area.name;
+          area.shelves.forEach(shelf => {
+            const opt = document.createElement('option');
+            opt.value = window.ShelfKit.labelShelfFilterValue(area.key ? area.name : '', shelf.code, false);
+            opt.textContent = shelf.code;
+            group.appendChild(opt);
+          });
+          const none = document.createElement('option');
+          none.value = window.ShelfKit.labelShelfFilterValue(area.key ? area.name : '', '', true);
+          none.textContent = area.key ? 'No shelf' : 'No area / no shelf';
+          group.appendChild(none);
+          sel.appendChild(group);
+        });
+      } else {
+        const codes = [];
+        const seen = new Set();
+        inventory.forEach(i => {
+          const loc = shelfFilterValue(i);
+          if (!loc) return;
+          const key = loc.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          codes.push(loc);
+        });
+        codes.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+        codes.forEach(code => {
+          const opt = document.createElement('option');
+          opt.value = code;
+          opt.textContent = code;
+          sel.appendChild(opt);
+        });
+        const none = document.createElement('option');
+        none.value = '__none__';
+        none.textContent = 'No shelf';
+        sel.appendChild(none);
+      }
       if ([...sel.options].some(o => o.value === current)) sel.value = current;
     }
 
@@ -4426,7 +4548,27 @@ notify pgrst, 'reload schema';</pre>
               delete payload.sell_factor;
             }
             if (hasBarcodeColumn) payload.barcode = row.barcode || generateBarcode();
-            const { data: inserted, error } = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            if (hasAreaColumn) {
+              if (Object.prototype.hasOwnProperty.call(row, 'area') && row.area) {
+                payload.area = (window.ShelfKit && window.ShelfKit.canonicalArea) ? (window.ShelfKit.canonicalArea(row.area, inventory) || row.area) : row.area;
+                payload.location = row.location || null;
+              } else if (window.ShelfKit && window.ShelfKit.oldExportPlace) {
+                const placed = window.ShelfKit.oldExportPlace(row);
+                payload.area = placed.area;
+                payload.location = placed.location;
+              } else {
+                payload.area = row.area || null;
+              }
+            }
+            let { data: inserted, error } = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            if (error && payload.area !== undefined && window.ShelfKit && window.ShelfKit.missingAreaColumn && window.ShelfKit.missingAreaColumn(error)) {
+              hasAreaColumn = false;
+              syncAreaUi();
+              delete payload.area;
+              const retryArea = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+              inserted = retryArea.data;
+              error = retryArea.error;
+            }
             if (error) {
               failed++;
               console.error('Import row failed', pn, error);
@@ -4609,7 +4751,8 @@ notify pgrst, 'reload schema';</pre>
       requireUser,
       updateUserUI,
       get hasLocationColumn() { return hasLocationColumn; },
-      get hasVendorPartColumn() { return hasVendorPartColumn; }
+      get hasVendorPartColumn() { return hasVendorPartColumn; },
+      get hasAreaColumn() { return hasAreaColumn; }
     };
     window.shopLoadInventory = loadInventory;
     window.shopCommitQty = commitQtyOnServer;

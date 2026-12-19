@@ -3,7 +3,27 @@ import { installQuote } from "./quote.js";
 import { installCustomers } from "./customers.js";
 import { installPo } from "./po.js";
 import { installSearchBoxes } from "./search-clear.js";
-import { installShelves, pricingProfile, ceilTo5, sellFromListFactor } from "./shelves.js";
+import {
+  installShelves,
+  pricingProfile,
+  ceilTo5,
+  sellFromListFactor,
+  areaList,
+  canonicalArea,
+  canonicalShelfInArea,
+  groupByAreaThenShelf,
+  labelShelfFilterValue,
+  parseLabelShelfFilter,
+  placeText,
+  oldExportPlace,
+  missingAreaColumn,
+  areaText,
+  areaKey,
+  partsOnAreaShelf,
+  historyAreaValue,
+  areaFromHistory,
+  SEED_AREAS
+} from "./shelves.js";
 import { splitLabelCss } from "./label-css.js";
 import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
 import { installPrintSheetCss } from "./print-sheet.js";
@@ -16,5 +36,24 @@ installQuote();
 installCustomers();
 installPo();
 installSearchBoxes(document);
-window.ShelfKit = { pricingProfile, ceilTo5, sellFromListFactor };
+window.ShelfKit = {
+  pricingProfile,
+  ceilTo5,
+  sellFromListFactor,
+  areaList,
+  canonicalArea,
+  canonicalShelfInArea,
+  groupByAreaThenShelf,
+  labelShelfFilterValue,
+  parseLabelShelfFilter,
+  placeText,
+  oldExportPlace,
+  missingAreaColumn,
+  areaText,
+  areaKey,
+  partsOnAreaShelf,
+  historyAreaValue,
+  areaFromHistory,
+  SEED_AREAS
+};
 installShelves();

@@ -3,9 +3,14 @@
 
 export const DEFAULT_GBP_SELL_FACTOR = 2.585;
 export const SHELF_CODE_MAX = 40;
+export const AREA_MAX = 40;
 export const VENDOR_PART_MAX = 60;
 export const NAME_MAX = 120;
 export const PART_MAX = 40;
+export const SEED_AREAS = ["Mezzanine", "Parts Room", "Warehouse Rack"];
+export const NO_AREA_MARK = "__no_area__";
+export const AREA_SCREEN_MARK = "__area__";
+export const NO_SHELF_MARK = "__none__";
 
 export function shelfKey(value) {
   return String(value == null ? "" : value).trim().toLowerCase();
@@ -153,6 +158,189 @@ export function missingVendorColumn(error) {
   return /vendor_part_number/i.test(String(error.message || ""));
 }
 
+export function areaKey(value) {
+  return String(value == null ? "" : value).trim().toLowerCase();
+}
+
+export function areaText(value) {
+  const t = String(value == null ? "" : value).trim();
+  return t ? t : null;
+}
+
+export function trimAreaEnds(value) {
+  return String(value == null ? "" : value).replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+}
+
+export function areaProblem(typed) {
+  const t = String(typed == null ? "" : typed).trim();
+  if (t.length > AREA_MAX) return "Area must be 40 characters or fewer.";
+  return "";
+}
+
+function seedSpelling(key) {
+  for (let i = 0; i < SEED_AREAS.length; i++) {
+    if (areaKey(SEED_AREAS[i]) === key) return SEED_AREAS[i];
+  }
+  return "";
+}
+
+export function firstAreaSpelling(items) {
+  const map = new Map();
+  SEED_AREAS.forEach(name => map.set(areaKey(name), name));
+  (items || []).forEach(item => {
+    const text = areaText(item && item.area);
+    if (!text) return;
+    const key = areaKey(text);
+    if (!map.has(key)) map.set(key, seedSpelling(key) || text);
+  });
+  return map;
+}
+
+export function canonicalArea(typed, items) {
+  const t = String(typed == null ? "" : typed).trim();
+  if (!t) return "";
+  const key = t.toLowerCase();
+  const seed = seedSpelling(key);
+  if (seed) return seed;
+  const hit = firstAreaSpelling(items).get(key);
+  return hit || t;
+}
+
+export function areaList(items) {
+  const spellings = firstAreaSpelling(items);
+  const extras = [];
+  spellings.forEach((name, key) => {
+    if (!seedSpelling(key)) extras.push(name);
+  });
+  extras.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const list = SEED_AREAS.map(name => ({ name, key: areaKey(name) }));
+  extras.forEach(name => list.push({ name, key: areaKey(name) }));
+  list.push({ name: "No area", key: "" });
+  return list;
+}
+
+export function canonicalShelfInArea(typed, items, area) {
+  const t = String(typed == null ? "" : typed).trim();
+  if (!t) return "";
+  const key = t.toLowerCase();
+  const want = areaKey(area);
+  const list = items || [];
+  for (let i = 0; i < list.length; i++) {
+    if (areaKey(list[i] && list[i].area) !== want) continue;
+    const loc = shelfText(list[i] && list[i].location);
+    if (loc && loc.toLowerCase() === key) return loc;
+  }
+  return canonicalShelf(t, list);
+}
+
+export function partsOnAreaShelf(items, area, code) {
+  const wantArea = areaKey(area);
+  const wantShelf = shelfKey(code);
+  if (!wantShelf) return [];
+  return (items || []).filter(item => areaKey(item && item.area) === wantArea && shelfKey(item && item.location) === wantShelf);
+}
+
+export function partsOnAreaNoShelf(items, area) {
+  const wantArea = areaKey(area);
+  return (items || []).filter(item => areaKey(item && item.area) === wantArea && !shelfText(item && item.location));
+}
+
+export function placeText(area, shelf) {
+  const a = areaText(area) || "No area";
+  const s = shelfText(shelf) || "No shelf";
+  return a + " · " + s;
+}
+
+export function groupByAreaThenShelf(items) {
+  const buckets = new Map();
+  areaList(items).forEach(entry => {
+    buckets.set(entry.key, { name: entry.name, key: entry.key, count: 0, shelves: [], none: 0 });
+  });
+  (items || []).forEach(item => {
+    const key = areaKey(item && item.area);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      const name = canonicalArea(item && item.area, items) || areaText(item && item.area) || "No area";
+      bucket = { name, key, count: 0, shelves: [], none: 0 };
+      buckets.set(key, bucket);
+    }
+    bucket.count++;
+    const loc = shelfText(item && item.location);
+    if (!loc) { bucket.none++; return; }
+    const shelfHit = bucket.shelves.find(s => s.code.toLowerCase() === loc.toLowerCase());
+    if (shelfHit) shelfHit.count++;
+    else bucket.shelves.push({ code: loc, count: 1 });
+  });
+  const areas = areaList(items).map(entry => {
+    const bucket = buckets.get(entry.key);
+    bucket.shelves.sort((a, b) => naturalShelfCompare(a.code, b.code));
+    return bucket;
+  });
+  return { areas };
+}
+
+export function seedAreaFromLocation(location) {
+  const key = trimAreaEnds(location).toLowerCase();
+  return seedSpelling(key) || null;
+}
+
+export function oldExportPlace(row) {
+  const hasArea = row && Object.prototype.hasOwnProperty.call(row, "area") && areaText(row.area);
+  if (hasArea) {
+    return { area: areaText(row.area), location: row.location == null || row.location === "" ? null : row.location };
+  }
+  const moved = seedAreaFromLocation(row && row.location);
+  if (moved) return { area: moved, location: null };
+  return { area: null, location: row && row.location ? row.location : null };
+}
+
+export function removeFromShelfPayload() {
+  return { location: null };
+}
+
+export function missingAreaColumn(error) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  const msg = String(error.message || "");
+  const namesOther = /vendor_part_number|qty_used|exclude_from_valuation|list_price|list_currency|sell_factor|\blocation\b|\bcategory\b|\bbarcode\b/i.test(msg);
+  const namesArea = /(^|[^a-z_])area([^a-z_]|$)/i.test(msg);
+  if (code === "PGRST204" || code === "42703") {
+    if (namesOther && !namesArea) return false;
+    return true;
+  }
+  const missingish = /column|schema cache|does not exist|could not find/i.test(msg);
+  return missingish && namesArea;
+}
+
+export function labelShelfFilterValue(area, shelf, none) {
+  const a = areaKey(area) ? encodeURIComponent(areaText(area) || "") : NO_AREA_MARK;
+  const s = none || !shelfKey(shelf) ? NO_SHELF_MARK : encodeURIComponent(shelfText(shelf) || "");
+  return a + "\t" + s;
+}
+
+export function parseLabelShelfFilter(value) {
+  const raw = String(value || "");
+  if (!raw) return { all: true };
+  const tab = raw.indexOf("\t");
+  if (tab < 0) return { legacy: true, shelf: raw };
+  const areaPart = raw.slice(0, tab);
+  const shelfPart = raw.slice(tab + 1);
+  const area = areaPart === NO_AREA_MARK ? "" : decodeURIComponent(areaPart);
+  const none = shelfPart === NO_SHELF_MARK;
+  const shelf = none ? "" : decodeURIComponent(shelfPart);
+  return { all: false, area, shelf, none };
+}
+
+export function historyAreaValue(area) {
+  const text = areaText(area);
+  return text ? text : NO_AREA_MARK;
+}
+
+export function areaFromHistory(mark) {
+  if (mark == null || mark === "" || mark === NO_AREA_MARK) return "";
+  return String(mark);
+}
+
 export function labelTickState() {
   return { ids: new Set() };
 }
@@ -200,11 +388,14 @@ function el(tag, attrs, text) {
 
 const state = {
   open: null,
+  openArea: "",
+  areaView: false,
   noneView: false,
   addQuery: "",
   addTicks: new Set(),
   drafts: new Map(),
-  shown: new Map()
+  shown: new Map(),
+  noneShelfCode: ""
 };
 
 export function shelfScreenDirty() {
@@ -229,7 +420,8 @@ function shopPanelName() {
 
 function sameDraft(a, b) {
   return sameText(a.name, b.name) && sameText(a.part, b.part) && sameText(a.vendor, b.vendor)
-    && sameText(a.list, b.list) && sameText(a.sell, b.sell) && sameText(a.count, b.count) && sameText(a.notes, b.notes);
+    && sameText(a.list, b.list) && sameText(a.sell, b.sell) && sameText(a.count, b.count) && sameText(a.notes, b.notes)
+    && sameText(a.area, b.area);
 }
 
 function moneyText(value) {
@@ -247,6 +439,7 @@ function snapshotFromItem(item) {
     sell: item.sell_price == null ? "" : String(item.sell_price),
     count: String(item.qty || 0),
     notes: item.notes || "",
+    area: item.area || "",
     listPrice: item.list_price == null ? null : item.list_price,
     sellPrice: item.sell_price == null ? null : item.sell_price,
     qty: item.qty || 0
@@ -261,7 +454,8 @@ function readCard(card) {
     list: card.querySelector("[data-f=list]").value,
     sell: card.querySelector("[data-f=sell]").value,
     count: card.querySelector("[data-f=count]").value,
-    notes: card.querySelector("[data-f=notes]").value
+    notes: card.querySelector("[data-f=notes]").value,
+    area: card.querySelector("[data-f=area]") ? card.querySelector("[data-f=area]").value : ""
   };
 }
 
@@ -282,6 +476,39 @@ function hasVendor() {
   return shop().hasVendorPartColumn !== false;
 }
 
+function hasArea() {
+  return shop().hasAreaColumn === true;
+}
+
+function currentArea() {
+  return state.openArea || "";
+}
+
+function shelfPlaceTitle(area, code, none) {
+  if (!hasArea()) return none ? "No shelf yet" : code;
+  return placeText(area, none ? "" : code);
+}
+
+function onThisPlace(item, area, code, none) {
+  if (hasArea()) {
+    if (areaKey(item && item.area) !== areaKey(area)) return false;
+    if (none) return !shelfText(item && item.location);
+    return shelfKey(item && item.location) === shelfKey(code);
+  }
+  if (none) return !shelfText(item && item.location);
+  return shelfKey(item && item.location) === shelfKey(code);
+}
+
+function partsHere() {
+  const rows = inventoryRows();
+  if (!hasArea()) {
+    if (state.noneView) return partsWithNoShelf(rows);
+    return partsOnShelf(rows, state.open);
+  }
+  if (state.noneView) return partsOnAreaNoShelf(rows, currentArea());
+  return partsOnAreaShelf(rows, currentArea(), state.open);
+}
+
 export function renderShelves(opts) {
   const root = document.getElementById("shelves-root");
   if (!root) return;
@@ -289,10 +516,11 @@ export function renderShelves(opts) {
   if (!preserve) {
     const st = history.state || {};
     if (st.panel === "shelves" && st.shelf) {
-      state.open = st.shelf;
-      state.noneView = st.shelf === "__none__";
+      restoreFromHistory(st);
     } else if (st.panel === "shelves" && !st.shelf) {
       state.open = null;
+      state.openArea = "";
+      state.areaView = false;
       state.noneView = false;
     }
   } else {
@@ -311,25 +539,98 @@ export function renderShelves(opts) {
     root.appendChild(el("p", { className: "hint", text: "Shelf field missing. Tell Kyle." }));
     return;
   }
-  if (!state.open && !state.noneView) renderShelfList(root);
+  if (!hasArea()) root.appendChild(el("p", { className: "hint", id: "area-missing-hint", text: "Area needs the sg2_area_shelf SQL step." }));
+  if (state.areaView) renderAreaScreen(root);
+  else if (!state.open && !state.noneView) renderShelfList(root);
   else renderShelfDetail(root);
+}
+
+function restoreFromHistory(st) {
+  state.areaView = false;
+  state.noneView = false;
+  state.open = null;
+  state.openArea = "";
+  if (hasArea() && st.area) {
+    state.openArea = areaFromHistory(st.area);
+    if (st.shelf === AREA_SCREEN_MARK) {
+      state.areaView = true;
+      return;
+    }
+    if (st.shelf === NO_SHELF_MARK) {
+      state.noneView = true;
+      return;
+    }
+    state.open = st.shelf;
+    return;
+  }
+  state.open = st.shelf === NO_SHELF_MARK ? null : st.shelf;
+  state.noneView = st.shelf === NO_SHELF_MARK;
 }
 
 function renderShelfList(root) {
   const card = el("div", { className: "card" });
   card.appendChild(el("h2", { text: "Shelves" }));
-  const grouped = groupShelves(inventoryRows());
-  grouped.shelves.forEach(shelf => {
-    const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
-    btn.textContent = shelf.code + " (" + shelf.count + ")";
-    btn.addEventListener("click", () => openShelf(shelf.code));
-    card.appendChild(btn);
+  if (!hasArea()) {
+    const grouped = groupShelves(inventoryRows());
+    grouped.shelves.forEach(shelf => {
+      const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
+      btn.textContent = shelf.code + " (" + shelf.count + ")";
+      btn.addEventListener("click", () => openShelf(shelf.code));
+      card.appendChild(btn);
+    });
+    const none = el("button", { type: "button", className: "secondary tap shelf-row" });
+    none.textContent = "No shelf yet (" + grouped.none + ")";
+    none.addEventListener("click", () => openShelf("__none__"));
+    card.appendChild(none);
+    const label = el("label", { for: "shelf-code", text: "New shelf code" });
+    const input = el("input", { id: "shelf-code", type: "text", maxlength: "40", autocomplete: "off" });
+    input.placeholder = "e.g. A1-03";
+    const hint = el("p", { className: "hint", text: "e.g. A1-03" });
+    const openBtn = el("button", { type: "button", className: "tap", text: "Open shelf" });
+    openBtn.addEventListener("click", () => {
+      const problem = shelfCodeProblem(input.value);
+      if (problem) { shop().showStatus(problem, "error"); return; }
+      const code = canonicalShelf(input.value, inventoryRows());
+      openShelf(code);
+    });
+    card.appendChild(label);
+    card.appendChild(input);
+    card.appendChild(hint);
+    card.appendChild(openBtn);
+    root.appendChild(card);
+    return;
+  }
+
+  const grouped = groupByAreaThenShelf(inventoryRows());
+  grouped.areas.forEach(area => {
+    const heading = el("button", { type: "button", className: "secondary tap area-heading" });
+    heading.textContent = area.name + " (" + area.count + ")";
+    heading.addEventListener("click", () => openAreaScreen(area.key ? area.name : ""));
+    card.appendChild(heading);
+    area.shelves.forEach(shelf => {
+      const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
+      btn.textContent = shelf.code + " (" + shelf.count + ")";
+      btn.addEventListener("click", () => openShelf(shelf.code, area.key ? area.name : ""));
+      card.appendChild(btn);
+    });
+    if (area.none > 0) {
+      const none = el("button", { type: "button", className: "secondary tap area-none-row" });
+      none.textContent = area.key ? ("No shelf (" + area.none + ")") : ("No area / no shelf (" + area.none + ")");
+      none.addEventListener("click", () => openShelf("__none__", area.key ? area.name : ""));
+      card.appendChild(none);
+    }
   });
-  const none = el("button", { type: "button", className: "secondary tap shelf-row" });
-  none.textContent = "No shelf yet (" + grouped.none + ")";
-  none.addEventListener("click", () => openShelf("__none__"));
-  card.appendChild(none);
-  const label = el("label", { for: "shelf-code", text: "New shelf code" });
+
+  card.appendChild(el("label", { for: "shelf-area", text: "Area" }));
+  const areaPick = el("select", { id: "shelf-area" });
+  areaList(inventoryRows()).forEach(entry => {
+    const opt = el("option");
+    opt.value = entry.key ? entry.name : NO_AREA_MARK;
+    opt.textContent = entry.name;
+    areaPick.appendChild(opt);
+  });
+  card.appendChild(areaPick);
+  const label = el("label", { for: "shelf-code", text: "Shelf code" });
   const input = el("input", { id: "shelf-code", type: "text", maxlength: "40", autocomplete: "off" });
   input.placeholder = "e.g. A1-03";
   const hint = el("p", { className: "hint", text: "e.g. A1-03" });
@@ -337,8 +638,9 @@ function renderShelfList(root) {
   openBtn.addEventListener("click", () => {
     const problem = shelfCodeProblem(input.value);
     if (problem) { shop().showStatus(problem, "error"); return; }
-    const code = canonicalShelf(input.value, inventoryRows());
-    openShelf(code);
+    const areaName = areaPick.value === NO_AREA_MARK ? "" : areaPick.value;
+    const code = canonicalShelfInArea(input.value, inventoryRows(), areaName);
+    openShelf(code, areaName);
   });
   card.appendChild(label);
   card.appendChild(input);
@@ -347,24 +649,101 @@ function renderShelfList(root) {
   root.appendChild(card);
 }
 
-function openShelf(code) {
+function pushShelfHistory(shelfMark, areaName) {
+  const st = history.state || {};
+  const next = { panel: "shelves", depth: (st.depth || 0) + 1, shelf: shelfMark };
+  if (hasArea()) next.area = historyAreaValue(areaName);
+  history.pushState(next, "", window.viewUrl ? window.viewUrl("shelves") : location.href);
+  if (typeof window.noteShopHistory === "function") window.noteShopHistory(next);
+}
+
+function openAreaScreen(areaName) {
   if (shelfScreenDirty() && !confirm("Leave without saving? Your changes will be lost.")) return;
-  state.open = code === "__none__" ? null : code;
-  state.noneView = code === "__none__";
+  state.areaView = true;
+  state.open = null;
+  state.noneView = false;
+  state.openArea = areaName || "";
   state.addQuery = "";
   state.addTicks = new Set();
   state.drafts = new Map();
-  const st = history.state || {};
-  const next = { panel: "shelves", depth: (st.depth || 0) + 1, shelf: code };
-  history.pushState(next, "", window.viewUrl ? window.viewUrl("shelves") : location.href);
-  if (typeof window.noteShopHistory === "function") window.noteShopHistory(next);
+  pushShelfHistory(AREA_SCREEN_MARK, state.openArea);
   renderShelves({ preserve: false });
+}
+
+function openShelf(code, areaName) {
+  if (shelfScreenDirty() && !confirm("Leave without saving? Your changes will be lost.")) return;
+  state.areaView = false;
+  state.open = code === "__none__" ? null : code;
+  state.noneView = code === "__none__";
+  if (hasArea()) state.openArea = areaName == null ? currentArea() : (areaName || "");
+  else state.openArea = "";
+  state.addQuery = "";
+  state.addTicks = new Set();
+  state.drafts = new Map();
+  state.noneShelfCode = "";
+  pushShelfHistory(code, state.openArea);
+  renderShelves({ preserve: false });
+}
+
+function renderAreaScreen(root) {
+  const areaName = currentArea();
+  const title = areaName || "No area";
+  const grouped = groupByAreaThenShelf(inventoryRows());
+  const bucket = grouped.areas.find(a => areaKey(a.key ? a.name : "") === areaKey(areaName)) || { shelves: [], none: 0, name: title };
+  const card = el("div", { className: "card" });
+  const heading = el("h2");
+  heading.textContent = title;
+  card.appendChild(heading);
+  bucket.shelves.forEach(shelf => {
+    const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
+    btn.textContent = shelf.code + " (" + shelf.count + ")";
+    btn.addEventListener("click", () => openShelf(shelf.code, areaName));
+    card.appendChild(btn);
+  });
+  if (bucket.none > 0) {
+    const none = el("button", { type: "button", className: "secondary tap area-none-row" });
+    none.textContent = areaName ? ("No shelf (" + bucket.none + ")") : ("No area / no shelf (" + bucket.none + ")");
+    none.addEventListener("click", () => openShelf("__none__", areaName));
+    card.appendChild(none);
+  }
+  card.appendChild(addToAreaBlock(areaName));
+  root.appendChild(card);
+}
+
+function addToAreaBlock(areaName) {
+  const wrap = el("div", { className: "shelf-add" });
+  const label = el("label", { for: "shelf-add-search", text: "Add parts to this area" });
+  const input = el("input", {
+    id: "shelf-add-search",
+    type: "search",
+    name: "shelf-add-lookup",
+    autocomplete: "off",
+    autocorrect: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    enterkeyhint: "search"
+  });
+  input.value = state.addQuery;
+  const results = el("div", { id: "shelf-add-results" });
+  const addBtn = el("button", { type: "button", className: "tap", id: "shelf-add-btn" });
+  const paint = () => {
+    state.addQuery = input.value;
+    paintAreaAddResults(results, areaName, addBtn);
+  };
+  input.addEventListener("input", paint);
+  wrap.appendChild(label);
+  wrap.appendChild(input);
+  wrap.appendChild(results);
+  wrap.appendChild(addBtn);
+  paintAreaAddResults(results, areaName, addBtn);
+  return wrap;
 }
 
 function renderShelfDetail(root) {
   const code = state.noneView ? null : state.open;
-  const title = state.noneView ? "No shelf yet" : code;
-  const parts = state.noneView ? partsWithNoShelf(inventoryRows()) : partsOnShelf(inventoryRows(), code);
+  const areaName = currentArea();
+  const title = shelfPlaceTitle(areaName, code, state.noneView);
+  const parts = partsHere();
   const card = el("div", { className: "card" });
   const heading = el("h2");
   heading.textContent = title;
@@ -373,18 +752,26 @@ function renderShelfDetail(root) {
   if (!state.noneView) {
     const printBtn = el("button", { type: "button", className: "tap", id: "shelf-print-btn" });
     printBtn.textContent = "Print labels for this shelf (" + parts.length + ")";
-    printBtn.addEventListener("click", () => printThisShelf(code, parts));
+    printBtn.addEventListener("click", () => printThisShelf(code, parts, areaName));
     card.appendChild(printBtn);
-    card.appendChild(addPartsBlock(code));
+    card.appendChild(addPartsBlock(code, areaName, false));
+  } else if (hasArea()) {
+    card.appendChild(el("label", { for: "shelf-none-code", text: "Shelf code" }));
+    const noneCode = el("input", { id: "shelf-none-code", type: "text", maxlength: "40", autocomplete: "off" });
+    noneCode.placeholder = "e.g. A1-03";
+    noneCode.value = state.noneShelfCode;
+    noneCode.addEventListener("input", () => { state.noneShelfCode = noneCode.value; });
+    card.appendChild(noneCode);
+    card.appendChild(addPartsBlock(code, areaName, true));
   }
   root.appendChild(card);
   parts.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))).forEach(item => {
     root.appendChild(shelfCard(item, code));
   });
-  if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? "Every part has a shelf." : "No parts on this shelf yet." }));
+  if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? (hasArea() ? "No parts with no shelf in this area." : "Every part has a shelf.") : "No parts on this shelf yet." }));
 }
 
-function addPartsBlock(code) {
+function addPartsBlock(code, areaName, noneTarget) {
   const wrap = el("div", { className: "shelf-add" });
   const label = el("label", { for: "shelf-add-search", text: "Add parts" });
   const input = el("input", {
@@ -402,14 +789,14 @@ function addPartsBlock(code) {
   const addBtn = el("button", { type: "button", className: "tap", id: "shelf-add-btn" });
   const paint = () => {
     state.addQuery = input.value;
-    paintAddResults(results, code, addBtn);
+    paintAddResults(results, code, addBtn, areaName, noneTarget);
   };
   input.addEventListener("input", paint);
   wrap.appendChild(label);
   wrap.appendChild(input);
   wrap.appendChild(results);
   wrap.appendChild(addBtn);
-  paintAddResults(results, code, addBtn);
+  paintAddResults(results, code, addBtn, areaName, noneTarget);
   return wrap;
 }
 
@@ -422,15 +809,16 @@ function addMatches(query) {
     return (item.source || "").toLowerCase().includes(ql)
       || (item.category || "").toLowerCase().includes(ql)
       || (item.location || "").toLowerCase().includes(ql)
+      || (hasArea() && (item.area || "").toLowerCase().includes(ql))
       || (item.notes || "").toLowerCase().includes(ql);
   });
 }
 
-function paintAddResults(results, code, addBtn) {
+function paintAddResults(results, code, addBtn, areaName, noneTarget) {
   results.replaceChildren();
   const matches = addMatches(state.addQuery);
   matches.forEach(item => {
-    const onThis = shelfKey(item.location) === shelfKey(code);
+    const onThis = onThisPlace(item, areaName, code, noneTarget);
     const row = el("label", { className: "shelf-add-row" + (onThis ? " on-shelf" : "") });
     const box = el("input", { type: "checkbox", className: "shelf-add-tick", value: item.id });
     if (onThis) {
@@ -440,7 +828,7 @@ function paintAddResults(results, code, addBtn) {
     box.addEventListener("change", () => {
       if (box.checked) state.addTicks.add(item.id);
       else state.addTicks.delete(item.id);
-      updateAddButton(addBtn, code);
+      updateAddButton(addBtn, code, areaName, noneTarget);
     });
     const text = el("span", { className: "shelf-add-text" });
     const name = el("strong");
@@ -456,46 +844,158 @@ function paintAddResults(results, code, addBtn) {
     }
     const shelf = shelfText(item.location);
     if (onThis) text.appendChild(el("span", { className: "item-meta", text: "on this shelf" }));
+    else if (hasArea() && (areaText(item.area) || shelf)) text.appendChild(el("span", { className: "item-meta", text: "on " + placeText(item.area, item.location) }));
     else if (shelf) text.appendChild(el("span", { className: "item-meta", text: "on " + shelf }));
     row.appendChild(box);
     row.appendChild(text);
     results.appendChild(row);
   });
-  updateAddButton(addBtn, code);
+  updateAddButton(addBtn, code, areaName, noneTarget);
 }
 
-function selectedAddIds(code) {
+function selectedAddIds(code, areaName, noneTarget) {
   return [...state.addTicks].filter(id => {
     const item = inventoryRows().find(row => row.id === id);
-    return item && shelfKey(item.location) !== shelfKey(code);
+    return item && !onThisPlace(item, areaName, code, noneTarget);
   });
 }
 
-function updateAddButton(addBtn, code) {
-  const n = selectedAddIds(code).length;
-  addBtn.textContent = "Add selected to " + code + " (" + n + ")";
-  addBtn.onclick = () => addSelected(code);
+function updateAddButton(addBtn, code, areaName, noneTarget) {
+  const n = selectedAddIds(code, areaName, noneTarget).length;
+  const dest = noneTarget ? (canonicalShelfInArea(state.noneShelfCode, inventoryRows(), areaName) || state.noneShelfCode) : code;
+  const label = hasArea() ? placeText(areaName, dest) : (dest || code);
+  addBtn.textContent = "Add selected to " + label + " (" + n + ")";
+  addBtn.onclick = () => addSelected(code, areaName, noneTarget);
 }
 
-async function addSelected(code) {
+function isOnAnotherPlace(row, areaName, code) {
+  const loc = shelfText(row.location);
+  const area = areaText(row.area);
+  if (!loc && !area) return false;
+  if (!loc && areaKey(area) === areaKey(areaName)) return false;
+  if (areaKey(area) === areaKey(areaName) && shelfKey(loc) === shelfKey(code)) return false;
+  return true;
+}
+
+async function readMoveRows(client, ids) {
+  if (!hasArea()) return client.from("inventory").select("id,location").in("id", ids);
+  let res = await client.from("inventory").select("id,area,location").in("id", ids);
+  if (res.error && missingAreaColumn(res.error)) {
+    if (typeof window.shopMarkAreaMissing === "function") window.shopMarkAreaMissing();
+    res = await client.from("inventory").select("id,location").in("id", ids);
+  }
+  return res;
+}
+
+async function writeShelfPayload(client, ids, payload) {
+  let wrote = await client.from("inventory").update(payload).in("id", ids);
+  if (wrote.error && payload.area !== undefined && missingAreaColumn(wrote.error)) {
+    if (typeof window.shopMarkAreaMissing === "function") window.shopMarkAreaMissing();
+    delete payload.area;
+    wrote = await client.from("inventory").update(payload).in("id", ids);
+  }
+  return wrote;
+}
+
+async function addSelected(code, areaName, noneTarget) {
   if (!shop().requireUser || !shop().requireUser("changing shelves")) return;
-  const ids = selectedAddIds(code);
+  let targetCode = code;
+  if (noneTarget) {
+    const problem = shelfCodeProblem(state.noneShelfCode);
+    if (problem) { shop().showStatus(problem, "error"); return; }
+    targetCode = canonicalShelfInArea(state.noneShelfCode, inventoryRows(), areaName);
+  }
+  const ids = selectedAddIds(code, areaName, noneTarget);
   if (!ids.length) { shop().showStatus("Tick at least one part", "error"); return; }
   const client = shop().supabaseClient;
   if (!client) return;
-  const { data, error } = await client.from("inventory").select("id,location").in("id", ids);
+  const { data, error } = await readMoveRows(client, ids);
   if (error || !data) { shop().showStatus("Couldn't check the shelf. Try again.", "error"); return; }
   const moving = data.filter(row => {
+    if (hasArea()) return isOnAnotherPlace(row, areaName, targetCode);
     const loc = shelfText(row.location);
-    return loc && shelfKey(loc) !== shelfKey(code);
+    return loc && shelfKey(loc) !== shelfKey(targetCode);
   });
   if (moving.length) {
-    const ok = await askMove(moving.length, code);
+    const dest = hasArea() ? placeText(areaName, targetCode) : targetCode;
+    const ok = await askMove(moving.length, dest, hasArea());
     if (!ok) return;
   }
-  const spelling = canonicalShelf(code, inventoryRows()) || code;
+  const spelling = (hasArea() ? canonicalShelfInArea(targetCode, inventoryRows(), areaName) : canonicalShelf(targetCode, inventoryRows())) || targetCode;
   const payload = { location: spelling, updated_by: shop().currentUser(), updated_at: new Date().toISOString() };
-  const wrote = await client.from("inventory").update(payload).in("id", ids);
+  if (hasArea()) payload.area = areaText(canonicalArea(areaName, inventoryRows())) ;
+  const wrote = await writeShelfPayload(client, ids, payload);
+  if (wrote.error) { shop().showStatus(shop().plainDbError(wrote.error, "save"), "error"); return; }
+  if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  renderShelves({ preserve: true });
+}
+
+function paintAreaAddResults(results, areaName, addBtn) {
+  results.replaceChildren();
+  const matches = addMatches(state.addQuery);
+  matches.forEach(item => {
+    const onThis = areaKey(item.area) === areaKey(areaName);
+    const row = el("label", { className: "shelf-add-row" + (onThis ? " on-shelf" : "") });
+    const box = el("input", { type: "checkbox", className: "shelf-add-tick", value: item.id });
+    if (onThis) {
+      box.checked = true;
+      box.disabled = true;
+    } else if (state.addTicks.has(item.id)) box.checked = true;
+    box.addEventListener("change", () => {
+      if (box.checked) state.addTicks.add(item.id);
+      else state.addTicks.delete(item.id);
+      updateAreaAddButton(addBtn, areaName);
+    });
+    const text = el("span", { className: "shelf-add-text" });
+    const name = el("strong");
+    name.textContent = item.name || "";
+    const pn = el("span", { className: "item-meta" });
+    pn.textContent = item.part_number || "";
+    text.appendChild(name);
+    text.appendChild(pn);
+    if (areaText(item.area) || shelfText(item.location)) {
+      text.appendChild(el("span", { className: "item-meta", text: "on " + placeText(item.area, item.location) }));
+    }
+    row.appendChild(box);
+    row.appendChild(text);
+    results.appendChild(row);
+  });
+  updateAreaAddButton(addBtn, areaName);
+}
+
+function selectedAreaAddIds(areaName) {
+  return [...state.addTicks].filter(id => {
+    const item = inventoryRows().find(row => row.id === id);
+    return item && areaKey(item.area) !== areaKey(areaName);
+  });
+}
+
+function updateAreaAddButton(addBtn, areaName) {
+  const n = selectedAreaAddIds(areaName).length;
+  addBtn.textContent = "Add selected to " + (areaName || "No area") + " (" + n + ")";
+  addBtn.onclick = () => addSelectedToArea(areaName);
+}
+
+async function addSelectedToArea(areaName) {
+  if (!shop().requireUser || !shop().requireUser("changing shelves")) return;
+  const ids = selectedAreaAddIds(areaName);
+  if (!ids.length) { shop().showStatus("Tick at least one part", "error"); return; }
+  const client = shop().supabaseClient;
+  if (!client) return;
+  const { data, error } = await readMoveRows(client, ids);
+  if (error || !data) { shop().showStatus("Couldn't check the area. Try again.", "error"); return; }
+  const moving = data.filter(row => areaText(row.area) && areaKey(row.area) !== areaKey(areaName));
+  if (moving.length) {
+    const ok = await askAreaMove(moving.length, areaName || "No area");
+    if (!ok) return;
+  }
+  const payload = {
+    area: areaName ? canonicalArea(areaName, inventoryRows()) : null,
+    updated_by: shop().currentUser(),
+    updated_at: new Date().toISOString()
+  };
+  if (!hasArea()) delete payload.area;
+  const wrote = await writeShelfPayload(client, ids, payload);
   if (wrote.error) { shop().showStatus(shop().plainDbError(wrote.error, "save"), "error"); return; }
   if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
   renderShelves({ preserve: true });
@@ -513,6 +1013,13 @@ function shelfCard(item, code) {
   const unsaved = el("p", { className: "shelf-unsaved hint", text: "Unsaved" });
   unsaved.hidden = sameDraft(draft, shown);
   card.appendChild(unsaved);
+
+  if (hasArea()) {
+    const place = el("p", { className: "shelf-place hint" });
+    place.textContent = placeText(item.area, item.location);
+    card.appendChild(place);
+    card.appendChild(areaComboField(draft.area));
+  }
 
   card.appendChild(field("Name", "name", draft.name, { maxlength: "120" }));
   const nameHint = el("p", { className: "hint shelf-name-hint", text: "Keep names ≤ 32 characters so the label stays large." });
@@ -566,6 +1073,45 @@ function shelfCard(item, code) {
   return card;
 }
 
+function areaComboField(value) {
+  const wrap = el("div", { className: "combo shelf-area-combo" });
+  wrap.appendChild(el("label", { text: "Area" }));
+  const input = el("input", { type: "text", "data-f": "area", maxlength: "40", autocomplete: "off", autocorrect: "off", autocapitalize: "off", spellcheck: "false" });
+  input.value = value == null ? "" : value;
+  input.placeholder = "Pick or type";
+  const menu = el("div", { className: "combo-menu shelf-area-menu" });
+  const paint = showAll => {
+    menu.replaceChildren();
+    const q = (input.value || "").trim().toLowerCase();
+    const all = areaList(inventoryRows()).filter(a => a.key).map(a => a.name);
+    const matches = showAll || !q ? all : all.filter(v => v.toLowerCase().includes(q));
+    matches.slice(0, 80).forEach(name => {
+      const btn = el("button", { type: "button", className: "combo-opt tap" });
+      btn.textContent = name;
+      btn.addEventListener("mousedown", e => {
+        e.preventDefault();
+        input.value = name;
+        menu.classList.remove("open");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      menu.appendChild(btn);
+    });
+    menu.classList.add("open");
+  };
+  input.addEventListener("focus", () => paint(!(input.value || "").trim()));
+  input.addEventListener("input", () => paint(false));
+  input.addEventListener("blur", () => {
+    setTimeout(() => {
+      input.value = canonicalArea(input.value, inventoryRows());
+      menu.classList.remove("open");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, 180);
+  });
+  wrap.appendChild(input);
+  wrap.appendChild(menu);
+  return wrap;
+}
+
 function field(label, key, value, attrs) {
   const wrap = el("div");
   wrap.appendChild(el("label", { text: label }));
@@ -599,9 +1145,10 @@ function recalcSell(card, item) {
 
 async function removeFromShelf(item, code) {
   if (!shop().requireUser || !shop().requireUser("changing shelves")) return;
-  if (!confirm("Remove " + (item.name || "") + " from " + code + "?")) return;
+  const place = hasArea() ? placeText(item.area, code) : code;
+  if (!confirm("Remove " + (item.name || "") + " from " + place + "?")) return;
   const client = shop().supabaseClient;
-  const payload = { location: null, updated_by: shop().currentUser(), updated_at: new Date().toISOString() };
+  const payload = Object.assign(removeFromShelfPayload(), { updated_by: shop().currentUser(), updated_at: new Date().toISOString() });
   const { error } = await client.from("inventory").update(payload).eq("id", item.id);
   if (error) { shop().showStatus(shop().plainDbError(error, "save"), "error"); return; }
   state.drafts.delete(item.id);
@@ -609,14 +1156,38 @@ async function removeFromShelf(item, code) {
   renderShelves({ preserve: true });
 }
 
-function askMove(count, code) {
+function askMove(count, code, areaMode) {
   return new Promise(resolve => {
     const root = document.getElementById("shelves-root");
     const old = document.getElementById("shelf-move-ask");
     if (old) old.remove();
     const box = el("div", { className: "card shelf-ask", id: "shelf-move-ask" });
     const text = el("p");
-    text.textContent = count + " of these are on another shelf. Move them to " + code + "?";
+    text.textContent = areaMode
+      ? (count + " of these are on another shelf or in another area. Move them to " + code + "?")
+      : (count + " of these are on another shelf. Move them to " + code + "?");
+    const move = el("button", { type: "button", className: "tap", text: "Move" });
+    const cancel = el("button", { type: "button", className: "secondary tap", text: "Cancel" });
+    const finish = ok => { box.remove(); resolve(ok); };
+    move.addEventListener("click", () => finish(true));
+    cancel.addEventListener("click", () => finish(false));
+    box.appendChild(text);
+    box.appendChild(move);
+    box.appendChild(cancel);
+    if (root) root.insertBefore(box, root.firstChild);
+    else document.body.appendChild(box);
+    move.focus();
+  });
+}
+
+function askAreaMove(count, areaName) {
+  return new Promise(resolve => {
+    const root = document.getElementById("shelves-root");
+    const old = document.getElementById("shelf-move-ask");
+    if (old) old.remove();
+    const box = el("div", { className: "card shelf-ask", id: "shelf-move-ask" });
+    const text = el("p");
+    text.textContent = count + " of these are in another area. Move them to " + areaName + "?";
     const move = el("button", { type: "button", className: "tap", text: "Move" });
     const cancel = el("button", { type: "button", className: "secondary tap", text: "Cancel" });
     const finish = ok => { box.remove(); resolve(ok); };
@@ -667,11 +1238,15 @@ async function saveShelfCard(card, item) {
   if (count.error) { cardError(card, count.error); return; }
 
   const client = shop().supabaseClient;
-  const cols = "id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency" + (hasVendor() ? ",vendor_part_number" : "");
+  const cols = "id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency" + (hasVendor() ? ",vendor_part_number" : "") + (hasArea() ? ",area" : "");
   let liveRes = await client.from("inventory").select(cols).eq("id", item.id).maybeSingle();
   if (liveRes.error && hasVendor() && missingVendorColumn(liveRes.error)) {
     if (typeof window.shopMarkVendorMissing === "function") window.shopMarkVendorMissing();
-    liveRes = await client.from("inventory").select("id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency").eq("id", item.id).maybeSingle();
+    liveRes = await client.from("inventory").select("id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency" + (hasArea() ? ",area" : "")).eq("id", item.id).maybeSingle();
+  }
+  if (liveRes.error && hasArea() && missingAreaColumn(liveRes.error)) {
+    if (typeof window.shopMarkAreaMissing === "function") window.shopMarkAreaMissing();
+    liveRes = await client.from("inventory").select("id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency" + (hasVendor() ? ",vendor_part_number" : "")).eq("id", item.id).maybeSingle();
   }
   if (liveRes.error || !liveRes.data) { cardError(card, "Couldn't load — try again."); return; }
   const live = liveRes.data;
@@ -679,6 +1254,7 @@ async function saveShelfCard(card, item) {
   const vendorLive = hasVendor() ? (live.vendor_part_number || "") : "";
   if (!sameText(live.name || "", shown.name) || !sameText(live.part_number || "", shown.part)
     || (hasVendor() && !sameText(vendorLive, vendorShown))
+    || (hasArea() && !sameText(live.area || "", shown.area || ""))
     || !samePrice(live.list_price, shown.listPrice) || !samePrice(live.sell_price, shown.sellPrice)
     || !sameText(live.notes || "", shown.notes)) {
     cardError(card, "This part was changed on another phone. Reopen it.");
@@ -708,6 +1284,12 @@ async function saveShelfCard(card, item) {
   if (sellChanged) payload.sell_price = sellSaved;
   const notes = String(draft.notes || "").trim() || null;
   if ((notes || "") !== (live.notes || "")) { payload.notes = notes; detailsChanged = true; }
+  if (hasArea() && !sameText(draft.area, shown.area)) {
+    const areaProblemText = areaProblem(draft.area);
+    if (areaProblemText) { cardError(card, areaProblemText); return; }
+    payload.area = areaText(canonicalArea(draft.area, inventoryRows()));
+    detailsChanged = true;
+  }
 
   const detailKeys = Object.keys(payload).filter(k => k !== "updated_by" && k !== "updated_at");
   if (detailKeys.length) {
@@ -715,6 +1297,11 @@ async function saveShelfCard(card, item) {
     if (wrote.error && payload.vendor_part_number !== undefined && missingVendorColumn(wrote.error)) {
       if (typeof window.shopMarkVendorMissing === "function") window.shopMarkVendorMissing();
       delete payload.vendor_part_number;
+      wrote = await client.from("inventory").update(payload).eq("id", item.id);
+    }
+    if (wrote.error && payload.area !== undefined && missingAreaColumn(wrote.error)) {
+      if (typeof window.shopMarkAreaMissing === "function") window.shopMarkAreaMissing();
+      delete payload.area;
       wrote = await client.from("inventory").update(payload).eq("id", item.id);
     }
     if (wrote.error) { cardError(card, shop().plainDbError(wrote.error, "save")); return; }
@@ -772,8 +1359,10 @@ async function saveShelfCard(card, item) {
   shop().showStatus("Saved", "success");
 }
 
-function printThisShelf(code, parts) {
-  if (typeof window.shopPrintShelfLabels === "function") window.shopPrintShelfLabels(code, parts.map(p => p.id));
+function printThisShelf(code, parts, areaName) {
+  if (typeof window.shopPrintShelfLabels !== "function") return;
+  const filter = hasArea() ? labelShelfFilterValue(areaName, code, false) : code;
+  window.shopPrintShelfLabels(filter, parts.map(p => p.id));
 }
 
 export function installShelves() {
