@@ -43,6 +43,7 @@ test("shelves group, count, and sort naturally", () => {
 
 test("shelf code snaps to the spelling already in use", () => {
   assert.equal(canonicalShelf("zz-a1", rows), "ZZ-A1");
+  assert.equal(canonicalShelf("ZZ-A1", [{ location: "zz-a1" }, { location: "ZZ-A1" }]), "zz-a1");
   assert.equal(canonicalShelf("Shelf A-3", rows), "Shelf A-3");
 });
 
@@ -146,6 +147,9 @@ test("vendor part # finds the part and an exact part # still ranks first", () =>
   const ranked = ctx.searchInventoryMatches("ZZ-V-100");
   assert.equal(ranked[0].part_number, "ZZ-V-100");
   assert.equal(ranked.some(item => item.part_number === "ZZ-10"), true);
+  assert.equal(ctx.searchInventoryMatches("zz-v-100").some(item => item.part_number === "ZZ-10"), true);
+  assert.equal(ctx.searchInventoryMatches("zzv100").some(item => item.part_number === "ZZ-10"), true);
+  assert.equal(ctx.searchInventoryMatches("zz-v-100").some(item => item.part_number === "ZZ-N"), false);
 });
 
 test("label item and body leave the vendor part # off", () => {

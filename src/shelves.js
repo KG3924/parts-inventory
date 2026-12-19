@@ -748,7 +748,18 @@ async function saveShelfCard(card, item) {
   }
 
   if (countFailed) {
-    const savedBit = detailKeys.length || listChanged || sellChanged ? name + " details saved. " : "";
+    if (detailKeys.length) {
+      shown.name = name;
+      shown.part = part;
+      shown.vendor = hasVendor() ? (vendor || "") : shown.vendor;
+      shown.list = list.blank ? "" : String(listSaved);
+      shown.sell = sell.blank ? "" : String(sellSaved);
+      shown.notes = notes || "";
+      shown.listPrice = listSaved;
+      shown.sellPrice = sellSaved;
+      state.shown.set(item.id, shown);
+    }
+    const savedBit = detailKeys.length ? name + " details saved. " : "";
     cardError(card, savedBit + "Count was not saved. " + countFailed);
     if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
     return;

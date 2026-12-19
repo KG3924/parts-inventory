@@ -2130,10 +2130,10 @@ notify pgrst, 'reload schema';</pre>
     async function logPriceHistory(item, payload, note) {
       if (!supabaseClient || !hasPriceHistoryTable) return;
       const priceFrom = (key) => {
-        if (payload && Object.prototype.hasOwnProperty.call(payload, key)) {
+        if (note === 'Shelf edit' && payload && Object.prototype.hasOwnProperty.call(payload, key)) {
           return payload[key] == null || payload[key] === '' ? null : Number(payload[key]);
         }
-        return item && item[key] != null ? Number(item[key]) : null;
+        return payload[key] != null ? Number(payload[key]) : (item && item[key] != null ? Number(item[key]) : null);
       };
       const buy = priceFrom('buy_price');
       const sell = priceFrom('sell_price');
@@ -3175,6 +3175,10 @@ notify pgrst, 'reload schema';</pre>
         const vendorRaw = document.getElementById('item-vendor-part');
         const vendorTyped = vendorRaw ? vendorRaw.value : '';
         const vendorNow = String(vendorTyped || '').trim() || null;
+        if (vendorNow && vendorNow.length > 60) {
+          showItemFormError('Vendor part # must be 60 characters or fewer.');
+          return;
+        }
         const vendorOpened = document.getElementById('edit-id').dataset.openVendor;
         if (!id || vendorOpened == null || String(vendorTyped) !== String(vendorOpened)) payload.vendor_part_number = vendorNow;
       }
@@ -3944,9 +3948,10 @@ notify pgrst, 'reload schema';</pre>
     }
 
     window.shopPrintShelfLabels = function (code, ids) {
+      showPanel('labels');
+      if (shopPanel !== 'labels') return;
       labelTickIds.clear();
       (ids || []).forEach(id => labelTickIds.add(id));
-      showPanel('labels');
       const sel = document.getElementById('label-shelf');
       if (sel) {
         fillLabelShelfFilter();
