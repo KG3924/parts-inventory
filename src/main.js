@@ -24,6 +24,7 @@ import {
   areaFromHistory,
   SEED_AREAS
 } from "./shelves.js";
+import { installInactive } from "./inactive.js";
 import { splitLabelCss } from "./label-css.js";
 import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
 import { installPrintSheetCss } from "./print-sheet.js";
@@ -57,3 +58,4 @@ window.ShelfKit = {
   SEED_AREAS
 };
 installShelves();
+installInactive();

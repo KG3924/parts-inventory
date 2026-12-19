@@ -357,6 +357,7 @@ export function poPanelHtml() {
   <label for="po-search">Add a part</label>
   <input type="search" id="po-search" name="po-part-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Type 2 or more letters of the name or part number">
   <div id="po-matches" aria-live="polite"></div>
+  <label class="inactive-show" hidden><input type="checkbox" id="po-show-inactive"> Show inactive</label>
   <div class="po-oneoff" id="po-oneoff">
     <label>Add a one-off line</label>
     <label for="po-oneoff-desc">Description</label>
@@ -391,7 +392,9 @@ export function poPanelHtml() {
 }
 
 function poMatchButton(line, index, escape) {
-  return `<button type="button" class="customer-pick-row" data-add="${index}"><span class="po-hit item-title">${escape(line.name)}</span><span class="po-hit-pn item-meta">${escape(line.part_number)}</span></button>`;
+  const stock = (shop().inventory || []).find(item => item && item.id === line.inventory_id);
+  const off = stock && stock.is_active === false ? ' <span class="badge inactive">Inactive</span>' : "";
+  return `<button type="button" class="customer-pick-row" data-add="${index}"><span class="po-hit item-title">${escape(line.name)}${off}</span><span class="po-hit-pn item-meta">${escape(line.part_number)}</span></button>`;
 }
 
 function poPrintStyle() {
@@ -702,7 +705,7 @@ export function installPo() {
       box.innerHTML = "";
       return;
     }
-    const found = shop().searchInventoryMatches(raw).slice(0, 8).map(poLineFromPart);
+    const found = shop().searchInventoryMatches(raw, { includeInactive: !!(window.showInactiveOn && window.showInactiveOn("po")) }).slice(0, 8).map(poLineFromPart);
     picked = found;
     if (!found.length) {
       box.innerHTML = '<p class="hint">No matching part.</p>';
@@ -962,6 +965,8 @@ export function installPo() {
     if (!btn) return;
     const line = picked[Number(btn.getAttribute("data-add"))];
     if (!line) return;
+    const stock = (shop().inventory || []).find(item => item && item.id === line.inventory_id);
+    if (stock && stock.is_active === false && !confirm((stock.name || "This part") + " is inactive. Add it anyway?")) return;
     lines = addPartToPoLines(lines, line);
     $("po-search").value = "";
     $("po-search").blur();

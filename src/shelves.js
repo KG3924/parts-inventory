@@ -373,6 +373,37 @@ function inventoryRows() {
   return shop().inventory || [];
 }
 
+function partOff(item) {
+  return !!(window.isPartInactive && window.isPartInactive(item));
+}
+
+function activeRows() {
+  return inventoryRows().filter(item => !partOff(item));
+}
+
+function inactiveCount(pred) {
+  return inventoryRows().filter(item => partOff(item) && pred(item)).length;
+}
+
+function countText(active, inactive) {
+  if (window.shelfCountText) return window.shelfCountText(active, inactive);
+  return inactive ? (active + " +" + inactive + " inactive") : String(active);
+}
+
+function shelfShowInactive() {
+  return !!(window.showInactiveOn && window.showInactiveOn("shelves"));
+}
+
+function shownParts(parts) {
+  const active = parts.filter(item => !partOff(item));
+  const inactive = parts.filter(item => partOff(item));
+  if (shelfShowInactive()) return active.concat(inactive);
+  return active.concat(inactive.filter(item => {
+    const card = document.querySelector('.shelf-card[data-id="' + item.id + '"]');
+    return !!(card && state.drafts.has(item.id) && state.shown.get(item.id) && !sameDraft(state.drafts.get(item.id), state.shown.get(item.id)));
+  }));
+}
+
 function el(tag, attrs, text) {
   const node = document.createElement(tag);
   if (attrs) {
@@ -501,12 +532,15 @@ function onThisPlace(item, area, code, none) {
 
 function partsHere() {
   const rows = inventoryRows();
+  let parts;
   if (!hasArea()) {
-    if (state.noneView) return partsWithNoShelf(rows);
-    return partsOnShelf(rows, state.open);
+    parts = state.noneView ? partsWithNoShelf(rows) : partsOnShelf(rows, state.open);
+  } else if (state.noneView) {
+    parts = partsOnAreaNoShelf(rows, currentArea());
+  } else {
+    parts = partsOnAreaShelf(rows, currentArea(), state.open);
   }
-  if (state.noneView) return partsOnAreaNoShelf(rows, currentArea());
-  return partsOnAreaShelf(rows, currentArea(), state.open);
+  return shownParts(parts);
 }
 
 export function renderShelves(opts) {
@@ -567,19 +601,26 @@ function restoreFromHistory(st) {
   state.noneView = st.shelf === NO_SHELF_MARK;
 }
 
+function shelfListSource() {
+  return shelfShowInactive() ? inventoryRows() : activeRows();
+}
+
 function renderShelfList(root) {
   const card = el("div", { className: "card" });
   card.appendChild(el("h2", { text: "Shelves" }));
   if (!hasArea()) {
-    const grouped = groupShelves(inventoryRows());
-    grouped.shelves.forEach(shelf => {
+    const grouped = groupShelves(activeRows());
+    const listed = groupShelves(shelfListSource());
+    listed.shelves.forEach(shelf => {
       const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
-      btn.textContent = shelf.code + " (" + shelf.count + ")";
+      const active = (grouped.shelves.find(row => shelfKey(row.code) === shelfKey(shelf.code)) || { count: 0 }).count;
+      const extra = inactiveCount(item => shelfKey(item.location) === shelfKey(shelf.code));
+      btn.textContent = shelf.code + " (" + countText(active, extra) + ")";
       btn.addEventListener("click", () => openShelf(shelf.code));
       card.appendChild(btn);
     });
     const none = el("button", { type: "button", className: "secondary tap shelf-row" });
-    none.textContent = "No shelf yet (" + grouped.none + ")";
+    none.textContent = "No shelf yet (" + countText(grouped.none, inactiveCount(item => !shelfText(item.location))) + ")";
     none.addEventListener("click", () => openShelf("__none__"));
     card.appendChild(none);
     const label = el("label", { for: "shelf-code", text: "New shelf code" });
@@ -597,25 +638,32 @@ function renderShelfList(root) {
     card.appendChild(input);
     card.appendChild(hint);
     card.appendChild(openBtn);
+    appendShelfShow(card);
     root.appendChild(card);
     return;
   }
 
-  const grouped = groupByAreaThenShelf(inventoryRows());
-  grouped.areas.forEach(area => {
+  const grouped = groupByAreaThenShelf(activeRows());
+  const listed = groupByAreaThenShelf(shelfListSource());
+  listed.areas.forEach(area => {
+    const activeArea = grouped.areas.find(row => areaKey(row.key ? row.name : "") === areaKey(area.key ? area.name : "")) || { count: 0, shelves: [], none: 0 };
     const heading = el("button", { type: "button", className: "secondary tap area-heading" });
-    heading.textContent = area.name + " (" + area.count + ")";
+    const areaExtra = inactiveCount(item => areaKey(item.area) === areaKey(area.key ? area.name : ""));
+    heading.textContent = area.name + " (" + countText(activeArea.count, areaExtra) + ")";
     heading.addEventListener("click", () => openAreaScreen(area.key ? area.name : ""));
     card.appendChild(heading);
     area.shelves.forEach(shelf => {
       const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
-      btn.textContent = shelf.code + " (" + shelf.count + ")";
+      const active = (activeArea.shelves.find(row => shelfKey(row.code) === shelfKey(shelf.code)) || { count: 0 }).count;
+      const extra = inactiveCount(item => areaKey(item.area) === areaKey(area.key ? area.name : "") && shelfKey(item.location) === shelfKey(shelf.code));
+      btn.textContent = shelf.code + " (" + countText(active, extra) + ")";
       btn.addEventListener("click", () => openShelf(shelf.code, area.key ? area.name : ""));
       card.appendChild(btn);
     });
-    if (area.none > 0) {
+    const noneExtra = inactiveCount(item => areaKey(item.area) === areaKey(area.key ? area.name : "") && !shelfText(item.location));
+    if (activeArea.none > 0 || (shelfShowInactive() && noneExtra > 0)) {
       const none = el("button", { type: "button", className: "secondary tap area-none-row" });
-      none.textContent = area.key ? ("No shelf (" + area.none + ")") : ("No area / no shelf (" + area.none + ")");
+      none.textContent = area.key ? ("No shelf (" + countText(activeArea.none, noneExtra) + ")") : ("No area / no shelf (" + countText(activeArea.none, noneExtra) + ")");
       none.addEventListener("click", () => openShelf("__none__", area.key ? area.name : ""));
       card.appendChild(none);
     }
@@ -646,7 +694,25 @@ function renderShelfList(root) {
   card.appendChild(input);
   card.appendChild(hint);
   card.appendChild(openBtn);
+  appendShelfShow(card);
   root.appendChild(card);
+}
+
+function appendShelfShow(card) {
+  if (!(window.inactiveFeaturesOn && window.inactiveFeaturesOn())) {
+    if (window.inactiveFeaturesOn) card.appendChild(el("p", { className: "hint", text: "Inactive parts need the inactive_parts SQL step." }));
+    return;
+  }
+  const lab = el("label", { className: "inactive-show" });
+  const box = el("input", { type: "checkbox", id: "shelves-show-inactive" });
+  box.checked = shelfShowInactive();
+  box.addEventListener("change", () => {
+    if (window.setShowInactive) window.setShowInactive("shelves", box.checked);
+    renderShelves({ preserve: true });
+  });
+  lab.appendChild(box);
+  lab.appendChild(document.createTextNode(" Show inactive"));
+  card.appendChild(lab);
 }
 
 function pushShelfHistory(shelfMark, areaName) {
@@ -688,25 +754,31 @@ function openShelf(code, areaName) {
 function renderAreaScreen(root) {
   const areaName = currentArea();
   const title = areaName || "No area";
-  const grouped = groupByAreaThenShelf(inventoryRows());
+  const grouped = groupByAreaThenShelf(activeRows());
+  const listed = groupByAreaThenShelf(shelfListSource());
   const bucket = grouped.areas.find(a => areaKey(a.key ? a.name : "") === areaKey(areaName)) || { shelves: [], none: 0, name: title };
+  const listedBucket = listed.areas.find(a => areaKey(a.key ? a.name : "") === areaKey(areaName)) || bucket;
   const card = el("div", { className: "card" });
   const heading = el("h2");
   heading.textContent = title;
   card.appendChild(heading);
-  bucket.shelves.forEach(shelf => {
+  listedBucket.shelves.forEach(shelf => {
     const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
-    btn.textContent = shelf.code + " (" + shelf.count + ")";
+    const active = (bucket.shelves.find(row => shelfKey(row.code) === shelfKey(shelf.code)) || { count: 0 }).count;
+    const extra = inactiveCount(item => areaKey(item.area) === areaKey(areaName) && shelfKey(item.location) === shelfKey(shelf.code));
+    btn.textContent = shelf.code + " (" + countText(active, extra) + ")";
     btn.addEventListener("click", () => openShelf(shelf.code, areaName));
     card.appendChild(btn);
   });
-  if (bucket.none > 0) {
+  const noneExtra = inactiveCount(item => areaKey(item.area) === areaKey(areaName) && !shelfText(item.location));
+  if (bucket.none > 0 || (shelfShowInactive() && noneExtra > 0)) {
     const none = el("button", { type: "button", className: "secondary tap area-none-row" });
-    none.textContent = areaName ? ("No shelf (" + bucket.none + ")") : ("No area / no shelf (" + bucket.none + ")");
+    none.textContent = areaName ? ("No shelf (" + countText(bucket.none, noneExtra) + ")") : ("No area / no shelf (" + countText(bucket.none, noneExtra) + ")");
     none.addEventListener("click", () => openShelf("__none__", areaName));
     card.appendChild(none);
   }
   card.appendChild(addToAreaBlock(areaName));
+  appendShelfShow(card);
   root.appendChild(card);
 }
 
@@ -751,8 +823,9 @@ function renderShelfDetail(root) {
   if (!hasVendor()) card.appendChild(el("p", { className: "hint", text: "Vendor part # needs the sg1_vendor_part_number SQL step." }));
   if (!state.noneView) {
     const printBtn = el("button", { type: "button", className: "tap", id: "shelf-print-btn" });
-    printBtn.textContent = "Print labels for this shelf (" + parts.length + ")";
-    printBtn.addEventListener("click", () => printThisShelf(code, parts, areaName));
+    const printable = parts.filter(item => !partOff(item));
+    printBtn.textContent = "Print labels for this shelf (" + printable.length + ")";
+    printBtn.addEventListener("click", () => printThisShelf(code, printable, areaName));
     card.appendChild(printBtn);
     card.appendChild(addPartsBlock(code, areaName, false));
   } else if (hasArea()) {
@@ -764,8 +837,13 @@ function renderShelfDetail(root) {
     card.appendChild(noneCode);
     card.appendChild(addPartsBlock(code, areaName, true));
   }
+  appendShelfShow(card);
   root.appendChild(card);
-  parts.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))).forEach(item => {
+  parts.slice().sort((a, b) => {
+    const off = (partOff(a) ? 1 : 0) - (partOff(b) ? 1 : 0);
+    if (off) return off;
+    return String(a.name || "").localeCompare(String(b.name || ""));
+  }).forEach(item => {
     root.appendChild(shelfCard(item, code));
   });
   if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? (hasArea() ? "No parts with no shelf in this area." : "Every part has a shelf.") : "No parts on this shelf yet." }));
@@ -805,13 +883,14 @@ function addMatches(query) {
   if (!q) return [];
   const ql = q.toLowerCase();
   return inventoryRows().filter(item => {
-    if (typeof window.itemMatchesQuery === "function" && window.itemMatchesQuery(item, q)) return true;
+    if (partOff(item) && !shelfShowInactive()) return false;
+    if (typeof window.itemMatchesQuery === "function" && window.itemMatchesQuery(item, q, { includeInactive: shelfShowInactive() })) return true;
     return (item.source || "").toLowerCase().includes(ql)
       || (item.category || "").toLowerCase().includes(ql)
       || (item.location || "").toLowerCase().includes(ql)
       || (hasArea() && (item.area || "").toLowerCase().includes(ql))
       || (item.notes || "").toLowerCase().includes(ql);
-  });
+  }).sort((a, b) => (partOff(a) ? 1 : 0) - (partOff(b) ? 1 : 0));
 }
 
 function paintAddResults(results, code, addBtn, areaName, noneTarget) {
@@ -833,9 +912,10 @@ function paintAddResults(results, code, addBtn, areaName, noneTarget) {
     const text = el("span", { className: "shelf-add-text" });
     const name = el("strong");
     name.textContent = item.name || "";
+    text.appendChild(name);
+    if (partOff(item)) text.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
     const pn = el("span", { className: "item-meta" });
     pn.textContent = item.part_number || "";
-    text.appendChild(name);
     text.appendChild(pn);
     if (hasVendor() && item.vendor_part_number) {
       const vp = el("span", { className: "item-meta" });
@@ -949,9 +1029,10 @@ function paintAreaAddResults(results, areaName, addBtn) {
     const text = el("span", { className: "shelf-add-text" });
     const name = el("strong");
     name.textContent = item.name || "";
+    text.appendChild(name);
+    if (partOff(item)) text.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
     const pn = el("span", { className: "item-meta" });
     pn.textContent = item.part_number || "";
-    text.appendChild(name);
     text.appendChild(pn);
     if (areaText(item.area) || shelfText(item.location)) {
       text.appendChild(el("span", { className: "item-meta", text: "on " + placeText(item.area, item.location) }));
@@ -1013,6 +1094,19 @@ function shelfCard(item, code) {
   const unsaved = el("p", { className: "shelf-unsaved hint", text: "Unsaved" });
   unsaved.hidden = sameDraft(draft, shown);
   card.appendChild(unsaved);
+  if (partOff(item)) {
+    card.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
+    if (window.inactiveSinceText) card.appendChild(el("p", { className: "hint", text: window.inactiveSinceText(item) }));
+  }
+  if (window.inactiveFeaturesOn && window.inactiveFeaturesOn()) {
+    const toggle = el("button", { type: "button", className: "secondary tap shelf-active-toggle", text: partOff(item) ? "Inactive" : "Active" });
+    toggle.addEventListener("click", async () => {
+      if (partOff(item) && window.setPartsActive) await window.setPartsActive([item.id]);
+      else if (window.setPartsInactive) await window.setPartsInactive([item.id], { review: false });
+      renderShelves({ preserve: true });
+    });
+    card.appendChild(toggle);
+  }
 
   if (hasArea()) {
     const place = el("p", { className: "shelf-place hint" });

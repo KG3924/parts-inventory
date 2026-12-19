@@ -343,6 +343,12 @@
     button.adjust-btn:hover { background: var(--success); color: white; }
     .badge.not-valued { background: rgba(100, 116, 139, 0.15); color: var(--muted); }
     .badge.used { background: rgba(100, 116, 139, 0.18); color: #475569; }
+    .badge.inactive { background: rgba(100, 116, 139, 0.2); color: #334155; }
+    .inactive-show { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; margin: 0.35rem 0; }
+    .inactive-show[hidden], .inactive-feature[hidden], .inactive-missing-hint[hidden] { display: none !important; }
+    .inactive-show input { width: auto; min-height: 22px; }
+    #inactive-count-start, #inactive-lookback, #inactive-shelf-filter, #inactive-state-filter, #inactive-parts-search { width: 100%; min-height: 48px; height: 48px; font-size: 16px; }
+    .inactive-review-row, .inactive-part-row { overflow-wrap: anywhere; }
     .combo { position: relative; margin-bottom: 0.7rem; }
     .combo input { margin-bottom: 0; padding-right: 3rem; }
     .combo-caret {
@@ -677,7 +683,10 @@
           <span id="home-filter-label" style="color:var(--muted);"></span>
           <button type="button" class="secondary tap" onclick="clearHomeFilter()">Clear filter</button>
         </div>
+        <button type="button" class="secondary tap inactive-feature" id="inventory-inactive-link" hidden onclick="showPanel('inactive')">0 inactive parts</button>
         <input type="search" id="search" name="inventory-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search name, part #, barcode, source, category, shelf, area..." oninput="renderTable()">
+        <label class="inactive-show" hidden><input type="checkbox" id="inventory-show-inactive" onchange="setShowInactive('inventory', this.checked); renderSourceFilters(); renderCategoryFilters(); renderTable();"> Show inactive</label>
+        <p class="hint inactive-missing-hint">Inactive parts need the inactive_parts SQL step.</p>
         <div class="filter-row">
           <div class="filter-row-label">Source</div>
           <div id="source-filters" class="source-filters"></div>
@@ -725,6 +734,7 @@
             <button onclick="processManualScan()">Look up</button>
           </div>
         </div>
+        <label class="inactive-show" hidden><input type="checkbox" id="scan-show-inactive" onchange="setShowInactive('scan', this.checked); onManualScanInput();"> Show inactive</label>
         <div id="scan-result" style="margin-top:1rem;"></div>
       </div>
     </div>
@@ -738,6 +748,10 @@
           <button type="button" class="secondary tap" onclick="findDocsForThisPart('invoice')">Find invoices with this part</button>
         </div>
         <input type="hidden" id="edit-id">
+        <div id="item-active-wrap" hidden>
+          <button type="button" class="secondary tap" id="item-active-btn" onclick="toggleEditActive()">Active</button>
+          <p class="hint" id="item-inactive-since" hidden></p>
+        </div>
         <label>Part Name *</label>
         <input type="text" id="item-name" placeholder="e.g. Hydraulic Fitting 1/2&quot;" maxlength="120">
         <p class="hint">Keep names ≤ <strong>32</strong> characters so the label stays large.</p>
@@ -942,8 +956,12 @@
         <p class="hint" id="ending-inv-status"></p>
         <div id="ending-inv-table" style="overflow-x:auto;"></div>
       </div>
+      <div class="card inactive-feature" id="inactive-review-card" hidden>
+        <div id="inactive-review-root"></div>
+      </div>
       <div class="card">
         <h2>Items Needing Attention</h2>
+        <label class="inactive-show" hidden><input type="checkbox" id="attention-show-inactive" onchange="setShowInactive('attention', this.checked); renderAttentionList();"> Show inactive</label>
         <p class="hint">Tap a chip to filter.</p>
         <div id="attention-filters" class="attention-filters"></div>
         <div id="attention-list"></div>
@@ -954,6 +972,12 @@
           <strong>Cost</strong> = new qty × buy (or LIFO/FIFO layers). Used/salvage qty is not valued.
         </p>
       </div>
+    </div>
+
+    <!-- INACTIVE PARTS -->
+    <div id="inactive" class="panel">
+      <button type="button" class="secondary tap" onclick="showPanel('data')" style="width:100%;margin-bottom:0.75rem;">More</button>
+      <div id="inactive-parts-root"></div>
     </div>
 
     <!-- SHELVES -->
@@ -970,6 +994,7 @@
         <div style="margin-bottom:0.75rem;">
           <label for="label-shelf">Shelf</label>
           <select id="label-shelf" onchange="populateLabelList()"></select>
+          <label class="inactive-show" hidden><input type="checkbox" id="labels-show-inactive" onchange="setShowInactive('labels', this.checked); populateLabelList();"> Show inactive</label>
           <p class="hint" id="label-selected-count">0 selected</p>
           <input type="search" id="label-search" name="label-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Filter parts..." oninput="populateLabelList()" style="margin-bottom:0.5rem;">
           <div class="btn-group" style="margin-bottom:0.5rem;">
@@ -1007,6 +1032,7 @@
       <button type="button" class="secondary tap" onclick="shopBack()" style="width:100%;margin-bottom:0.75rem;">Back</button>
       <div class="card">
         <button type="button" class="secondary tap" onclick="showPanel('reports')" style="width:100%;margin-bottom:0.85rem;">Reports</button>
+        <button type="button" class="secondary tap inactive-feature" id="more-inactive-btn" hidden onclick="showPanel('inactive')" style="width:100%;margin-bottom:0.85rem;">Inactive parts</button>
         <a class="archive-link" href="archive.html">Archive</a>
         <h2>Passwords</h2>
         <p class="hint">At least 8 characters. They save it again on their phone.</p>
@@ -1275,6 +1301,7 @@ notify pgrst, 'reload schema';</pre>
     let hasLocationColumn = true;
     let hasVendorPartColumn = true;
     let hasAreaColumn = false;
+    let hasInactiveColumn = false;
     let hasPriceHistoryTable = false;
     let hasCostLayersTable = false;
     let costingMethod = 'fifo';
@@ -1418,7 +1445,7 @@ notify pgrst, 'reload schema';</pre>
       return line;
     }
 
-    const VIEW_NAMES = ['dashboard','inventory','scan','quote','find','data','reports','labels','customers','po','add','shelves'];
+    const VIEW_NAMES = ['dashboard','inventory','scan','quote','find','data','reports','labels','customers','po','add','shelves','inactive'];
     function safeView(v) { return VIEW_NAMES.includes(v) ? v : null; }
     function viewFromUrl() {
       let v = null;
@@ -1533,7 +1560,7 @@ notify pgrst, 'reload schema';</pre>
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       const panel = document.getElementById(name);
       if (panel) panel.classList.add('active');
-      const tabName = (name === 'data' || name === 'reports' || name === 'find' || name === 'shelves') ? 'dashboard'
+      const tabName = (name === 'data' || name === 'reports' || name === 'find' || name === 'shelves' || name === 'inactive') ? 'dashboard'
         : (name === 'add' ? 'inventory' : name);
       const tab = document.querySelector('.tab[data-tab="' + tabName + '"]');
       if (tab) tab.classList.add('active');
@@ -1542,7 +1569,13 @@ notify pgrst, 'reload schema';</pre>
       if (name === 'add' && partFormBase == null) rememberPartForm();
       if (name === 'labels') populateLabelSelect();
       if (name === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves();
-      if (name === 'reports') renderReports();
+      if (name === 'reports') {
+        renderReports();
+        if (typeof window.openInactiveReview === 'function') window.openInactiveReview();
+      }
+      if (name === 'inactive' && typeof window.renderInactiveParts === 'function') window.renderInactiveParts();
+      if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
+      if (name === 'add' && typeof window.paintEditActive === 'function') window.paintEditActive();
       if (name !== 'scan') stopScanner();
       if (name === 'quote') {
         if (typeof window.renderQuotePanel === 'function') window.renderQuotePanel();
@@ -1789,6 +1822,7 @@ notify pgrst, 'reload schema';</pre>
       if (!confirm('Recalculate sell $ on all Wynn/FFS parts that have a list price?\n\nSell rounds up to the next $5. Buy $ is not changed (use Apply buy $ for exchange rates).')) return;
       let updated = 0, skipped = 0, failed = 0;
       for (const item of inventory) {
+        if (partIsInactive(item)) { skipped++; continue; }
         let factor = null;
         if (isWynnSource(item.source) && isFinite(w) && w > 0) factor = w;
         else if (isFfsSource(item.source) && isFinite(f) && f > 0) factor = f;
@@ -1886,6 +1920,7 @@ notify pgrst, 'reload schema';</pre>
       if (!confirm('Recalculate buy $ on Wynn / FFS / Alu parts that have a list price?\n\nBuy = list × exchange rate − 30%.')) return;
       let updated = 0, skipped = 0, failed = 0;
       for (const item of inventory) {
+        if (partIsInactive(item)) { skipped++; continue; }
         const p = pricingProfile(item.source);
         let fx = null;
         if (isWynnSource(item.source)) fx = gbp;
@@ -2306,7 +2341,8 @@ notify pgrst, 'reload schema';</pre>
             supabaseClient.from('inventory').select('qty_used').limit(1),
             supabaseClient.from('inventory').select('location').limit(1),
             supabaseClient.from('inventory').select('vendor_part_number').limit(1),
-            supabaseClient.from('inventory').select('area').limit(1)
+            supabaseClient.from('inventory').select('area').limit(1),
+            supabaseClient.from('inventory').select('is_active').limit(1)
           );
         }
         let results;
@@ -2332,8 +2368,10 @@ notify pgrst, 'reload schema';</pre>
           hasLocationColumn = !missed(10);
           hasVendorPartColumn = !missed(11);
           hasAreaColumn = !missed(12);
+          hasInactiveColumn = !missed(13);
           syncVendorPartUi();
           syncAreaUi();
+          syncInactiveUi();
         }
       })();
       tablesProbePromise = run;
@@ -2359,6 +2397,13 @@ notify pgrst, 'reload schema';</pre>
     window.shopMarkAreaMissing = function () {
       hasAreaColumn = false;
       syncAreaUi();
+    };
+    function syncInactiveUi() {
+      if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
+    }
+    window.shopMarkInactiveMissing = function () {
+      hasInactiveColumn = false;
+      syncInactiveUi();
     };
 
     async function loadInventory() {
@@ -2386,9 +2431,11 @@ notify pgrst, 'reload schema';</pre>
         hasLocationColumn = Object.prototype.hasOwnProperty.call(row0, 'location');
         hasVendorPartColumn = Object.prototype.hasOwnProperty.call(row0, 'vendor_part_number');
         hasAreaColumn = Object.prototype.hasOwnProperty.call(row0, 'area');
+        hasInactiveColumn = Object.prototype.hasOwnProperty.call(row0, 'is_active');
       }
       syncVendorPartUi();
       syncAreaUi();
+      syncInactiveUi();
       inventoryLoaded = true;
       inventoryLoadFailed = false;
       renderAll();
@@ -2609,18 +2656,29 @@ notify pgrst, 'reload schema';</pre>
       populateLabelSelect();
       applySettingsGate();
       if (shopPanel === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves({ preserve: true });
+      if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
+    }
+
+    function partIsInactive(i) {
+      return !!(i && i.is_active === false);
+    }
+    function activeInventory() {
+      return inventory.filter(i => !partIsInactive(i));
     }
 
     function renderStats() {
-      const total = inventory.length;
+      const active = activeInventory();
+      const total = active.length;
       const units = inventory.reduce((s, i) => s + (i.qty || 0) + qtyUsedOf(i), 0);
-      const low = inventory.filter(i => isLowStock(i)).length;
-      const open = inventory.filter(i => i.open_order).length;
-      const out = inventory.filter(i => (i.qty || 0) <= 0).length;
+      const low = active.filter(i => isLowStock(i)).length;
+      const open = active.filter(i => i.open_order).length;
+      const out = active.filter(i => (i.qty || 0) <= 0).length;
+      const inactiveN = inventory.filter(partIsInactive).length;
       const shown = (n) => inventoryLoaded ? n : '—';
       document.getElementById('stats').innerHTML = `
         <div class="stat ${homeAttentionFilter === null ? 'active-filter' : ''}" onclick="setHomeFilter(null)" title="Show all parts">
           <div class="stat-value">${shown(total)}</div><div class="stat-label">Parts</div>
+          ${hasInactiveColumn && inactiveN ? `<div class="stat-label">${inactiveN} inactive</div>` : ''}
         </div>
         <div class="stat">
           <div class="stat-value">${shown(units)}</div><div class="stat-label">Units</div>
@@ -2640,8 +2698,10 @@ notify pgrst, 'reload schema';</pre>
       const t = inventoryLoaded ? calcTotals() : null;
       const amount = (n) => t ? money(n) : '—';
       const excludedNote = t && t.excluded ? `<div style="font-size:0.68rem;color:var(--muted);margin-top:0.2rem;">${t.excluded} part${t.excluded===1?'':'s'} excluded</div>` : '';
+      const inactiveStock = inventory.filter(i => partIsInactive(i) && ((i.qty || 0) + qtyUsedOf(i)) > 0).length;
+      const inactiveNote = hasInactiveColumn && inactiveStock ? `<div style="font-size:0.68rem;color:var(--muted);margin-top:0.2rem;">${inactiveStock} inactive with stock</div>` : '';
       document.getElementById('value-summary').innerHTML = `
-        <div class="value-card"><div class="label">Inventory at Cost</div><div class="amount">${amount(t && t.cost)}</div>${excludedNote}</div>
+        <div class="value-card"><div class="label">Inventory at Cost</div><div class="amount">${amount(t && t.cost)}</div>${excludedNote}${inactiveNote}</div>
         <div class="value-card"><div class="label">At Sell Price</div><div class="amount">${amount(t && t.sell)}</div></div>
         <div class="value-card"><div class="label">Potential Margin</div><div class="amount" style="color:var(--success)">${amount(t && t.margin)}</div></div>
         <div class="value-card clickable ${homeAttentionFilter === 'needs_date' ? 'active-filter' : ''}" onclick="setHomeFilter('needs_date')" title="Filter items needing delivery date"><div class="label">Needs Delivery Date</div><div class="amount" style="color:var(--danger)">${t ? (t.needsDate || 0) : '—'}</div></div>
@@ -2693,8 +2753,13 @@ notify pgrst, 'reload schema';</pre>
       return values.map(s => `<button type="button" class="filter-chip ${extraClass || ''} ${active === s ? 'active' : ''}" data-v="${escapeHtml(s)}" onclick="${setterName}(this.dataset.v)">${escapeHtml(s)}</button>`).join('');
     }
 
+    function chipSourceRows() {
+      const show = typeof window.showInactiveOn === 'function' && window.showInactiveOn('inventory');
+      return inventory.filter(i => show || !partIsInactive(i));
+    }
+
     function renderSourceFilters() {
-      const sources = ['All', ...new Set(inventory.map(i => i.source || 'Unspecified').filter(Boolean))].sort((a,b) => {
+      const sources = ['All', ...new Set(chipSourceRows().map(i => i.source || 'Unspecified').filter(Boolean))].sort((a,b) => {
         if (a === 'All') return -1;
         if (b === 'All') return 1;
         return a.localeCompare(b);
@@ -2705,7 +2770,7 @@ notify pgrst, 'reload schema';</pre>
     }
 
     function renderCategoryFilters() {
-      const cats = ['All', ...new Set(inventory.map(i => i.category || 'Uncategorized').filter(Boolean))].sort((a,b) => {
+      const cats = ['All', ...new Set(chipSourceRows().map(i => i.category || 'Uncategorized').filter(Boolean))].sort((a,b) => {
         if (a === 'All') return -1;
         if (b === 'All') return 1;
         return a.localeCompare(b);
@@ -2730,9 +2795,11 @@ notify pgrst, 'reload schema';</pre>
 
     function renderTable() {
       const q = (document.getElementById('search')?.value || '').toLowerCase();
+      const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('inventory');
       const filtered = inventory.filter(i => {
+        if (!showInactive && partIsInactive(i)) return false;
         const matchSearch = !q ||
-          itemMatchesQuery(i, q) ||
+          itemMatchesQuery(i, q, { includeInactive: showInactive }) ||
           (i.source || '').toLowerCase().includes(q) ||
           (i.category || '').toLowerCase().includes(q) ||
           (i.location || '').toLowerCase().includes(q) ||
@@ -2743,7 +2810,7 @@ notify pgrst, 'reload schema';</pre>
         const matchSource = activeSourceFilter === 'All' || src === activeSourceFilter;
         const matchCat = activeCategoryFilter === 'All' || cat === activeCategoryFilter;
         return matchSearch && matchSource && matchCat && matchesHomeAttention(i);
-      });
+      }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
       const tbody = document.getElementById('inventory-body');
       const empty = document.getElementById('empty-msg');
       if (filtered.length === 0) {
@@ -2777,6 +2844,7 @@ notify pgrst, 'reload schema';</pre>
         if (isLowStock(i)) badges.push(`<span class="badge low">Low</span>`);
         if (used) badges.push(`<span class="badge used">Used ${used}</span>`);
         if (excluded) badges.push(`<span class="badge not-valued">Not valued</span>`);
+        if (partIsInactive(i)) badges.push(`<span class="badge inactive">Inactive</span>`);
         const meta = [];
         if (i.source) meta.push(`<span class="badge source-tag">${escapeHtml(i.source)}</span>`);
         if (i.category) meta.push(`<span class="badge category">${escapeHtml(i.category)}</span>`);
@@ -2801,6 +2869,7 @@ notify pgrst, 'reload schema';</pre>
             <button class="secondary" onclick="quickAdjust('${i.id}', -1)">−</button>
             <button class="quote-btn" onclick="addToQuote('${i.id}')">Quote</button>
             <button class="secondary" onclick="editItem('${i.id}')">Edit</button>
+            ${partIsInactive(i) ? `<button type="button" class="secondary" onclick="reactivatePart('${i.id}')">Reactivate</button>` : ''}
           </td>
         </tr>`;
       }).join('');
@@ -2895,6 +2964,7 @@ notify pgrst, 'reload schema';</pre>
       `;
       renderAttentionFilters();
       renderAttentionList();
+      if (typeof window.renderInactiveReview === 'function') window.renderInactiveReview();
     }
 
     function renderAttentionFilters() {
@@ -2919,25 +2989,28 @@ notify pgrst, 'reload schema';</pre>
     }
 
     function renderAttentionList() {
-      let attention = inventory.filter(i =>
+      const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('attention');
+      const pool = inventory.filter(i => showInactive || !partIsInactive(i));
+      let attention = pool.filter(i =>
         (i.open_order && !i.estimated_delivery) ||
         isLowStock(i) ||
         !!i.open_order
       );
       if (attentionFilter === 'out') {
-        attention = inventory.filter(i => ((i.qty || 0) + qtyUsedOf(i)) <= 0);
+        attention = pool.filter(i => ((i.qty || 0) + qtyUsedOf(i)) <= 0);
       } else if (attentionFilter === 'needs_date') {
-        attention = inventory.filter(i => i.open_order && !i.estimated_delivery);
+        attention = pool.filter(i => i.open_order && !i.estimated_delivery);
       } else if (attentionFilter === 'low') {
-        attention = inventory.filter(i => isLowStock(i));
+        attention = pool.filter(i => isLowStock(i));
       } else if (attentionFilter === 'open_order') {
-        attention = inventory.filter(i => !!i.open_order);
+        attention = pool.filter(i => !!i.open_order);
       } else {
-        attention = inventory.filter(i =>
+        attention = pool.filter(i =>
           (i.open_order && !i.estimated_delivery) ||
           isLowStock(i)
         );
       }
+      attention.sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
 
       if (attention.length === 0) {
         document.getElementById('attention-list').innerHTML = '<p style="color:var(--muted);">Nothing matches this filter.</p>';
@@ -2953,7 +3026,7 @@ notify pgrst, 'reload schema';</pre>
                 if (i.qty <= 0) issue.push('<span class="badge needs-date">Out of stock</span>');
                 else if (isLowStock(i)) issue.push('<span class="badge low">Low stock</span>');
                 return `<tr>
-                  <td><div class="item-title">${escapeHtml(i.name)}</div><div class="item-meta">${escapeHtml(i.part_number)}</div></td>
+                  <td><div class="item-title">${escapeHtml(i.name)}${partIsInactive(i) ? ' <span class="badge inactive">Inactive</span>' : ''}</div><div class="item-meta">${escapeHtml(i.part_number)}</div></td>
                   <td>${issue.join(' ') || '—'}</td>
                   <td><button class="secondary" onclick="editItem('${i.id}')">Edit</button></td>
                 </tr>`;
@@ -3026,7 +3099,7 @@ notify pgrst, 'reload schema';</pre>
                 <td>${escapeHtml(r.changed_by || '—')}</td>
                 <td><code style="font-size:0.75rem;">${escapeHtml(r.action || '')}</code></td>
                 <td>
-                  <strong>${escapeHtml(r.name || '—')}</strong><br>
+                  <strong>${escapeHtml(r.name || '—')}</strong>${(inventory.find(i => i.id === r.inventory_id) && partIsInactive(inventory.find(i => i.id === r.inventory_id))) ? ' <span class="badge inactive">Inactive</span>' : ''}<br>
                   <code style="font-size:0.72rem;color:var(--muted)">${escapeHtml(r.part_number || '')}</code>
                 </td>
                 <td style="white-space:nowrap;">${escapeHtml(String(qty))}</td>
@@ -3277,7 +3350,14 @@ notify pgrst, 'reload schema';</pre>
         }
         ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
       } else {
-        const { data: existing } = await supabaseClient.from('inventory').select('id').eq('part_number', part_number).maybeSingle();
+        const existCols = hasInactiveColumn ? 'id,name,is_active' : 'id,name';
+        const { data: existing } = await supabaseClient.from('inventory').select(existCols).eq('part_number', part_number).maybeSingle();
+        if (existing && existing.is_active === false) {
+          if (confirm(part_number + ' belongs to inactive part ' + (existing.name || '') + '. Reactivate it?')) {
+            if (typeof window.setPartsActive === 'function') await window.setPartsActive([existing.id]);
+          }
+          return;
+        }
         if (existing) { showStatus('Part number already exists', 'error'); return; }
         const res = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
         error = res.error;
@@ -3288,6 +3368,19 @@ notify pgrst, 'reload schema';</pre>
           const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
           error = retry.error;
           insertedId = retry.data?.id;
+        }
+      }
+      if (error && window.missingInactiveColumn && window.missingInactiveColumn(error)) {
+        hasInactiveColumn = false;
+        syncInactiveUi();
+        delete payload.is_active;
+        delete payload.inactive_at;
+        delete payload.inactive_by;
+        if (id) ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
+        else {
+          const retryInactive = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+          error = retryInactive.error;
+          insertedId = retryInactive.data?.id;
         }
       }
       if (error && window.ShelfKit && window.ShelfKit.missingAreaColumn && window.ShelfKit.missingAreaColumn(error) && Object.prototype.hasOwnProperty.call(payload, 'area')) {
@@ -3414,6 +3507,8 @@ notify pgrst, 'reload schema';</pre>
       hideItemFormError();
       document.getElementById('edit-id').value = '';
       document.getElementById('form-title').textContent = 'Add Part';
+      const activeWrap = document.getElementById('item-active-wrap');
+      if (activeWrap) activeWrap.hidden = true;
       const delZone = document.getElementById('item-delete-zone');
       if (delZone) delZone.hidden = true;
       const clearBtn = document.getElementById('item-clear-btn');
@@ -3494,6 +3589,7 @@ notify pgrst, 'reload schema';</pre>
       toggleOrderFields();
       rememberPartForm();
       showPanel('add');
+      if (typeof window.paintEditActive === 'function') window.paintEditActive();
       setTimeout(() => {
         document.getElementById('form-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 50);
@@ -3625,7 +3721,11 @@ notify pgrst, 'reload schema';</pre>
           <div class="meta-line" style="margin-top:0.35rem;">
             ${item.source ? `<span class="badge source-tag">${escapeHtml(item.source)}</span>` : ''}
             ${item.category ? `<span class="badge category">${escapeHtml(item.category)}</span>` : ''}
+            ${partIsInactive(item) ? `<span class="badge inactive">Inactive</span>` : ''}
           </div>
+          ${partIsInactive(item) ? `<p class="hint">${escapeHtml(window.inactiveSinceText ? window.inactiveSinceText(item) : 'Inactive')}</p>` : ''}
+          ${partIsInactive(item) && ((q + qtyUsedOf(item)) > 0) ? `<p class="hint">Inactive but has stock</p>` : ''}
+          ${partIsInactive(item) ? `<button type="button" class="tap" onclick="reactivatePart('${item.id}')">Reactivate</button>` : ''}
           ${scanPlaceHtml(item)}
           <div style="margin:0.85rem 0 0.5rem;font-size:1rem;">
             New: <strong style="font-size:1.25rem;">${q}</strong>
@@ -3812,6 +3912,12 @@ notify pgrst, 'reload schema';</pre>
       const resultEl = document.getElementById('scan-result');
       if (!resultEl) return;
       if (!matches.length) {
+        const hiddenExact = inventory.find(i => partIsInactive(i) && ((i.part_number || '').toLowerCase() === String(query || '').toLowerCase() || (i.barcode || '').toLowerCase() === String(query || '').toLowerCase()));
+        if (hiddenExact) {
+          pendingScanItem = hiddenExact;
+          renderScanFoundCard(hiddenExact);
+          return;
+        }
         pendingScanItem = null;
         scanCardItemId = null;
         const safe = escapeHtml(query);
@@ -3838,7 +3944,7 @@ notify pgrst, 'reload schema';</pre>
           <div class="scan-match-list">
             ${matches.slice(0, 40).map(i => `
               <button type="button" class="scan-match-row" onclick="pickScanMatch('${i.id}')">
-                <span class="mn">${escapeHtml(i.name)}</span>
+                <span class="mn">${escapeHtml(i.name)}${partIsInactive(i) ? ' <span class="badge inactive">Inactive</span>' : ''}</span>
                 <span class="mp">${escapeHtml(i.part_number || '')}${i.source ? ' · ' + escapeHtml(i.source) : ''} · qty ${i.qty || 0}</span>
               </button>`).join('')}
           </div>
@@ -3854,7 +3960,8 @@ notify pgrst, 'reload schema';</pre>
         if (q.length < 2) return;
         const exact = findInventoryByKey(q);
         if (exact) return; // wait for Look up / Enter
-        const matches = searchInventoryMatches(q);
+        const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('scan');
+        const matches = searchInventoryMatches(q, { includeInactive: showInactive });
         if (matches.length > 1) renderScanMatchList(q, matches);
       }, 180);
     }
@@ -3874,7 +3981,27 @@ notify pgrst, 'reload schema';</pre>
         renderScanFoundCard(exact);
         return;
       }
-      const matches = searchInventoryMatches(code);
+      const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('scan');
+      const matches = searchInventoryMatches(code, { includeInactive: showInactive });
+      if (!matches.length) {
+        const hidden = inventory.find(i => partIsInactive(i) && ((i.part_number || '').toLowerCase() === code.toLowerCase() || (i.barcode || '').toLowerCase() === code.toLowerCase()));
+        if (hidden) {
+          pendingScanItem = hidden;
+          renderScanFoundCard(hidden);
+          return;
+        }
+        const onlyOff = inventory.filter(i => partIsInactive(i) && itemMatchesQuery(i, code, { includeInactive: true }));
+        if (onlyOff.length && !showInactive) {
+          const hit = onlyOff.find(i => (i.part_number || '').toLowerCase() === code.toLowerCase() || (i.barcode || '').toLowerCase() === code.toLowerCase());
+          if (hit) {
+            const resultEl = document.getElementById('scan-result');
+            if (resultEl) {
+              resultEl.innerHTML = `<div class="scan-result-card"><p>${escapeHtml(hit.part_number)} belongs to inactive part ${escapeHtml(hit.name)}. Reactivate it?</p><div class="btn-group"><button type="button" class="tap" onclick="reactivatePart('${hit.id}')">Reactivate</button><button type="button" class="secondary tap" onclick="document.getElementById('scan-result').innerHTML=''">Cancel</button></div></div>`;
+            }
+            return;
+          }
+        }
+      }
       renderScanMatchList(code, matches);
     }
 
@@ -3944,8 +4071,10 @@ notify pgrst, 'reload schema';</pre>
     function labelVisibleParts() {
       const q = (document.getElementById('label-search')?.value || '').toLowerCase();
       const shelf = document.getElementById('label-shelf')?.value || '';
+      const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('labels');
       return inventory.filter(i => {
-        if (q && !itemMatchesQuery(i, q)) return false;
+        if (!showInactive && partIsInactive(i)) return false;
+        if (q && !itemMatchesQuery(i, q, { includeInactive: showInactive })) return false;
         if (!shelf) return true;
         if (hasAreaColumn && window.ShelfKit && window.ShelfKit.parseLabelShelfFilter) {
           const parsed = window.ShelfKit.parseLabelShelfFilter(shelf);
@@ -3964,7 +4093,7 @@ notify pgrst, 'reload schema';</pre>
         const loc = shelfFilterValue(i);
         if (shelf === '__none__') return !loc;
         return loc.toLowerCase() === shelf.toLowerCase();
-      });
+      }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
     }
 
     function fillLabelShelfFilter() {
@@ -3977,7 +4106,7 @@ notify pgrst, 'reload schema';</pre>
       all.textContent = 'All shelves';
       sel.appendChild(all);
       if (hasAreaColumn && window.ShelfKit && window.ShelfKit.groupByAreaThenShelf && window.ShelfKit.labelShelfFilterValue) {
-        const grouped = window.ShelfKit.groupByAreaThenShelf(inventory);
+        const grouped = window.ShelfKit.groupByAreaThenShelf(inventory.filter(i => (typeof window.showInactiveOn === 'function' && window.showInactiveOn('labels')) || !partIsInactive(i)));
         grouped.areas.forEach(area => {
           const group = document.createElement('optgroup');
           group.label = area.name;
@@ -3997,6 +4126,7 @@ notify pgrst, 'reload schema';</pre>
         const codes = [];
         const seen = new Set();
         inventory.forEach(i => {
+          if (!((typeof window.showInactiveOn === 'function' && window.showInactiveOn('labels')) || !partIsInactive(i))) return;
           const loc = shelfFilterValue(i);
           if (!loc) return;
           const key = loc.toLowerCase();
@@ -4019,9 +4149,18 @@ notify pgrst, 'reload schema';</pre>
       if ([...sel.options].some(o => o.value === current)) sel.value = current;
     }
 
+    function printableTickIds() {
+      const ids = [...labelTickIds];
+      if (typeof window.printableLabelIds === 'function') return window.printableLabelIds(ids, inventory);
+      return ids.filter(id => {
+        const item = inventory.find(i => i.id === id);
+        return item && !partIsInactive(item);
+      });
+    }
+
     function syncLabelSelectedLine() {
       const line = document.getElementById('label-selected-count');
-      if (line) line.textContent = labelTickIds.size + ' selected';
+      if (line) line.textContent = printableTickIds().length + ' selected';
     }
 
     function populateLabelList() {
@@ -4038,7 +4177,7 @@ notify pgrst, 'reload schema';</pre>
         <label style="display:flex;align-items:flex-start;gap:0.5rem;padding:0.4rem 0.35rem;border-bottom:1px solid var(--border);cursor:pointer;font-size:0.85rem;">
           <input type="checkbox" class="label-check" value="${i.id}" style="width:auto;margin:0.2rem 0 0 0;"${labelTickIds.has(i.id) ? ' checked' : ''}>
           <span>
-            <strong>${escapeHtml(i.name)}</strong><br>
+            <strong>${escapeHtml(i.name)}</strong>${partIsInactive(i) ? ' <span class="badge inactive">Inactive</span>' : ''}<br>
             <code style="font-size:0.75rem;color:var(--muted)">${escapeHtml(i.part_number)}</code>
           </span>
         </label>
@@ -4088,7 +4227,7 @@ notify pgrst, 'reload schema';</pre>
 
     function generateBatchLabels() {
       document.querySelectorAll('.label-check:checked').forEach(cb => labelTickIds.add(cb.value));
-      const checked = [...labelTickIds];
+      const checked = printableTickIds();
       if (checked.length === 0) {
         showStatus('Select at least one part', 'error');
         return;
@@ -4335,7 +4474,7 @@ notify pgrst, 'reload schema';</pre>
       return lastPriceHistoryRows.filter(r => itemMatchesQuery({
         part_number: r.part_number,
         name: r.name
-      }, raw));
+      }, raw, { includeInactive: true }));
     }
 
     function renderPriceHistory() {
@@ -4351,7 +4490,7 @@ notify pgrst, 'reload schema';</pre>
         <tbody>${rows.map(r => `<tr>
           <td style="font-size:0.78rem;white-space:nowrap;">${escapeHtml((r.recorded_at || '').slice(0, 16).replace('T', ' '))}</td>
           <td><code>${escapeHtml(r.part_number || '')}</code></td>
-          <td>${escapeHtml(r.name || '')}</td>
+          <td>${escapeHtml(r.name || '')}${(inventory.find(i => i.id === r.inventory_id || i.part_number === r.part_number) && partIsInactive(inventory.find(i => i.id === r.inventory_id || i.part_number === r.part_number))) ? ' <span class="badge inactive">Inactive</span>' : ''}</td>
           <td>${money(r.buy_price)}</td>
           <td>${money(r.sell_price)}</td>
           <td>${r.list_price != null ? escapeHtml(String(r.list_currency || '')) + ' ' + Number(r.list_price).toFixed(2) : '—'}</td>
@@ -4458,7 +4597,8 @@ notify pgrst, 'reload schema';</pre>
           qty_used: qtyUsedOf(item),
           layer_qty: layerQty,
           value,
-          method
+          method,
+          inactive: partIsInactive(item)
         });
       });
       lastEndingInvRows = rows;
@@ -4468,7 +4608,7 @@ notify pgrst, 'reload schema';</pre>
         <thead><tr><th>Part #</th><th>Name</th><th>New</th><th>Used</th><th>${method} $</th></tr></thead>
         <tbody>${rows.map(r => `<tr>
           <td><code>${escapeHtml(r.part_number || '')}</code></td>
-          <td>${escapeHtml(r.name || '')}</td>
+          <td>${escapeHtml(r.name || '')}${r.inactive ? ' <span class="badge inactive">Inactive</span>' : ''}</td>
           <td>${r.qty_new}</td>
           <td>${r.qty_used || '—'}</td>
           <td>${money(r.value)}</td>
@@ -4548,6 +4688,11 @@ notify pgrst, 'reload schema';</pre>
               delete payload.sell_factor;
             }
             if (hasBarcodeColumn) payload.barcode = row.barcode || generateBarcode();
+            if (hasInactiveColumn && row.is_active === false) {
+              payload.is_active = false;
+              payload.inactive_at = row.inactive_at || null;
+              payload.inactive_by = row.inactive_by || null;
+            }
             if (hasAreaColumn) {
               if (Object.prototype.hasOwnProperty.call(row, 'area') && row.area) {
                 payload.area = (window.ShelfKit && window.ShelfKit.canonicalArea) ? (window.ShelfKit.canonicalArea(row.area, inventory) || row.area) : row.area;
@@ -4561,6 +4706,15 @@ notify pgrst, 'reload schema';</pre>
               }
             }
             let { data: inserted, error } = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            if (error && window.missingInactiveColumn && window.missingInactiveColumn(error) && (payload.is_active !== undefined || payload.inactive_at !== undefined || payload.inactive_by !== undefined)) {
+              hasInactiveColumn = false;
+              delete payload.is_active;
+              delete payload.inactive_at;
+              delete payload.inactive_by;
+              const retryInactive = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+              inserted = retryInactive.data;
+              error = retryInactive.error;
+            }
             if (error && payload.area !== undefined && window.ShelfKit && window.ShelfKit.missingAreaColumn && window.ShelfKit.missingAreaColumn(error)) {
               hasAreaColumn = false;
               syncAreaUi();
@@ -4752,7 +4906,8 @@ notify pgrst, 'reload schema';</pre>
       updateUserUI,
       get hasLocationColumn() { return hasLocationColumn; },
       get hasVendorPartColumn() { return hasVendorPartColumn; },
-      get hasAreaColumn() { return hasAreaColumn; }
+      get hasAreaColumn() { return hasAreaColumn; },
+      get hasInactiveColumn() { return hasInactiveColumn; }
     };
     window.shopLoadInventory = loadInventory;
     window.shopCommitQty = commitQtyOnServer;

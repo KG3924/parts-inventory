@@ -421,6 +421,7 @@ export function installQuote() {
     if (!shop().settingsReady) return;
     const item = shop().inventory.find(i => i.id === id);
     if (!item) return;
+    if (item.is_active === false && !confirm((item.name || "This part") + " is inactive. Add it anyway?")) return;
     const existing = quoteCart.find(c => c.id === id || (c.inventory_id && c.inventory_id === id));
     if (existing) {
       existing.qty = (existing.qty || 1) + 1;
@@ -2558,6 +2559,8 @@ export function installQuote() {
       if (rpcFlag(payload.ship_to_updated) && rpcFlag(payload.customer_in_qb)) {
         marked += ' Ship-to updated. Update it in QuickBooks too.';
       }
+      const soldInactive = (quoteCart || []).map(line => shop().inventory.find(i => i.id === (line.inventory_id || line.id))).filter(item => item && item.is_active === false);
+      if (soldInactive.length) marked += ' ' + soldInactive.map(item => (item.name || 'Part') + ' is inactive but was sold.').join(' ');
       shop().showStatus(marked, 'success');
       await startNewQuote({ keepStatus: true });
     } else {
@@ -4112,7 +4115,7 @@ export function installQuote() {
         partMatches.innerHTML = '';
         return;
       }
-      const found = shop().searchInventoryMatches(raw).slice(0, 8);
+      const found = shop().searchInventoryMatches(raw, { includeInactive: !!(window.showInactiveOn && window.showInactiveOn("quote")) }).slice(0, 8);
       if (!found.length) {
         partMatches.innerHTML = '<p class="hint">No matching part.</p>';
         return;
@@ -4121,7 +4124,8 @@ export function installQuote() {
         const id = shop().escapeHtml(item.id);
         const pn = shop().escapeHtml(item.part_number);
         const name = shop().escapeHtml(item.name);
-        return `<button type="button" class="customer-pick-row" data-part-id="${id}"><span class="item-title"><span class="item-num">${pn}</span> <span class="item-who">${name}</span></span></button>`;
+        const off = item.is_active === false ? ' <span class="badge inactive">Inactive</span>' : '';
+        return `<button type="button" class="customer-pick-row" data-part-id="${id}"><span class="item-title"><span class="item-num">${pn}</span> <span class="item-who">${name}</span>${off}</span></button>`;
       }).join('') + '</div>';
       if (typeof window.applySettingsGate === 'function') window.applySettingsGate();
     };
