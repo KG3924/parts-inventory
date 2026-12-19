@@ -43,7 +43,7 @@ function serve() {
 const failures = [];
 function check(cond, msg) { if (!cond) failures.push(msg); }
 
-async function boot(context, path, zoom, withVendor, withArea) {
+async function boot(context, path, zoom, withVendor, withArea, withInactive) {
   const page = await context.newPage();
   const aborted = [];
   await page.addInitScript(init => {
@@ -67,6 +67,7 @@ async function boot(context, path, zoom, withVendor, withArea) {
           rows = rows.filter(r => String(r[f.c] == null ? "" : r[f.c]).toLowerCase().includes(needle));
         }
       }
+      if (state.rangeFrom != null) rows = rows.slice(state.rangeFrom, state.rangeTo + 1);
       if (state.limit) rows = rows.slice(0, state.limit);
       return rows;
     }
@@ -86,6 +87,7 @@ async function boot(context, path, zoom, withVendor, withArea) {
         ilike(c, v) { state.filters.push({ op: "ilike", c, v }); return api; },
         gte() { return api; }, lte() { return api; }, lt() { return api; }, gt() { return api; },
         order() { return api; },
+        range(from, to) { state.rangeFrom = from; state.rangeTo = to; return api; },
         limit(n) { state.limit = n; return api; },
         maybeSingle() { state.single = true; return api; },
         then(ok, bad) {
@@ -98,6 +100,10 @@ async function boot(context, path, zoom, withVendor, withArea) {
               if (state.table === "inventory" && Object.prototype.hasOwnProperty.call(payload, "vendor_part_number")) {
                 const missing = !(DB.inventory || []).some(row => Object.prototype.hasOwnProperty.call(row, "vendor_part_number"));
                 if (missing) { ok({ data: null, error: { code: "PGRST204", message: "Could not find the 'vendor_part_number' column" } }); return; }
+              }
+              if (state.table === "inventory" && (Object.prototype.hasOwnProperty.call(payload, "is_active") || Object.prototype.hasOwnProperty.call(payload, "inactive_at") || Object.prototype.hasOwnProperty.call(payload, "inactive_by"))) {
+                const missing = !(DB.inventory || []).some(row => Object.prototype.hasOwnProperty.call(row, "is_active"));
+                if (missing) { ok({ data: null, error: { code: "PGRST204", message: "Could not find the 'is_active' column" } }); return; }
               }
             }
             if (state.op === "update") {
@@ -150,7 +156,7 @@ async function boot(context, path, zoom, withVendor, withArea) {
       functions: { invoke: async () => ({ data: {}, error: null }) }
     };
     window.supabase = { createClient: () => client };
-  }, { zoom, user: USER, db: seed(withVendor, withArea) });
+  }, { zoom, user: USER, db: seed(withVendor, withArea, withInactive) });
   await page.route("**/*", route => {
     const url = route.request().url();
     if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return route.continue();
@@ -167,7 +173,7 @@ async function boot(context, path, zoom, withVendor, withArea) {
   return { page, aborted, errors };
 }
 
-function seed(withVendor, withArea) {
+function seed(withVendor, withArea, withInactive) {
   const parts = [];
   for (let i = 0; i < 10; i++) {
     parts.push({
@@ -239,6 +245,25 @@ function seed(withVendor, withArea) {
     parts[3].area = "Mezzanine";
     parts[3].location = "ZZ-B2";
   }
+  if (withInactive) {
+    parts.forEach(part => { part.is_active = true; part.inactive_at = null; part.inactive_by = null; });
+    if (withArea) {
+      parts[4].area = "Parts Room";
+      parts[4].location = "ZZ-A1";
+    }
+    parts[1].is_active = false;
+    parts[1].inactive_at = "2026-12-23T12:00:00Z";
+    parts[1].inactive_by = "ZZ Test Staff";
+    parts[1].location = "ZZ-A1";
+    parts[1].area = withArea ? "Parts Room" : parts[1].area;
+    parts[2].is_active = false;
+    parts[2].inactive_at = "2026-12-22T12:00:00Z";
+    parts[2].inactive_by = "ZZ Test Staff";
+    parts[2].location = "";
+    parts[2].area = withArea ? "Mezzanine" : parts[2].area;
+    parts[2].name = "ZZ Motor 24V";
+    parts[2].part_number = "ZZ-MOTOR";
+  }
   const line = (n) => ({ line_no: n, part_number: "ZZ-PART-" + n, name: "ZZ line " + n + " " + LONG, qty: 2, unit_price: 12.5, inventory_id: parts[0].id, vendor_part_number: "" });
   const lines = [0, 1, 2].map(line);
   return {
@@ -284,6 +309,11 @@ async function overflowReport(page) {
     }
     return bad.slice(0, 8);
   });
+}
+
+function newTapProblems(taps) {
+  const old = /adj-user-filter|adj-action-filter|pw-who|costing-method|quote-status|quote-fob-select|quote-terms-select|shelf-area/;
+  return (taps || []).filter(item => !old.test(item));
 }
 
 async function tapAndFont(page) {
@@ -1120,6 +1150,172 @@ print(red)
     }));
     check(labelFilter.groups > 0 && (labelFilter.text.includes("ZZ-A1") || labelFilter.text.includes("Mezzanine")), "labels grouped by area " + JSON.stringify(labelFilter));
     await areaRun.page.close();
+
+    const inactiveRun = await boot(context, origin + "/index.html", "100", false, true, true);
+    await inactiveRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(inactiveRun.page);
+    inactiveRun.page.on("dialog", dialog => dialog.accept());
+    const inactiveIds = await inactiveRun.page.evaluate(() => {
+      const rows = window.InmarShop.inventory || [];
+      return {
+        shelved: (rows.find(i => i.part_number === "ZZ-PART-1") || {}).id,
+        motor: (rows.find(i => i.part_number === "ZZ-MOTOR") || {}).id,
+        features: !!(window.InmarShop && window.InmarShop.hasInactiveColumn)
+      };
+    });
+    check(inactiveIds.features && inactiveIds.shelved && inactiveIds.motor, "inactive seed loaded " + JSON.stringify(inactiveIds));
+    for (const width of [320, 375, 390, 430]) {
+      for (const zoom of ["100", "115"]) {
+        await inactiveRun.page.setViewportSize({ width, height: width < 400 ? 700 : 900 });
+        await inactiveRun.page.evaluate(z => document.documentElement.setAttribute("data-zoom", z), zoom);
+        await show(inactiveRun.page, "inventory");
+        const invHidden = await inactiveRun.page.evaluate(() => document.getElementById("inventory-body").innerText);
+        check(!invHidden.includes("ZZ-PART-1") && !invHidden.includes("ZZ Motor 24V"), width + " @" + zoom + " inventory hides inactive " + invHidden.slice(0, 80));
+        const invOver = await overflowReport(inactiveRun.page);
+        check(invOver.length === 0, width + " @" + zoom + " inactive inventory overflow " + invOver.join("; "));
+        const invTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(invTaps.length === 0, width + " @" + zoom + " inactive inventory " + invTaps.join("; "));
+        await inactiveRun.page.check("#inventory-show-inactive");
+        await inactiveRun.page.waitForTimeout(40);
+        const invShown = await inactiveRun.page.evaluate(() => {
+          const rows = [...document.querySelectorAll("#inventory-body tr")];
+          const names = rows.map(r => r.innerText);
+          const inactiveAt = names.findIndex(t => t.includes("Inactive"));
+          const activeAfter = names.slice(inactiveAt + 1).some(t => !t.includes("Inactive"));
+          return { text: names.join(" | "), inactiveAt, activeAfter, badges: document.querySelectorAll("#inventory-body .badge.inactive").length };
+        });
+        check(invShown.text.includes("ZZ-PART-1") && invShown.text.includes("ZZ Motor 24V") && invShown.badges >= 2 && invShown.inactiveAt >= 0 && !invShown.activeAfter, width + " @" + zoom + " show inactive inventory " + JSON.stringify(invShown).slice(0, 180));
+        await inactiveRun.page.uncheck("#inventory-show-inactive");
+
+        await show(inactiveRun.page, "scan");
+        await inactiveRun.page.evaluate(() => {
+          const box = document.getElementById("scan-show-inactive");
+          if (box) box.checked = false;
+          const result = document.getElementById("scan-result");
+          if (result) result.innerHTML = "";
+        });
+        await inactiveRun.page.fill("#manual-scan", "ZZ Motor");
+        await inactiveRun.page.waitForTimeout(250);
+        const scanHidden = await inactiveRun.page.evaluate(() => document.getElementById("scan-result").innerText);
+        check(!scanHidden.includes("ZZ Motor 24V"), width + " @" + zoom + " scan hides inactive suggestion " + scanHidden.slice(0, 80));
+        await inactiveRun.page.check("#scan-show-inactive");
+        await inactiveRun.page.fill("#manual-scan", "ZZ Motor");
+        await inactiveRun.page.evaluate(() => window.processManualScan && window.processManualScan());
+        await inactiveRun.page.waitForTimeout(80);
+        const scanShown = await inactiveRun.page.evaluate(() => document.getElementById("scan-result").innerText);
+        check(scanShown.includes("ZZ Motor 24V") && scanShown.includes("Inactive"), width + " @" + zoom + " scan shows inactive " + scanShown.slice(0, 100));
+        await inactiveRun.page.evaluate(() => {
+          const box = document.getElementById("scan-show-inactive");
+          if (box) box.checked = false;
+          const result = document.getElementById("scan-result");
+          if (result) result.innerHTML = "";
+        });
+        const scanOver = await overflowReport(inactiveRun.page);
+        check(scanOver.length === 0, width + " @" + zoom + " inactive scan overflow " + scanOver.join("; "));
+        const scanTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(scanTaps.length === 0, width + " @" + zoom + " inactive scan " + scanTaps.join("; "));
+
+        await show(inactiveRun.page, "labels");
+        const labelsHidden = await inactiveRun.page.evaluate(() => document.getElementById("label-checklist").innerText);
+        check(!labelsHidden.includes("ZZ-PART-1") && !labelsHidden.includes("ZZ Motor 24V"), width + " @" + zoom + " labels hide inactive");
+        await inactiveRun.page.check("#labels-show-inactive");
+        await inactiveRun.page.waitForTimeout(40);
+        const labelsShown = await inactiveRun.page.evaluate(() => document.getElementById("label-checklist").innerText);
+        check(labelsShown.includes("ZZ-PART-1") && labelsShown.includes("Inactive"), width + " @" + zoom + " labels show inactive");
+        const labelsOver = await overflowReport(inactiveRun.page);
+        check(labelsOver.length === 0, width + " @" + zoom + " inactive labels overflow " + labelsOver.join("; "));
+        const labelsTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(labelsTaps.length === 0, width + " @" + zoom + " inactive labels " + labelsTaps.join("; "));
+        await inactiveRun.page.uncheck("#labels-show-inactive");
+
+        await show(inactiveRun.page, "shelves");
+        if (await inactiveRun.page.evaluate(() => !!(history.state && history.state.shelf))) {
+          await inactiveRun.page.goBack();
+          await inactiveRun.page.waitForTimeout(80);
+        }
+        const shelfList = await inactiveRun.page.evaluate(() => document.getElementById("shelves-root").innerText);
+        check(shelfList.includes("Parts Room") && shelfList.includes("+1 inactive"), width + " @" + zoom + " shelf count drops inactive " + shelfList.slice(0, 160));
+        check(!shelfList.includes("ZZ Motor 24V"), width + " @" + zoom + " shelves list hides inactive card");
+        const shelfListOver = await overflowReport(inactiveRun.page);
+        check(shelfListOver.length === 0, width + " @" + zoom + " inactive shelves overflow " + shelfListOver.join("; "));
+        const shelfListTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(shelfListTaps.length === 0, width + " @" + zoom + " inactive shelves " + shelfListTaps.join("; "));
+        await inactiveRun.page.evaluate(() => {
+          const rows = [...document.querySelectorAll(".shelf-row")].filter(b => b.textContent.startsWith("ZZ-A1"));
+          const room = rows.find(b => {
+            let n = b.previousElementSibling;
+            while (n && !n.classList.contains("area-heading")) n = n.previousElementSibling;
+            return n && n.textContent.startsWith("Parts Room");
+          });
+          if (room) room.click();
+        });
+        await inactiveRun.page.waitForTimeout(80);
+        const shelfScreen = await inactiveRun.page.evaluate(() => ({
+          parts: [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value),
+          print: (document.getElementById("shelf-print-btn") || {}).textContent || "",
+          text: document.getElementById("shelves-root").innerText
+        }));
+        check(shelfScreen.parts.includes("ZZ-PART-4") && !shelfScreen.parts.includes("ZZ-PART-1"), width + " @" + zoom + " shelf screen hides inactive " + JSON.stringify(shelfScreen.parts));
+        check(shelfScreen.print.includes("(1)"), width + " @" + zoom + " print count active only " + shelfScreen.print);
+        const shelfScreenOver = await overflowReport(inactiveRun.page);
+        check(shelfScreenOver.length === 0, width + " @" + zoom + " inactive shelf screen overflow " + shelfScreenOver.join("; "));
+        const shelfScreenTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(shelfScreenTaps.length === 0, width + " @" + zoom + " inactive shelf screen " + shelfScreenTaps.join("; "));
+
+        await show(inactiveRun.page, "reports");
+        await inactiveRun.page.waitForTimeout(200);
+        const reportOver = await overflowReport(inactiveRun.page);
+        check(reportOver.length === 0, width + " @" + zoom + " inactive review overflow " + reportOver.join("; "));
+        const reportTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(reportTaps.length === 0, width + " @" + zoom + " inactive review " + reportTaps.join("; "));
+        await show(inactiveRun.page, "inactive");
+        await inactiveRun.page.waitForTimeout(40);
+        const listText = await inactiveRun.page.evaluate(() => document.getElementById("inactive-parts-root").innerText);
+        check(listText.includes("ZZ Motor 24V") && listText.includes("ZZ-PART-1"), width + " @" + zoom + " inactive list " + listText.slice(0, 120));
+        const listOver = await overflowReport(inactiveRun.page);
+        check(listOver.length === 0, width + " @" + zoom + " inactive parts overflow " + listOver.join("; "));
+        const listTaps = newTapProblems(await tapAndFont(inactiveRun.page));
+        check(listTaps.length === 0, width + " @" + zoom + " inactive parts " + listTaps.join("; "));
+      }
+    }
+    await inactiveRun.page.setViewportSize({ width: 390, height: 844 });
+    await show(inactiveRun.page, "labels");
+    await inactiveRun.page.check("#labels-show-inactive");
+    await inactiveRun.page.evaluate(id => {
+      const box = document.querySelector('.label-check[value="' + id + '"]');
+      if (box) { box.checked = true; box.dispatchEvent(new Event("change", { bubbles: true })); }
+    }, inactiveIds.shelved);
+    await inactiveRun.page.evaluate(() => window.generateBatchLabels && window.generateBatchLabels());
+    await inactiveRun.page.waitForTimeout(200);
+    const printedInactive = await inactiveRun.page.evaluate(() => (document.getElementById("batch-label-preview") || {}).innerText || "");
+    check(!printedInactive.includes("ZZ-PART-1"), "generate skips inactive label " + printedInactive.slice(0, 80));
+    await show(inactiveRun.page, "shelves");
+    if (await inactiveRun.page.evaluate(() => !!(history.state && history.state.shelf))) {
+      await inactiveRun.page.goBack();
+      await inactiveRun.page.waitForTimeout(80);
+    }
+    await inactiveRun.page.check("#shelves-show-inactive");
+    await inactiveRun.page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".shelf-row")].filter(b => b.textContent.startsWith("ZZ-A1"));
+      const room = rows.find(b => {
+        let n = b.previousElementSibling;
+        while (n && !n.classList.contains("area-heading")) n = n.previousElementSibling;
+        return n && n.textContent.startsWith("Parts Room");
+      });
+      if (room) room.click();
+    });
+    await inactiveRun.page.waitForTimeout(80);
+    await inactiveRun.page.click("#shelf-print-btn");
+    await inactiveRun.page.waitForTimeout(300);
+    const shelfPrint = await inactiveRun.page.evaluate(() => (document.getElementById("batch-label-preview") || {}).innerText || "");
+    check(shelfPrint.includes("ZZ-PART-4") && !shelfPrint.includes("ZZ-PART-1"), "print this shelf skips inactive " + shelfPrint.slice(0, 120));
+    await show(inactiveRun.page, "inactive");
+    await inactiveRun.page.evaluate(() => { window.__writes = []; });
+    await inactiveRun.page.locator(".inactive-part-row button", { hasText: "Turn on" }).first().click();
+    await inactiveRun.page.waitForTimeout(300);
+    const inactiveWrites = await inactiveRun.page.evaluate(() => (window.__writes || []).filter(w => w.table === "inventory").map(w => w.payload));
+    check(inactiveWrites.length > 0 && inactiveWrites.every(p => !Object.prototype.hasOwnProperty.call(p || {}, "qty") && !Object.prototype.hasOwnProperty.call(p || {}, "qty_used")), "inactive writes no qty " + JSON.stringify(inactiveWrites));
+    await inactiveRun.page.close();
 
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));

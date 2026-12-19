@@ -6,9 +6,10 @@
     }
 
     /** Partial name / part # search for typed Scan lookup (not camera). */
-    function itemMatchesQuery(item, raw) {
+    function itemMatchesQuery(item, raw, opts) {
       const q = String(raw || '').trim();
       if (!q) return false;
+      if (!(opts && opts.includeInactive) && item && item.is_active === false) return false;
       const ql = q.toLowerCase();
       const name = (item.name || '').toLowerCase();
       const pn = (item.part_number || '').toLowerCase();
@@ -25,14 +26,16 @@
       return false;
     }
 
-    function searchInventoryMatches(raw) {
+    function searchInventoryMatches(raw, opts) {
       const q = String(raw || '').trim();
       if (!q) return [];
+      const includeInactive = !!(opts && opts.includeInactive);
       const ql = q.toLowerCase();
       const qc = compactAlnum(q);
       const scored = [];
       inventory.forEach(i => {
-        if (!itemMatchesQuery(i, q)) return;
+        if (!includeInactive && i && i.is_active === false) return;
+        if (!itemMatchesQuery(i, q, { includeInactive: includeInactive })) return;
         const pn = (i.part_number || '').toLowerCase();
         const name = (i.name || '').toLowerCase();
         let score = 10;
