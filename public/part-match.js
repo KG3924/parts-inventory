@@ -13,10 +13,12 @@
       const name = (item.name || '').toLowerCase();
       const pn = (item.part_number || '').toLowerCase();
       const bc = (item.barcode || '').toLowerCase();
-      if (name.includes(ql) || pn.includes(ql) || bc.includes(ql)) return true;
+      const vp = String(item.vendor_part_number || '').toLowerCase();
+      if (name.includes(ql) || pn.includes(ql) || bc.includes(ql) || (vp && vp.includes(ql))) return true;
       const qc = compactAlnum(q);
       if (qc.length >= 2) {
         if (compactAlnum(item.part_number).includes(qc) || compactAlnum(item.barcode).includes(qc)) return true;
+        if (compactAlnum(item.vendor_part_number || '').includes(qc)) return true;
       }
       const qd = digitsOnly(q);
       if (qd.length >= 3 && digitsOnly(item.part_number).includes(qd)) return true;
