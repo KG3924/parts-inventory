@@ -9,6 +9,7 @@ import {
   missingInactiveColumn,
   printableLabelIds,
   shelfCountText,
+  shortDay,
   sortReviewRows,
   undoIds,
   visibleParts
@@ -100,11 +101,16 @@ test("lookback boundary counts the start day and skips the day before", () => {
   assert.equal(rows[0].quotes.count, 1);
 });
 
+test("a date-only count start stays on that calendar day", () => {
+  assert.equal(shortDay("2026-12-21"), "Dec 21");
+});
+
 test("missingInactiveColumn ignores an error that names another column", () => {
   assert.equal(missingInactiveColumn({ code: "PGRST204", message: "Could not find the 'is_active' column" }), true);
   assert.equal(missingInactiveColumn({ code: "42703", message: "column inventory.inactive_at does not exist" }), true);
   assert.equal(missingInactiveColumn({ code: "PGRST204", message: "Could not find the 'area' column" }), false);
   assert.equal(missingInactiveColumn({ code: "PGRST204", message: "Could not find the 'vendor_part_number' column" }), false);
+  assert.equal(missingInactiveColumn({ code: "PGRST204", message: "Could not find the 'notes' column" }), false);
   assert.equal(missingInactiveColumn({ message: "network down" }), false);
 });
 

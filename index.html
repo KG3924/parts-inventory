@@ -3010,6 +3010,7 @@ notify pgrst, 'reload schema';</pre>
           isLowStock(i)
         );
       }
+      attention.sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
 
       if (attention.length === 0) {
         document.getElementById('attention-list').innerHTML = '<p style="color:var(--muted);">Nothing matches this filter.</p>';
@@ -4092,7 +4093,7 @@ notify pgrst, 'reload schema';</pre>
         const loc = shelfFilterValue(i);
         if (shelf === '__none__') return !loc;
         return loc.toLowerCase() === shelf.toLowerCase();
-      });
+      }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
     }
 
     function fillLabelShelfFilter() {

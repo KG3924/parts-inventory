@@ -46,6 +46,10 @@
         else if (name.includes(ql)) score = 40;
         scored.push({ item: i, score });
       });
-      scored.sort((a, b) => b.score - a.score || String(a.item.name || '').localeCompare(b.item.name || ''));
+      scored.sort((a, b) => {
+        const off = (a.item && a.item.is_active === false ? 1 : 0) - (b.item && b.item.is_active === false ? 1 : 0);
+        if (off) return off;
+        return b.score - a.score || String(a.item.name || '').localeCompare(b.item.name || '');
+      });
       return scored.map(s => s.item);
     }

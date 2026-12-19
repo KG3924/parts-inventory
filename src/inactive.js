@@ -49,12 +49,24 @@ export function isPartActive(item) {
   return !isPartInactive(item);
 }
 
+function namedColumns(message) {
+  const names = [];
+  const text = String(message || "");
+  const quoted = text.matchAll(/'([A-Za-z_][A-Za-z0-9_]*)'/g);
+  for (const hit of quoted) names.push(hit[1].toLowerCase());
+  const bare = text.matchAll(/column\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?"?([A-Za-z_][A-Za-z0-9_]*)"?/gi);
+  for (const hit of bare) names.push(hit[1].toLowerCase());
+  return names;
+}
+
 export function missingInactiveColumn(error) {
   if (!error) return false;
   const code = String(error.code || "");
   const msg = String(error.message || "");
-  const namesInactive = /is_active|inactive_at|inactive_by/i.test(msg);
-  const namesOther = /vendor_part_number|qty_used|exclude_from_valuation|list_price|list_currency|sell_factor|\blocation\b|\bcategory\b|\bbarcode\b|(^|[^a-z_])area([^a-z_]|$)/i.test(msg);
+  const names = namedColumns(msg);
+  const namesInactive = names.some(name => name === "is_active" || name === "inactive_at" || name === "inactive_by")
+    || /is_active|inactive_at|inactive_by/i.test(msg);
+  const namesOther = names.some(name => name !== "is_active" && name !== "inactive_at" && name !== "inactive_by" && name !== "inventory" && name !== "public");
   if (code === "PGRST204" || code === "42703") {
     if (namesOther && !namesInactive) return false;
     return true;
@@ -108,9 +120,15 @@ export function noArea(item) {
 
 export function shortDay(value) {
   if (!value) return "";
+  const raw = String(value);
+  const dateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (dateOnly) {
+    const local = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    return local.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
   const d = new Date(value);
   if (isNaN(d.getTime())) {
-    const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (!m) return "";
     const local = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
     return local.toLocaleDateString("en-US", { month: "short", day: "numeric" });

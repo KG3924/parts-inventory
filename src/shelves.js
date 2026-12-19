@@ -890,7 +890,7 @@ function addMatches(query) {
       || (item.location || "").toLowerCase().includes(ql)
       || (hasArea() && (item.area || "").toLowerCase().includes(ql))
       || (item.notes || "").toLowerCase().includes(ql);
-  });
+  }).sort((a, b) => (partOff(a) ? 1 : 0) - (partOff(b) ? 1 : 0));
 }
 
 function paintAddResults(results, code, addBtn, areaName, noneTarget) {
@@ -912,9 +912,10 @@ function paintAddResults(results, code, addBtn, areaName, noneTarget) {
     const text = el("span", { className: "shelf-add-text" });
     const name = el("strong");
     name.textContent = item.name || "";
+    text.appendChild(name);
+    if (partOff(item)) text.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
     const pn = el("span", { className: "item-meta" });
     pn.textContent = item.part_number || "";
-    text.appendChild(name);
     text.appendChild(pn);
     if (hasVendor() && item.vendor_part_number) {
       const vp = el("span", { className: "item-meta" });
@@ -1028,9 +1029,10 @@ function paintAreaAddResults(results, areaName, addBtn) {
     const text = el("span", { className: "shelf-add-text" });
     const name = el("strong");
     name.textContent = item.name || "";
+    text.appendChild(name);
+    if (partOff(item)) text.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
     const pn = el("span", { className: "item-meta" });
     pn.textContent = item.part_number || "";
-    text.appendChild(name);
     text.appendChild(pn);
     if (areaText(item.area) || shelfText(item.location)) {
       text.appendChild(el("span", { className: "item-meta", text: "on " + placeText(item.area, item.location) }));
