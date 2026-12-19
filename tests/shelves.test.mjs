@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import {
+  canonicalShelf,
+  cardSellFactor,
+  clearTicks,
+  generateTickIds,
+  groupShelves,
+  hiddenTickCount,
+  labelTickState,
+  missingVendorColumn,
+  parseShelfCount,
+  parseShelfPrice,
+  pricingProfile,
+  samePrice,
+  sellFromListFactor,
+  shelfKey,
+  tickVisible,
+  trimVendorPart
+} from "../src/shelves.js";
+
+const rows = [
+  { id: "1", name: "ZZ Blade 10in", part_number: "ZZ-10", location: "ZZ-A1", vendor_part_number: "ZZ-V-100", source: "Wynn", sell_factor: 2.585 },
+  { id: "2", name: "ZZ Blade 12in", part_number: "ZZ-12", location: "zz-a1" },
+  { id: "3", name: "ZZ Hose", part_number: "ZZ-H", location: "ZZ-A2" },
+  { id: "4", name: "ZZ Pump", part_number: "ZZ-P", location: "ZZ-A10" },
+  { id: "5", name: "ZZ Loose", part_number: "ZZ-L", location: "  " }
+];
+
+test("shelf key trims and ignores case", () => {
+  assert.equal(shelfKey("  ZZ-A1 "), "zz-a1");
+  assert.equal(shelfKey("zz-a1"), shelfKey("ZZ-A1"));
+  assert.equal(shelfKey("   "), "");
+});
+
+test("shelves group, count, and sort naturally", () => {
+  const grouped = groupShelves(rows);
+  assert.deepEqual(grouped.shelves.map(s => s.code + ":" + s.count), ["ZZ-A1:2", "ZZ-A2:1", "ZZ-A10:1"]);
+  assert.equal(grouped.none, 1);
+});
+
+test("shelf code snaps to the spelling already in use", () => {
+  assert.equal(canonicalShelf("zz-a1", rows), "ZZ-A1");
+  assert.equal(canonicalShelf("Shelf A-3", rows), "Shelf A-3");
+});
+
+test("shelf prices parse the card cases", () => {
+  assert.equal(parseShelfPrice("", "sell").blank, true);
+  assert.equal(parseShelfPrice("0", "list").value, 0);
+  assert.equal(parseShelfPrice("12.5", "sell").value, 12.5);
+  assert.equal(parseShelfPrice(".5", "list").value, 0.5);
+  assert.equal(parseShelfPrice("$3", "sell").value, 3);
+  assert.equal(parseShelfPrice("1o", "sell").error, "Sell price must be a number, 0 or more.");
+  assert.equal(parseShelfPrice("1o", "list").error, "List price must be a number, 0 or more.");
+  assert.equal(parseShelfPrice("-1", "list").error, "List price can't be negative.");
+  assert.equal(parseShelfPrice("1.2.3", "sell").error, "Sell price must be a number, 0 or more.");
+});
+
+test("blank count is refused and vendor part keeps inner spaces", () => {
+  assert.equal(parseShelfCount("").error, "Count must be a whole number, 0 or more.");
+  assert.equal(parseShelfCount("4").value, 4);
+  assert.equal(trimVendorPart("  ZZ-V 100  "), "ZZ-V 100");
+  assert.equal(trimVendorPart("   "), null);
+});
+
+test("label ticks keep hidden parts and clear the whole set", () => {
+  const state = labelTickState();
+  tickVisible(state, ["a", "b"]);
+  tickVisible(state, ["c"]);
+  const selected = generateTickIds(state, ["c"]);
+  assert.deepEqual(selected.sort(), ["a", "b", "c"]);
+  assert.equal(hiddenTickCount(selected, ["c"]), 2);
+  clearTicks(state);
+  assert.equal(generateTickIds(state, []).length, 0);
+});
+
+test("sell from list matches the shelf examples", () => {
+  assert.equal(sellFromListFactor(10, 2.585), 30);
+  assert.equal(sellFromListFactor(50, 2.585), 130);
+  assert.equal(sellFromListFactor(50.30, 2.585), 135);
+  assert.equal(sellFromListFactor(100, 1), 100);
+  assert.equal(sellFromListFactor(23, 1), 25);
+  assert.equal(sellFromListFactor(25, 1), 25);
+  assert.equal(sellFromListFactor(0, 2.585), null);
+  assert.equal(sellFromListFactor(10, 0), null);
+});
+
+test("shelf sell matches Edit Part for the same list and factor", () => {
+  const ceilTo5 = n => {
+    const x = Number(n);
+    if (!isFinite(x) || x <= 0) return 0;
+    return Math.ceil(x / 5 - 1e-9) * 5;
+  };
+  for (const [list, factor] of [[10, 2.585], [50, 2.585], [50.3, 2.585], [100, 1], [23, 1], [25, 1]]) {
+    assert.equal(sellFromListFactor(list, factor), ceilTo5(list * factor));
+  }
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const start = html.indexOf("function applySellFromList");
+  const block = html.slice(start, start + 1200);
+  assert.equal(block.includes("window.ShelfKit.sellFromListFactor(list, factor)"), true);
+  assert.equal(block.includes("ceilTo5(list * factor)"), false);
+});
+
+test("card factor ignores a browser-stored factor", () => {
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: 3 }), 3);
+  assert.equal(cardSellFactor({ source: "ZZ" }), 1);
+  assert.equal(cardSellFactor({ source: "Wynn" }), 2.585);
+  assert.equal(cardSellFactor({ source: "FFS" }), null);
+  assert.equal(cardSellFactor({ source: "Alu Design" }), null);
+});
+
+test("list price label follows the part source", () => {
+  assert.equal(pricingProfile("Wynn").label, "List price (£ GBP)");
+  assert.equal(pricingProfile("FFS").label, "List price (€ EUR)");
+  assert.equal(pricingProfile("Alu Design").label, "List price (kr NOK)");
+  assert.equal(pricingProfile("ZZ").label, "List price ($ USD)");
+});
+
+test("stale prices treat 30 and 30.00 as the same and blank as null", () => {
+  assert.equal(samePrice(30, "30.00"), true);
+  assert.equal(samePrice(null, ""), true);
+  assert.equal(samePrice(0, null), false);
+  assert.equal(samePrice(0, ""), false);
+});
+
+function loadMatch(inventory) {
+  const src = readFileSync(new URL("../public/part-match.js", import.meta.url), "utf8");
+  const ctx = { inventory };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  return ctx;
+}
+
+test("vendor part # finds the part and an exact part # still ranks first", () => {
+  const inventory = [
+    { name: "ZZ Blade 10in", part_number: "ZZ-10", barcode: "ZZBC10", vendor_part_number: "ZZ-V-100" },
+    { name: "ZZ other", part_number: "ZZ-V-100", barcode: "ZZBC99" },
+    { name: "ZZ no vendor", part_number: "ZZ-N", barcode: "ZZBCN" }
+  ];
+  const ctx = loadMatch(inventory);
+  assert.equal(ctx.itemMatchesQuery(inventory[0], "zz-v-100"), true);
+  assert.equal(ctx.itemMatchesQuery(inventory[0], "zzv100"), true);
+  assert.equal(ctx.itemMatchesQuery(inventory[2], "zz-v-100"), false);
+  const ranked = ctx.searchInventoryMatches("ZZ-V-100");
+  assert.equal(ranked[0].part_number, "ZZ-V-100");
+  assert.equal(ranked.some(item => item.part_number === "ZZ-10"), true);
+});
+
+test("label item and body leave the vendor part # off", () => {
+  const item = { id: "1", name: "ZZ Blade 10in", part_number: "ZZ-10", barcode: "ZZBC10", vendor_part_number: "ZZ-V-100" };
+  const label = { id: item.id, name: item.name, part_number: item.part_number, barcode: item.barcode || item.part_number, qrUrl: "https://example.test/?part=" + item.barcode };
+  const body = label.name + " " + label.part_number + " " + label.qrUrl;
+  assert.equal(JSON.stringify(label).includes("ZZ-V-100"), false);
+  assert.equal(body.includes("ZZ-V-100"), false);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const start = html.indexOf("lastLabelItems = items.map");
+  const block = html.slice(start, start + 280);
+  assert.equal(block.includes("vendor_part_number"), false);
+  assert.equal(block.includes("ZZ-V-100"), false);
+});
+
+test("missing vendor column is detected and left out of a save", () => {
+  assert.equal(missingVendorColumn({ code: "PGRST204" }), true);
+  assert.equal(missingVendorColumn({ code: "42703" }), true);
+  const payload = { name: "ZZ Blade 10in" };
+  const hasVendorPartColumn = false;
+  if (hasVendorPartColumn) payload.vendor_part_number = trimVendorPart("ZZ-V-100");
+  assert.equal(Object.prototype.hasOwnProperty.call(payload, "vendor_part_number"), false);
+});

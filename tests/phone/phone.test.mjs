@@ -43,7 +43,7 @@ function serve() {
 const failures = [];
 function check(cond, msg) { if (!cond) failures.push(msg); }
 
-async function boot(context, path, zoom) {
+async function boot(context, path, zoom, withVendor) {
   const page = await context.newPage();
   const aborted = [];
   await page.addInitScript(init => {
@@ -58,6 +58,7 @@ async function boot(context, path, zoom) {
       let rows = (DB[state.table] || []).map(row => Object.assign({}, row));
       for (const f of state.filters) {
         if (f.op === "eq") rows = rows.filter(r => String(r[f.c]) === String(f.v));
+        else if (f.op === "neq") rows = rows.filter(r => String(r[f.c]) !== String(f.v));
         else if (f.op === "in") rows = rows.filter(r => f.v.map(String).includes(String(r[f.c])));
         else if (f.op === "is") rows = rows.filter(r => f.v == null ? r[f.c] == null : r[f.c] === f.v);
         else if (f.op === "not" && f.cmp === "is" && f.v == null) rows = rows.filter(r => r[f.c] != null);
@@ -72,8 +73,13 @@ async function boot(context, path, zoom) {
     function query(table) {
       const state = { table, filters: [], limit: 0, single: false };
       const api = {
-        select() { return api; }, insert() { return api; }, update() { return api; }, delete() { return api; }, upsert() { return api; },
+        select() { state.op = state.op || "select"; return api; },
+        insert(payload) { state.op = "insert"; state.payload = payload; return api; },
+        update(payload) { state.op = "update"; state.payload = payload; return api; },
+        delete() { state.op = "delete"; return api; },
+        upsert() { return api; },
         eq(c, v) { state.filters.push({ op: "eq", c, v }); return api; },
+        neq(c, v) { state.filters.push({ op: "neq", c, v }); return api; },
         in(c, v) { state.filters.push({ op: "in", c, v }); return api; },
         is(c, v) { state.filters.push({ op: "is", c, v }); return api; },
         not(c, cmp, v) { state.filters.push({ op: "not", c, cmp, v }); return api; },
@@ -84,6 +90,31 @@ async function boot(context, path, zoom) {
         maybeSingle() { state.single = true; return api; },
         then(ok, bad) {
           try {
+            const tableRows = DB[state.table] || (DB[state.table] = []);
+            if (state.op === "update" || state.op === "insert") {
+              const payload = state.payload || {};
+              window.__writes = window.__writes || [];
+              window.__writes.push({ table: state.table, op: state.op, payload: Object.assign({}, payload) });
+              if (state.table === "inventory" && Object.prototype.hasOwnProperty.call(payload, "vendor_part_number")) {
+                const missing = !(DB.inventory || []).some(row => Object.prototype.hasOwnProperty.call(row, "vendor_part_number"));
+                if (missing) { ok({ data: null, error: { code: "PGRST204", message: "Could not find the 'vendor_part_number' column" } }); return; }
+              }
+            }
+            if (state.op === "update") {
+              const rows = rowsOf(state);
+              rows.forEach(row => {
+                const live = tableRows.find(r => r.id === row.id);
+                if (live) Object.assign(live, state.payload || {});
+              });
+              ok({ data: state.single ? (rows[0] || null) : rows, error: null });
+              return;
+            }
+            if (state.op === "insert") {
+              const added = Object.assign({ id: "ins-" + (tableRows.length + 1) }, state.payload || {});
+              tableRows.push(added);
+              ok({ data: state.single ? added : [added], error: null });
+              return;
+            }
             const rows = rowsOf(state);
             ok({ data: state.single ? (rows[0] || null) : rows, error: null });
           } catch (e) { if (bad) bad(e); }
@@ -106,13 +137,20 @@ async function boot(context, path, zoom) {
         if (name === "shop_customer_suggest") return { data: DB.customers || [], error: null };
         if (name === "shop_find_docs_by_part") return { data: [], error: null };
         if (name === "shop_set_po_status") return { data: { ok: true }, error: null };
+        if (name === "shop_commit_qty") {
+          const row = (DB.inventory || []).find(r => r.id === args.p_inventory_id);
+          if (row && args.p_action === "set" && (args.p_condition || "new") === "new") row.qty = args.p_qty;
+          window.__commits = window.__commits || [];
+          window.__commits.push(args);
+          return { data: { ok: true }, error: null };
+        }
         return { data: null, error: null };
       },
       channel() { return { on() { return this; }, subscribe() { return this; } }; },
       functions: { invoke: async () => ({ data: {}, error: null }) }
     };
     window.supabase = { createClient: () => client };
-  }, { zoom, user: USER, db: seed() });
+  }, { zoom, user: USER, db: seed(withVendor) });
   await page.route("**/*", route => {
     const url = route.request().url();
     if (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) return route.continue();
@@ -129,7 +167,7 @@ async function boot(context, path, zoom) {
   return { page, aborted, errors };
 }
 
-function seed() {
+function seed(withVendor) {
   const parts = [];
   for (let i = 0; i < 10; i++) {
     parts.push({
@@ -151,6 +189,44 @@ function seed() {
       list_price: 10
     });
   }
+  parts.push({
+    id: "77777777-7777-4777-8777-777777777780",
+    name: "ZZ Wynn blade with a long shelf name",
+    part_number: "ZZ-WYNN-1",
+    barcode: "ZZBCW1",
+    category: "ZZ",
+    source: "Wynn",
+    qty: 2,
+    qty_used: 0,
+    sell_price: 30,
+    buy_price: 6,
+    location: "ZZ-A1",
+    notes: "",
+    open_order: false,
+    reorder_level: 0,
+    exclude_from_valuation: false,
+    list_price: 10,
+    sell_factor: 2.585
+  });
+  parts.push({
+    id: "77777777-7777-4777-8777-777777777781",
+    name: "ZZ dollar part",
+    part_number: "ZZ-USD-1",
+    barcode: "ZZBCU1",
+    category: "ZZ",
+    source: "ZZ",
+    qty: 1,
+    qty_used: 0,
+    sell_price: 15,
+    buy_price: 6,
+    location: "ZZ-A1",
+    notes: "",
+    open_order: false,
+    reorder_level: 0,
+    exclude_from_valuation: false,
+    list_price: 10
+  });
+  if (withVendor) parts.forEach(part => { part.vendor_part_number = part.part_number === "ZZ-WYNN-1" ? "ZZ-V-100" : ""; });
   const line = (n) => ({ line_no: n, part_number: "ZZ-PART-" + n, name: "ZZ line " + n + " " + LONG, qty: 2, unit_price: 12.5, inventory_id: parts[0].id, vendor_part_number: "" });
   const lines = [0, 1, 2].map(line);
   return {
@@ -238,7 +314,7 @@ async function tapAndFont(page) {
   });
 }
 
-const PANELS = ["dashboard", "inventory", "add", "scan", "reports", "labels", "data", "customers", "quote", "po", "find"];
+const PANELS = ["dashboard", "inventory", "add", "scan", "reports", "labels", "data", "customers", "quote", "po", "find", "shelves"];
 
 async function show(page, name) {
   await page.evaluate(n => { if (window.showPanel) window.showPanel(n); }, name);
@@ -301,6 +377,21 @@ async function main() {
             await page.fill("#find-q", "ZZ");
             await page.click("#find-go");
             await page.waitForTimeout(200);
+          }
+          if (panel === "shelves") {
+            const listOver = await overflowReport(page);
+            check(listOver.length === 0, width + " @" + zoom + " shelves list overflow " + listOver.join("; "));
+            const stacked = await page.evaluate(() => {
+              const rows = [...document.querySelectorAll(".shelf-row")];
+              return rows.length > 0 && rows.every(row => row.getBoundingClientRect().width > 200);
+            });
+            check(stacked, width + " @" + zoom + " shelves list stacked");
+            await page.locator(".shelf-row").first().click();
+            await page.waitForTimeout(80);
+            const cards = await page.evaluate(() => document.querySelectorAll(".shelf-card").length);
+            check(cards > 0, width + " @" + zoom + " shelf detail cards " + cards);
+            const names = await page.evaluate(() => [...document.querySelectorAll(".shelf-card input[data-f=name]")].every(input => getComputedStyle(input).fontSize.replace("px", "") >= 16));
+            check(names, width + " @" + zoom + " shelf name font");
           }
           const over = await overflowReport(page);
           check(over.length === 0, width + " @" + zoom + " " + panel + " overflow " + over.join("; "));
@@ -415,10 +506,17 @@ async function main() {
     check(wide !== "none", "wide table " + wide);
     await page.setViewportSize({ width: 390, height: 844 });
 
-    const searches = ["#find-q", "#search", "#price-hist-q", "#label-search", "#cust-search", "#po-search", "#po-picker-q", "#quote-part-search", "#quotes-search"];
+    await show(page, "shelves");
+    await page.locator(".shelf-row").first().click();
+    await page.waitForTimeout(80);
+    const searches = ["#find-q", "#search", "#price-hist-q", "#label-search", "#cust-search", "#po-search", "#po-picker-q", "#quote-part-search", "#quotes-search", "#shelf-add-search"];
     for (const sel of searches) {
-      const panel = sel === "#search" ? "inventory" : sel === "#label-search" ? "labels" : sel.startsWith("#po") ? "po" : sel.startsWith("#quote") || sel === "#quotes-search" ? "quote" : sel === "#cust-search" ? "customers" : sel === "#price-hist-q" ? "reports" : "find";
+      const panel = sel === "#shelf-add-search" ? "shelves" : sel === "#search" ? "inventory" : sel === "#label-search" ? "labels" : sel.startsWith("#po") ? "po" : sel.startsWith("#quote") || sel === "#quotes-search" ? "quote" : sel === "#cust-search" ? "customers" : sel === "#price-hist-q" ? "reports" : "find";
       await show(page, panel);
+      if (sel === "#shelf-add-search") {
+        await page.locator(".shelf-row").first().click();
+        await page.waitForTimeout(50);
+      }
       if (sel === "#price-hist-q") await show(page, "reports");
       if (sel === "#po-picker-q") {
         await page.evaluate(() => document.getElementById("po-link-quote").click());
@@ -723,6 +821,27 @@ print(red)
     await page.evaluate(() => window.closePrintSheet());
     check(await page.evaluate(() => !document.getElementById("print-sheet-page")), "page css removed");
 
+    await show(page, "labels");
+    await page.evaluate(() => selectAllLabels(false));
+    await page.evaluate(() => {
+      const boxes = [...document.querySelectorAll(".label-check")];
+      boxes[0].click();
+      boxes[1].click();
+    });
+    await page.fill("#label-search", "ZZ-PART-8");
+    await page.waitForTimeout(50);
+    await page.evaluate(() => {
+      const box = document.querySelector(".label-check");
+      if (box) box.click();
+      generateBatchLabels();
+    });
+    const preview = await page.locator("#batch-count").innerText();
+    check(/3 label/.test(preview), "label ticks survive filter " + preview);
+    check(preview.includes("3 selected, 2 not shown by the filter"), "hidden tick note " + preview);
+    await page.evaluate(() => selectAllLabels(false));
+    const cleared = await page.evaluate(() => document.querySelectorAll(".label-check:checked").length + ":" + document.getElementById("label-selected-count").textContent);
+    check(cleared.startsWith("0:"), "clear empties ticks " + cleared);
+
     await show(page, "po");
     await page.click("#po-link-quote");
     await page.locator("#po-picker-list button", { hasText: "Q-L00042" }).click();
@@ -735,6 +854,102 @@ print(red)
     await page.waitForTimeout(400);
     const wideText = await page.locator("#po-picker-list").innerText();
     check(wideText.includes("I-L00099"), "unlink widens " + wideText.replace(/\n/g, " | "));
+
+    for (const width of [320, 430]) {
+      for (const zoom of ["100", "115"]) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.evaluate(z => document.documentElement.setAttribute("data-zoom", z), zoom);
+        await show(page, "shelves");
+        if (await page.evaluate(() => !!(history.state && history.state.shelf))) {
+          await page.goBack();
+          await page.waitForTimeout(80);
+        }
+        const opened = await page.evaluate(() => {
+          const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+          if (row) row.click();
+          return !!row;
+        });
+        check(opened, "ZZ-A1 shelf " + width);
+        await page.waitForTimeout(80);
+        const pair = await page.evaluate(() => {
+          const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-WYNN-1");
+          const usd = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-USD-1");
+          if (!card || !usd) return { missing: true };
+          const list = card.querySelector("[data-f=list]").getBoundingClientRect();
+          const sell = card.querySelector("[data-f=sell]").getBoundingClientRect();
+          const overlap = Math.min(list.bottom, sell.bottom) - Math.max(list.top, sell.top);
+          return {
+            label: card.querySelector(".shelf-price label").textContent,
+            usd: usd.querySelector(".shelf-price label").textContent,
+            side: sell.left >= list.right - 1 && overlap > 20,
+            over: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1
+          };
+        });
+        check(!pair.missing && pair.label === "List price (£ GBP)" && pair.usd === "List price ($ USD)", width + " @" + zoom + " price labels " + JSON.stringify(pair));
+        check(pair.side && !pair.over, width + " @" + zoom + " prices side by side " + JSON.stringify(pair));
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute("data-zoom", "100"));
+    await show(page, "shelves");
+    if (await page.evaluate(() => !!(history.state && history.state.shelf))) {
+      await page.goBack();
+      await page.waitForTimeout(80);
+    }
+    await page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+      if (row) row.click();
+    });
+    await page.waitForTimeout(80);
+    await page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-WYNN-1");
+      const list = card.querySelector("[data-f=list]");
+      list.value = "50";
+      list.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const recalc = await page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-WYNN-1");
+      return card.querySelector("[data-f=sell]").value;
+    });
+    check(recalc === "130.00", "wynn list recalculates sell " + recalc);
+    await page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-WYNN-1");
+      card.querySelector("[data-f=sell]").value = "141.00";
+      card.querySelector("[data-f=sell]").dispatchEvent(new Event("input", { bubbles: true }));
+      card.querySelector("button").click();
+    });
+    await page.waitForTimeout(400);
+    const savedSell = await page.evaluate(() => {
+      const item = (window.InmarShop.inventory || []).find(i => i.part_number === "ZZ-WYNN-1");
+      const writes = (window.__writes || []).filter(w => w.table === "inventory" && w.op === "update");
+      const last = writes[writes.length - 1];
+      return { sell: item && item.sell_price, sentVendor: !!(last && Object.prototype.hasOwnProperty.call(last.payload, "vendor_part_number")), payloadSell: last && last.payload.sell_price };
+    });
+    check(Number(savedSell.sell) === 141, "typed sell saved " + JSON.stringify(savedSell));
+    check(savedSell.sentVendor === false, "missing column save omitted vendor " + JSON.stringify(savedSell));
+    const vendorHint = await page.evaluate(() => document.getElementById("vendor-part-hint") && !document.getElementById("vendor-part-hint").hidden);
+    check(vendorHint, "vendor hint when column missing");
+
+    const vend = await boot(context, origin + "/index.html", "100", true);
+    await vend.page.setViewportSize({ width: 390, height: 844 });
+    await ready(vend.page);
+    await show(vend.page, "inventory");
+    await vend.page.fill("#search", "ZZ-V-100");
+    await vend.page.waitForTimeout(50);
+    const found = await vend.page.locator("#inventory-body").innerText();
+    check(found.includes("ZZ Wynn blade") && found.includes("ZZ-V-100"), "vendor search " + found.slice(0, 120));
+    await show(vend.page, "shelves");
+    await vend.page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+      if (row) row.click();
+    });
+    await vend.page.waitForTimeout(80);
+    const vendorField = await vend.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-WYNN-1");
+      return card && card.querySelector("[data-f=vendor]") ? card.querySelector("[data-f=vendor]").value : "";
+    });
+    check(vendorField === "ZZ-V-100", "shelf vendor field " + vendorField);
+    await vend.page.close();
 
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));

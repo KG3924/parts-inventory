@@ -84,7 +84,21 @@
     button.tap {
       min-height: 44px; min-width: 44px; font-size: 1rem; padding: 0.65rem 1rem;
     }
-    #add-part-btn, #home-more-btn { width: 100%; margin-bottom: 0.75rem; }
+    #add-part-btn, #home-more-btn, #home-shelves-btn { width: 100%; margin-bottom: 0.75rem; }
+    .shelf-row { width: 100%; margin-bottom: 0.5rem; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+    .shelf-add-row { display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border); min-height: 44px; }
+    .shelf-add-row.on-shelf { opacity: 0.7; }
+    .shelf-add-text { min-width: 0; overflow-wrap: anywhere; }
+    .shelf-prices { display: flex; gap: 0.5rem; align-items: stretch; }
+    .shelf-price { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+    .shelf-price label { overflow-wrap: anywhere; }
+    .shelf-price input { width: 100%; min-width: 0; margin-top: auto; }
+    .shelf-ask { margin-top: 0.75rem; }
+    .shelf-ask p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+    .shelf-card input, .shelf-card textarea, .shelf-card button { max-width: 100%; }
+    .shelf-unsaved { color: var(--warning); }
+    #vendor-part-hint, #item-vendor-wrap { min-width: 0; }
+    #label-shelf { min-height: 48px; height: 48px; font-size: max(1rem, 16px); }
     .panel { display: none; }
     .panel.active { display: block; }
     .card {
@@ -622,6 +636,7 @@
       </div>
       <div class="value-cards" id="value-summary"></div>
       <p class="hint">Tap a tile to open it.</p>
+      <button type="button" class="secondary tap" id="home-shelves-btn" onclick="showPanel('shelves')">Shelves</button>
       <button type="button" class="secondary tap" id="home-more-btn" onclick="showPanel('data')">More</button>
     </div>
 
@@ -727,6 +742,12 @@
         <label>Part Number / SKU *</label>
         <input type="text" id="item-barcode" placeholder="Existing part # – letters & numbers OK" maxlength="40">
         <p class="hint">No spaces. The QR uses a separate ID, so editing this later does not require a reprint.</p>
+        <div id="item-vendor-wrap">
+          <label for="item-vendor-part">Vendor part #</label>
+          <input type="text" id="item-vendor-part" maxlength="60" autocomplete="off">
+          <p class="hint">Vendor's number. Not printed on labels.</p>
+        </div>
+        <p class="hint" id="vendor-part-hint" hidden>Vendor part # needs the sg1_vendor_part_number SQL step.</p>
         <div class="row">
           <div>
             <label>Qty (new)</label>
@@ -924,6 +945,11 @@
       </div>
     </div>
 
+    <!-- SHELVES -->
+    <div id="shelves" class="panel">
+      <div id="shelves-root"></div>
+    </div>
+
     <!-- LABELS -->
     <div id="labels" class="panel">
       <div class="card">
@@ -931,6 +957,9 @@
         <p class="hint">QR opens this app to the part. Name/part # can change later without reprinting.</p>
         
         <div style="margin-bottom:0.75rem;">
+          <label for="label-shelf">Shelf</label>
+          <select id="label-shelf" onchange="populateLabelList()"></select>
+          <p class="hint" id="label-selected-count">0 selected</p>
           <input type="search" id="label-search" name="label-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Filter parts..." oninput="populateLabelList()" style="margin-bottom:0.5rem;">
           <div class="btn-group" style="margin-bottom:0.5rem;">
             <button class="secondary" onclick="selectAllLabels(true)">Select All Visible</button>
@@ -1232,6 +1261,8 @@ notify pgrst, 'reload schema';</pre>
     let hasExcludeValueColumn = false;
     let hasListPriceColumn = false;
     let hasQtyUsedColumn = false;
+    let hasLocationColumn = true;
+    let hasVendorPartColumn = true;
     let hasPriceHistoryTable = false;
     let hasCostLayersTable = false;
     let costingMethod = 'fifo';
@@ -1375,7 +1406,7 @@ notify pgrst, 'reload schema';</pre>
       return line;
     }
 
-    const VIEW_NAMES = ['dashboard','inventory','scan','quote','find','data','reports','labels','customers','po','add'];
+    const VIEW_NAMES = ['dashboard','inventory','scan','quote','find','data','reports','labels','customers','po','add','shelves'];
     function safeView(v) { return VIEW_NAMES.includes(v) ? v : null; }
     function viewFromUrl() {
       let v = null;
@@ -1401,6 +1432,7 @@ notify pgrst, 'reload schema';</pre>
       const st = { panel: shopHistoryState.panel, depth: shopHistoryState.depth || 0 };
       if (shopHistoryState.kind) st.kind = shopHistoryState.kind;
       if (shopHistoryState.id) st.id = shopHistoryState.id;
+      if (shopHistoryState.shelf) st.shelf = shopHistoryState.shelf;
       return st;
     }
     function noteShopHistory(st) {
@@ -1410,6 +1442,7 @@ notify pgrst, 'reload schema';</pre>
       };
       if (st && (st.kind === 'quote' || st.kind === 'invoice' || st.kind === 'po')) next.kind = st.kind;
       if (st && st.id) next.id = st.id;
+      if (st && st.shelf) next.shelf = st.shelf;
       shopHistoryState = next;
       updateShopBack();
     }
@@ -1426,7 +1459,7 @@ notify pgrst, 'reload schema';</pre>
       else showPanel('dashboard');
     }
 
-    const PART_FORM_FIELDS = ['item-name','item-barcode','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
+    const PART_FORM_FIELDS = ['item-name','item-barcode','item-vendor-part','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
     const PART_FORM_CHECKS = ['item-exclude-value','item-open-order'];
     function partFormSnapshot() {
       const vals = PART_FORM_FIELDS.map(id => {
@@ -1446,6 +1479,7 @@ notify pgrst, 'reload schema';</pre>
     }
     function leavingUnsavedWork() {
       if (currentPanelName() === 'add' && partFormDirty()) return true;
+      if (currentPanelName() === 'shelves' && typeof window.shelfScreenDirty === 'function' && window.shelfScreenDirty()) return true;
       if (currentPanelName() === 'customers' && typeof window.customersUnsavedChanges === 'function' && window.customersUnsavedChanges()) return true;
       if (currentPanelName() === 'find') {
         const reason = document.getElementById('find-void-reason');
@@ -1468,6 +1502,10 @@ notify pgrst, 'reload schema';</pre>
       name = safeView(name) || 'inventory';
       const fromHistory = !!(opts && opts.fromHistory);
       const locked = document.body.classList.contains('auth-locked');
+      if (!fromHistory && !locked && shopPanel === 'shelves' && name !== 'shelves' && leavingUnsavedWork()) {
+        if (!confirm('Leave without saving? Your changes will be lost.')) return;
+        if (typeof window.discardShelfDrafts === 'function') window.discardShelfDrafts();
+      }
       if (!fromHistory && !locked) {
         const st = history.state;
         const same = !!(st && st.panel === name) && !findDocChanging(name);
@@ -1481,7 +1519,7 @@ notify pgrst, 'reload schema';</pre>
       document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       const panel = document.getElementById(name);
       if (panel) panel.classList.add('active');
-      const tabName = (name === 'data' || name === 'reports' || name === 'find') ? 'dashboard'
+      const tabName = (name === 'data' || name === 'reports' || name === 'find' || name === 'shelves') ? 'dashboard'
         : (name === 'add' ? 'inventory' : name);
       const tab = document.querySelector('.tab[data-tab="' + tabName + '"]');
       if (tab) tab.classList.add('active');
@@ -1489,6 +1527,7 @@ notify pgrst, 'reload schema';</pre>
       if (fromHistory) noteShopHistory(history.state || { panel: name, depth: 0 });
       if (name === 'add' && partFormBase == null) rememberPartForm();
       if (name === 'labels') populateLabelSelect();
+      if (name === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves();
       if (name === 'reports') renderReports();
       if (name !== 'scan') stopScanner();
       if (name === 'quote') {
@@ -1524,6 +1563,8 @@ notify pgrst, 'reload schema';</pre>
         history.pushState(currentHistoryState(), '', viewUrl(currentPanelName()));
         updateShopBack();
         return;
+      } else if (shopPanel === 'shelves' && typeof window.discardShelfDrafts === 'function') {
+        window.discardShelfDrafts();
       }
       const name = safeView(st.panel) || 'dashboard';
       if (name === 'find' && st.kind && st.id) { window.openFindDoc(st.kind, st.id, { fromHistory: true }); return; }
@@ -1556,17 +1597,7 @@ notify pgrst, 'reload schema';</pre>
     const FX_INPUT = { GBP: 'fx-gbp', EUR: 'fx-eur', NOK: 'fx-nok' };
 
     function pricingProfile(source) {
-      const s = String(source || '').trim().toLowerCase();
-      if (s === 'wynn' || s.startsWith('wynn ') || s === 'hepworth') {
-        return { code: 'GBP', symbol: '£', label: 'List price (£ GBP)', factorLabel: 'GBP → sell factor', defaultFactor: DEFAULT_GBP_SELL_FACTOR, usesFx: true };
-      }
-      if (s === 'ffs' || s.includes('fluid')) {
-        return { code: 'EUR', symbol: '€', label: 'List price (€ EUR)', factorLabel: 'EUR → sell factor', defaultFactor: null, usesFx: true };
-      }
-      if (s === 'alu' || s.startsWith('alu ')) {
-        return { code: 'NOK', symbol: 'kr', label: 'List price (kr NOK)', factorLabel: 'NOK → sell factor', defaultFactor: null, usesFx: true };
-      }
-      return { code: 'USD', symbol: '$', label: 'List price ($ USD)', factorLabel: 'USD sell factor (optional)', defaultFactor: 1, usesFx: false };
+      return window.ShelfKit.pricingProfile(source);
     }
 
     function storedFactor(code) {
@@ -1584,9 +1615,7 @@ notify pgrst, 'reload schema';</pre>
 
     /** Round sell $ up to the next $5 increment (130.01 → 135, 129.99 → 130, 130 → 130). */
     function ceilTo5(n) {
-      const x = Number(n);
-      if (!isFinite(x) || x <= 0) return 0;
-      return Math.ceil(x / 5 - 1e-9) * 5;
+      return window.ShelfKit.ceilTo5(n);
     }
 
     function buyFromListFx(list, fx) {
@@ -1906,8 +1935,8 @@ notify pgrst, 'reload schema';</pre>
       if (isFinite(factor) && factor > 0) persistFactor(p.code, factor);
       if (!(isFinite(factor) && factor > 0) && p.code === 'USD') factor = 1;
       let sellTxt = '';
-      if (isFinite(list) && list > 0 && isFinite(factor) && factor > 0) {
-        const usd = ceilTo5(list * factor);
+      const usd = window.ShelfKit.sellFromListFactor(list, factor);
+      if (usd != null) {
         sellEl.value = usd.toFixed(2);
         sellTxt = `${p.symbol}${list.toFixed(2)} × ${factor} → sell <strong>${money(usd)}</strong>.`;
       }
@@ -2100,9 +2129,15 @@ notify pgrst, 'reload schema';</pre>
 
     async function logPriceHistory(item, payload, note) {
       if (!supabaseClient || !hasPriceHistoryTable) return;
-      const buy = payload.buy_price != null ? Number(payload.buy_price) : (item && item.buy_price != null ? Number(item.buy_price) : null);
-      const sell = payload.sell_price != null ? Number(payload.sell_price) : (item && item.sell_price != null ? Number(item.sell_price) : null);
-      const list = payload.list_price != null ? Number(payload.list_price) : (item && item.list_price != null ? Number(item.list_price) : null);
+      const priceFrom = (key) => {
+        if (payload && Object.prototype.hasOwnProperty.call(payload, key)) {
+          return payload[key] == null || payload[key] === '' ? null : Number(payload[key]);
+        }
+        return item && item[key] != null ? Number(item[key]) : null;
+      };
+      const buy = priceFrom('buy_price');
+      const sell = priceFrom('sell_price');
+      const list = priceFrom('list_price');
       const prevBuy = item && item.buy_price != null ? Number(item.buy_price) : null;
       const prevSell = item && item.sell_price != null ? Number(item.sell_price) : null;
       const prevList = item && item.list_price != null ? Number(item.list_price) : null;
@@ -2254,7 +2289,9 @@ notify pgrst, 'reload schema';</pre>
             supabaseClient.from('inventory').select('barcode').limit(1),
             supabaseClient.from('inventory').select('exclude_from_valuation').limit(1),
             supabaseClient.from('inventory').select('list_price').limit(1),
-            supabaseClient.from('inventory').select('qty_used').limit(1)
+            supabaseClient.from('inventory').select('qty_used').limit(1),
+            supabaseClient.from('inventory').select('location').limit(1),
+            supabaseClient.from('inventory').select('vendor_part_number').limit(1)
           );
         }
         let results;
@@ -2277,11 +2314,25 @@ notify pgrst, 'reload schema';</pre>
           hasExcludeValueColumn = !missed(7);
           hasListPriceColumn = !missed(8);
           hasQtyUsedColumn = !missed(9);
+          hasLocationColumn = !missed(10);
+          hasVendorPartColumn = !missed(11);
+          syncVendorPartUi();
         }
       })();
       tablesProbePromise = run;
       return run;
     }
+
+    function syncVendorPartUi() {
+      const wrap = document.getElementById('item-vendor-wrap');
+      const hint = document.getElementById('vendor-part-hint');
+      if (wrap) wrap.hidden = !hasVendorPartColumn;
+      if (hint) hint.hidden = hasVendorPartColumn;
+    }
+    window.shopMarkVendorMissing = function () {
+      hasVendorPartColumn = false;
+      syncVendorPartUi();
+    };
 
     async function loadInventory() {
       if (!supabaseClient) {
@@ -2305,7 +2356,10 @@ notify pgrst, 'reload schema';</pre>
         hasExcludeValueColumn = Object.prototype.hasOwnProperty.call(row0, 'exclude_from_valuation');
         hasListPriceColumn = Object.prototype.hasOwnProperty.call(row0, 'list_price');
         hasQtyUsedColumn = Object.prototype.hasOwnProperty.call(row0, 'qty_used');
+        hasLocationColumn = Object.prototype.hasOwnProperty.call(row0, 'location');
+        hasVendorPartColumn = Object.prototype.hasOwnProperty.call(row0, 'vendor_part_number');
       }
+      syncVendorPartUi();
       inventoryLoaded = true;
       inventoryLoadFailed = false;
       renderAll();
@@ -2514,6 +2568,7 @@ notify pgrst, 'reload schema';</pre>
       renderTable();
       populateLabelSelect();
       applySettingsGate();
+      if (shopPanel === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves({ preserve: true });
     }
 
     function renderStats() {
@@ -2688,6 +2743,7 @@ notify pgrst, 'reload schema';</pre>
           <td class="inv-name">
             <div class="item-title">${escapeHtml(i.name)}</div>
             <div class="item-meta">${escapeHtml(i.part_number)}</div>
+            ${hasVendorPartColumn && i.vendor_part_number ? `<div class="item-meta">${escapeHtml(i.vendor_part_number)}</div>` : ''}
             ${meta.length ? `<div class="meta-line">${meta.join('')}</div>` : ''}
             ${i.location ? '<div class="item-meta">' + escapeHtml(i.location) + '</div>' : ''}
           </td>
@@ -3025,8 +3081,23 @@ notify pgrst, 'reload schema';</pre>
       const name = document.getElementById('item-name').value.trim();
       const partRaw = document.getElementById('item-barcode').value;
       const part_number = partRaw.trim().replace(/\s+/g, '');
-      const sell = readFormPrice(document.getElementById('item-sell-price').value);
-      const buy = readFormPrice(document.getElementById('item-buy-price').value);
+      const sellEl = document.getElementById('item-sell-price');
+      const buyEl = document.getElementById('item-buy-price');
+      const listEl = document.getElementById('item-list-price');
+      if (sellEl && sellEl.validity && sellEl.validity.badInput) {
+        showItemFormError('Sell price must be a number, 0 or more.');
+        return;
+      }
+      if (buyEl && buyEl.validity && buyEl.validity.badInput) {
+        showItemFormError('Buy price must be a number, 0 or more.');
+        return;
+      }
+      if (listEl && listEl.validity && listEl.validity.badInput) {
+        showItemFormError('List price must be a number, 0 or more.');
+        return;
+      }
+      const sell = readFormPrice(sellEl.value);
+      const buy = readFormPrice(buyEl.value);
       if (!sell.blank && sell.value < 0) {
         showItemFormError("Sell price can't be negative.");
         return;
@@ -3100,6 +3171,18 @@ notify pgrst, 'reload schema';</pre>
         updated_by: currentUser(),
         updated_at: new Date().toISOString()
       };
+      if (hasVendorPartColumn) {
+        const vendorRaw = document.getElementById('item-vendor-part');
+        const vendorTyped = vendorRaw ? vendorRaw.value : '';
+        const vendorNow = String(vendorTyped || '').trim() || null;
+        const vendorOpened = document.getElementById('edit-id').dataset.openVendor;
+        if (!id || vendorOpened == null || String(vendorTyped) !== String(vendorOpened)) payload.vendor_part_number = vendorNow;
+      }
+      if (id) {
+        const openedLoc = document.getElementById('edit-id').dataset.openLocation;
+        const locBox = document.getElementById('item-location').value;
+        if (openedLoc != null && locBox === openedLoc) delete payload.location;
+      }
       if (!hasCategoryColumn) delete payload.category;
       if (id || !hasQtyUsedColumn) delete payload.qty_used;
       if (id) delete payload.qty;
@@ -3118,6 +3201,16 @@ notify pgrst, 'reload schema';</pre>
       if (id) {
         // strip barcode if present so updates never change it
         delete payload.barcode;
+        const openedPn = String(document.getElementById('edit-id').dataset.openPart || '');
+        if (part_number !== openedPn) {
+          const clashRes = await supabaseClient.from('inventory')
+            .select('id,name').eq('part_number', part_number).neq('id', id).limit(1);
+          if (clashRes.error) { showItemFormError("Couldn't check the part #. Try again."); return; }
+          if (clashRes.data && clashRes.data.length) {
+            showItemFormError('Part # ' + part_number + ' is already used by ' + (clashRes.data[0].name || '') + '.');
+            return;
+          }
+        }
         ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
       } else {
         const { data: existing } = await supabaseClient.from('inventory').select('id').eq('part_number', part_number).maybeSingle();
@@ -3128,6 +3221,17 @@ notify pgrst, 'reload schema';</pre>
         if (error && /barcode/i.test(error.message || '')) {
           hasBarcodeColumn = false;
           delete payload.barcode;
+          const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+          error = retry.error;
+          insertedId = retry.data?.id;
+        }
+      }
+      if (error && (error.code === 'PGRST204' || error.code === '42703' || /vendor_part_number/i.test(error.message || ''))) {
+        hasVendorPartColumn = false;
+        syncVendorPartUi();
+        delete payload.vendor_part_number;
+        if (id) ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
+        else {
           const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
           error = retry.error;
           insertedId = retry.data?.id;
@@ -3241,7 +3345,7 @@ notify pgrst, 'reload schema';</pre>
       if (clearBtn) clearBtn.hidden = false;
       const findZone = document.getElementById('item-find-zone');
       if (findZone) findZone.hidden = true;
-      ['item-name','item-barcode','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes',
+      ['item-name','item-barcode','item-vendor-part','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-location','item-notes',
        'item-date-ordered','item-est-delivery','item-ordered-qty'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = '';
@@ -3274,12 +3378,17 @@ notify pgrst, 'reload schema';</pre>
       if (findZone) findZone.hidden = false;
       document.getElementById('item-name').value = item.name || '';
       document.getElementById('item-barcode').value = item.part_number || '';
+      const vendorEl = document.getElementById('item-vendor-part');
+      if (vendorEl) vendorEl.value = item.vendor_part_number || '';
       document.getElementById('item-qty').value = item.qty || 0;
       const usedEl = document.getElementById('item-qty-used');
       if (usedEl) usedEl.value = qtyUsedOf(item);
       const editEl = document.getElementById('edit-id');
       editEl.dataset.openQty = String(item.qty || 0);
       editEl.dataset.openUsed = String(qtyUsedOf(item));
+      editEl.dataset.openLocation = item.location || '';
+      editEl.dataset.openVendor = item.vendor_part_number || '';
+      editEl.dataset.openPart = item.part_number || '';
       document.getElementById('item-reorder').value = (item.reorder_level != null && item.reorder_level !== '') ? item.reorder_level : 0;
       document.getElementById('item-buy-price').value = item.buy_price ?? '';
       document.getElementById('item-sell-price').value = item.sell_price ?? '';
@@ -3295,6 +3404,7 @@ notify pgrst, 'reload schema';</pre>
       document.getElementById('item-sell-price').value = item.sell_price ?? '';
       if (item.list_price != null && item.sell_factor != null) applySellFromList();
       document.getElementById('item-location').value = item.location || '';
+      editEl.dataset.openLocation = document.getElementById('item-location').value;
       document.getElementById('item-notes').value = item.notes || '';
       document.getElementById('item-open-order').checked = !!item.open_order;
       document.getElementById('item-date-ordered').value = item.date_ordered || '';
@@ -3731,43 +3841,136 @@ notify pgrst, 'reload schema';</pre>
       }
     }
 
-    function populateLabelList() {
+    const labelTickIds = new Set();
+
+    function shelfFilterValue(item) {
+      const loc = String(item && item.location || '').trim();
+      return loc ? loc : '';
+    }
+
+    function labelVisibleParts() {
       const q = (document.getElementById('label-search')?.value || '').toLowerCase();
+      const shelf = document.getElementById('label-shelf')?.value || '';
+      return inventory.filter(i => {
+        if (q && !itemMatchesQuery(i, q)) return false;
+        if (!shelf) return true;
+        const loc = shelfFilterValue(i);
+        if (shelf === '__none__') return !loc;
+        return loc.toLowerCase() === shelf.toLowerCase();
+      });
+    }
+
+    function fillLabelShelfFilter() {
+      const sel = document.getElementById('label-shelf');
+      if (!sel) return;
+      const current = sel.value;
+      const codes = [];
+      const seen = new Set();
+      inventory.forEach(i => {
+        const loc = shelfFilterValue(i);
+        if (!loc) return;
+        const key = loc.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        codes.push(loc);
+      });
+      codes.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+      sel.innerHTML = '';
+      const all = document.createElement('option');
+      all.value = '';
+      all.textContent = 'All shelves';
+      sel.appendChild(all);
+      codes.forEach(code => {
+        const opt = document.createElement('option');
+        opt.value = code;
+        opt.textContent = code;
+        sel.appendChild(opt);
+      });
+      const none = document.createElement('option');
+      none.value = '__none__';
+      none.textContent = 'No shelf';
+      sel.appendChild(none);
+      if ([...sel.options].some(o => o.value === current)) sel.value = current;
+    }
+
+    function syncLabelSelectedLine() {
+      const line = document.getElementById('label-selected-count');
+      if (line) line.textContent = labelTickIds.size + ' selected';
+    }
+
+    function populateLabelList() {
+      fillLabelShelfFilter();
       const list = document.getElementById('label-checklist');
       if (!list) return;
-      const filtered = inventory.filter(i => !q || itemMatchesQuery(i, q));
+      const filtered = labelVisibleParts();
+      syncLabelSelectedLine();
       if (filtered.length === 0) {
         list.innerHTML = '<p style="color:var(--muted);padding:0.5rem;">No parts match.</p>';
         return;
       }
       list.innerHTML = filtered.map(i => `
         <label style="display:flex;align-items:flex-start;gap:0.5rem;padding:0.4rem 0.35rem;border-bottom:1px solid var(--border);cursor:pointer;font-size:0.85rem;">
-          <input type="checkbox" class="label-check" value="${i.id}" style="width:auto;margin:0.2rem 0 0 0;">
+          <input type="checkbox" class="label-check" value="${i.id}" style="width:auto;margin:0.2rem 0 0 0;"${labelTickIds.has(i.id) ? ' checked' : ''}>
           <span>
             <strong>${escapeHtml(i.name)}</strong><br>
             <code style="font-size:0.75rem;color:var(--muted)">${escapeHtml(i.part_number)}</code>
           </span>
         </label>
       `).join('');
+      list.querySelectorAll('.label-check').forEach(box => {
+        box.addEventListener('change', () => {
+          if (box.checked) labelTickIds.add(box.value);
+          else labelTickIds.delete(box.value);
+          syncLabelSelectedLine();
+        });
+      });
     }
 
     // keep old name so existing calls still work
     function populateLabelSelect() { populateLabelList(); }
 
     function selectAllLabels(checked) {
-      document.querySelectorAll('.label-check').forEach(cb => cb.checked = checked);
+      if (!checked) {
+        labelTickIds.clear();
+        document.querySelectorAll('.label-check').forEach(cb => { cb.checked = false; });
+        syncLabelSelectedLine();
+        return;
+      }
+      document.querySelectorAll('.label-check').forEach(cb => {
+        cb.checked = true;
+        labelTickIds.add(cb.value);
+      });
+      syncLabelSelectedLine();
     }
+
+    window.shopPrintShelfLabels = function (code, ids) {
+      labelTickIds.clear();
+      (ids || []).forEach(id => labelTickIds.add(id));
+      showPanel('labels');
+      const sel = document.getElementById('label-shelf');
+      if (sel) {
+        fillLabelShelfFilter();
+        sel.value = code;
+      }
+      populateLabelList();
+      generateBatchLabels();
+    };
 
     /** Last generated label payload for print windows (avoids re-selecting). */
     let lastLabelItems = [];
 
     function generateBatchLabels() {
-      const checked = [...document.querySelectorAll('.label-check:checked')].map(cb => cb.value);
+      document.querySelectorAll('.label-check:checked').forEach(cb => labelTickIds.add(cb.value));
+      const checked = [...labelTickIds];
       if (checked.length === 0) {
         showStatus('Select at least one part', 'error');
         return;
       }
-      const items = checked.map(id => inventory.find(i => i.id === id)).filter(Boolean);
+      const items = checked.map(id => inventory.find(i => i.id === id)).filter(Boolean)
+        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+      const visible = new Set(labelVisibleParts().map(i => i.id));
+      const hidden = items.filter(i => !visible.has(i.id)).length;
+      syncLabelSelectedLine();
       lastLabelItems = items.map(i => ({
         id: i.id,
         name: i.name,
@@ -3777,7 +3980,8 @@ notify pgrst, 'reload schema';</pre>
       }));
       const preview = document.getElementById('batch-label-preview');
       const card = document.getElementById('batch-preview-card');
-      document.getElementById('batch-count').textContent = `(${items.length} label${items.length > 1 ? 's' : ''})`;
+      document.getElementById('batch-count').textContent = `(${items.length} label${items.length > 1 ? 's' : ''})`
+        + (hidden ? ' · ' + items.length + ' selected, ' + hidden + ' not shown by the filter' : '');
 
       // Actual-size DK-1201 mock. Use <img> PNG (same as print) so canvas pixel size cannot spill out.
       // Geometry: 3.5" × 1.1", pad 0.06, QR 0.95", gap 0.06 → text column ~2.37".
@@ -4338,6 +4542,7 @@ notify pgrst, 'reload schema';</pre>
     }
 
     async function enterShop() {
+      for (let i = 0; i < 50 && !window.ShelfKit; i++) await new Promise(r => setTimeout(r, 20));
       document.body.classList.remove('auth-locked');
       const form = document.getElementById('login-form');
       if (form) {
@@ -4397,8 +4602,15 @@ notify pgrst, 'reload schema';</pre>
       toCents,
       currentUser,
       requireUser,
-      updateUserUI
+      updateUserUI,
+      get hasLocationColumn() { return hasLocationColumn; },
+      get hasVendorPartColumn() { return hasVendorPartColumn; }
     };
+    window.shopLoadInventory = loadInventory;
+    window.shopCommitQty = commitQtyOnServer;
+    window.shopLogPrice = logPriceHistory;
+    window.shopLogAdjustment = logAdjustment;
+    window.currentPanelName = currentPanelName;
     if (window.InmarAuth) {
       InmarAuth.bindLoginForm(() => { enterShop(); });
       InmarAuth.restore().then((ok) => { if (ok) enterShop(); else lockShop(); }).catch(() => { lockShop(); });

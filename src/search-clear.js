@@ -10,7 +10,8 @@ const NAMES = {
   "po-search": "po-part-lookup",
   "po-picker-q": "po-link-lookup",
   "quote-part-search": "quote-part-lookup",
-  "quotes-search": "quote-list-lookup"
+  "quotes-search": "quote-list-lookup",
+  "shelf-add-search": "shelf-add-lookup"
 };
 
 const SUGGEST = {

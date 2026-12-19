@@ -1,0 +1,773 @@
+// Shelf grouping, shelf-card checks, and the Shelves screen.
+// Stock changes go through shop_commit_qty. This file never writes qty.
+
+export const DEFAULT_GBP_SELL_FACTOR = 2.585;
+export const SHELF_CODE_MAX = 40;
+export const VENDOR_PART_MAX = 60;
+export const NAME_MAX = 120;
+export const PART_MAX = 40;
+
+export function shelfKey(value) {
+  return String(value == null ? "" : value).trim().toLowerCase();
+}
+
+export function shelfText(value) {
+  const t = String(value == null ? "" : value).trim();
+  return t ? t : null;
+}
+
+export function naturalShelfCompare(a, b) {
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function canonicalShelf(typed, items) {
+  const t = String(typed == null ? "" : typed).trim();
+  if (!t) return "";
+  const key = t.toLowerCase();
+  const list = items || [];
+  for (let i = 0; i < list.length; i++) {
+    const loc = shelfText(list[i] && list[i].location);
+    if (loc && loc.toLowerCase() === key) return loc;
+  }
+  return t;
+}
+
+export function shelfCodeProblem(typed) {
+  const t = String(typed == null ? "" : typed).trim();
+  if (!t) return "Enter a shelf code.";
+  if (t.length > SHELF_CODE_MAX) return "Shelf code must be 40 characters or fewer.";
+  return "";
+}
+
+export function groupShelves(items) {
+  const map = new Map();
+  let none = 0;
+  (items || []).forEach(item => {
+    const loc = shelfText(item && item.location);
+    if (!loc) { none++; return; }
+    const key = loc.toLowerCase();
+    const hit = map.get(key);
+    if (hit) hit.count++;
+    else map.set(key, { code: loc, count: 1 });
+  });
+  const shelves = [...map.values()].sort((a, b) => naturalShelfCompare(a.code, b.code));
+  return { shelves, none };
+}
+
+export function partsOnShelf(items, code) {
+  const key = shelfKey(code);
+  if (!key) return [];
+  return (items || []).filter(item => shelfKey(item && item.location) === key);
+}
+
+export function partsWithNoShelf(items) {
+  return (items || []).filter(item => !shelfText(item && item.location));
+}
+
+export function ceilTo5(n) {
+  const x = Number(n);
+  if (!isFinite(x) || x <= 0) return 0;
+  return Math.ceil(x / 5 - 1e-9) * 5;
+}
+
+export function sellFromListFactor(list, factor) {
+  const l = Number(list), f = Number(factor);
+  if (!(isFinite(l) && l > 0 && isFinite(f) && f > 0)) return null;
+  return ceilTo5(l * f);
+}
+
+export function pricingProfile(source) {
+  const s = String(source || "").trim().toLowerCase();
+  if (s === "wynn" || s.startsWith("wynn ") || s === "hepworth") {
+    return { code: "GBP", symbol: "£", label: "List price (£ GBP)", factorLabel: "GBP → sell factor", defaultFactor: DEFAULT_GBP_SELL_FACTOR, usesFx: true };
+  }
+  if (s === "ffs" || s.includes("fluid")) {
+    return { code: "EUR", symbol: "€", label: "List price (€ EUR)", factorLabel: "EUR → sell factor", defaultFactor: null, usesFx: true };
+  }
+  if (s === "alu" || s.startsWith("alu ")) {
+    return { code: "NOK", symbol: "kr", label: "List price (kr NOK)", factorLabel: "NOK → sell factor", defaultFactor: null, usesFx: true };
+  }
+  return { code: "USD", symbol: "$", label: "List price ($ USD)", factorLabel: "USD sell factor (optional)", defaultFactor: 1, usesFx: false };
+}
+
+export function cardSellFactor(item) {
+  const saved = Number(item && item.sell_factor);
+  if (isFinite(saved) && saved > 0) return saved;
+  const profile = pricingProfile(item && item.source);
+  return profile.defaultFactor != null ? profile.defaultFactor : null;
+}
+
+export function parseShelfPrice(raw, kind) {
+  const label = kind === "list" ? "List" : "Sell";
+  let t = String(raw == null ? "" : raw).trim();
+  if (t.startsWith("$")) t = t.slice(1).trim();
+  if (t === "") return { blank: true, value: null };
+  if (/^-\d/.test(t) || t === "-") {
+    return { error: label === "List" ? "List price can't be negative." : "Sell price can't be negative." };
+  }
+  if (!/^\d+(\.\d+)?$|^\.\d+$/.test(t)) {
+    return { error: label + " price must be a number, 0 or more." };
+  }
+  return { blank: false, value: Number(t) };
+}
+
+export function parseShelfCount(raw) {
+  const t = String(raw == null ? "" : raw).trim();
+  if (!/^\d+$/.test(t)) return { error: "Count must be a whole number, 0 or more." };
+  return { value: Number(t) };
+}
+
+export function trimVendorPart(raw) {
+  const t = String(raw == null ? "" : raw).trim();
+  return t ? t : null;
+}
+
+export function vendorPartProblem(raw) {
+  const t = String(raw == null ? "" : raw).trim();
+  if (t.length > VENDOR_PART_MAX) return "Vendor part # must be 60 characters or fewer.";
+  return "";
+}
+
+export function priceNumber(value) {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  return isFinite(n) ? n : null;
+}
+
+export function samePrice(a, b) {
+  const na = priceNumber(a);
+  const nb = priceNumber(b);
+  if (na == null && nb == null) return true;
+  if (na == null || nb == null) return false;
+  return na === nb;
+}
+
+export function sameText(a, b) {
+  return String(a == null ? "" : a) === String(b == null ? "" : b);
+}
+
+export function missingVendorColumn(error) {
+  if (!error) return false;
+  const code = String(error.code || "");
+  if (code === "PGRST204" || code === "42703") return true;
+  return /vendor_part_number/i.test(String(error.message || ""));
+}
+
+export function labelTickState() {
+  return { ids: new Set() };
+}
+
+export function tickVisible(state, ids) {
+  (ids || []).forEach(id => { if (id) state.ids.add(String(id)); });
+  return state;
+}
+
+export function clearTicks(state) {
+  state.ids.clear();
+  return state;
+}
+
+export function generateTickIds(state, visibleCheckedIds) {
+  (visibleCheckedIds || []).forEach(id => { if (id) state.ids.add(String(id)); });
+  return [...state.ids];
+}
+
+export function hiddenTickCount(selectedIds, visibleIds) {
+  const vis = new Set((visibleIds || []).map(String));
+  return (selectedIds || []).filter(id => !vis.has(String(id))).length;
+}
+
+function shop() {
+  return window.InmarShop || {};
+}
+
+function inventoryRows() {
+  return shop().inventory || [];
+}
+
+function el(tag, attrs, text) {
+  const node = document.createElement(tag);
+  if (attrs) {
+    Object.keys(attrs).forEach(key => {
+      if (key === "className") node.className = attrs[key];
+      else if (key === "text") node.textContent = attrs[key];
+      else node.setAttribute(key, attrs[key]);
+    });
+  }
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+const state = {
+  open: null,
+  noneView: false,
+  addQuery: "",
+  addTicks: new Set(),
+  drafts: new Map(),
+  shown: new Map()
+};
+
+export function shelfScreenDirty() {
+  if (shopPanelName() !== "shelves") return false;
+  let dirty = false;
+  state.drafts.forEach((draft, id) => {
+    const shown = state.shown.get(id);
+    if (!shown) return;
+    if (!sameDraft(draft, shown)) dirty = true;
+  });
+  return dirty;
+}
+
+export function discardShelfDrafts() {
+  state.drafts = new Map();
+  state.addTicks = new Set();
+}
+
+function shopPanelName() {
+  return typeof window.currentPanelName === "function" ? window.currentPanelName() : "";
+}
+
+function sameDraft(a, b) {
+  return sameText(a.name, b.name) && sameText(a.part, b.part) && sameText(a.vendor, b.vendor)
+    && sameText(a.list, b.list) && sameText(a.sell, b.sell) && sameText(a.count, b.count) && sameText(a.notes, b.notes);
+}
+
+function moneyText(value) {
+  if (value == null || value === "") return "";
+  const n = Number(value);
+  return isFinite(n) ? n.toFixed(2) : String(value);
+}
+
+function snapshotFromItem(item) {
+  return {
+    name: item.name || "",
+    part: item.part_number || "",
+    vendor: item.vendor_part_number || "",
+    list: item.list_price == null ? "" : String(item.list_price),
+    sell: item.sell_price == null ? "" : String(item.sell_price),
+    count: String(item.qty || 0),
+    notes: item.notes || "",
+    listPrice: item.list_price == null ? null : item.list_price,
+    sellPrice: item.sell_price == null ? null : item.sell_price,
+    qty: item.qty || 0
+  };
+}
+
+function readCard(card) {
+  return {
+    name: card.querySelector("[data-f=name]").value,
+    part: card.querySelector("[data-f=part]").value,
+    vendor: card.querySelector("[data-f=vendor]") ? card.querySelector("[data-f=vendor]").value : "",
+    list: card.querySelector("[data-f=list]").value,
+    sell: card.querySelector("[data-f=sell]").value,
+    count: card.querySelector("[data-f=count]").value,
+    notes: card.querySelector("[data-f=notes]").value
+  };
+}
+
+function markUnsaved(card) {
+  const id = card.getAttribute("data-id");
+  const shown = state.shown.get(id);
+  const draft = readCard(card);
+  state.drafts.set(id, draft);
+  const mark = card.querySelector(".shelf-unsaved");
+  if (mark) mark.hidden = !shown || sameDraft(draft, shown);
+}
+
+function hasLocation() {
+  return shop().hasLocationColumn !== false;
+}
+
+function hasVendor() {
+  return shop().hasVendorPartColumn !== false;
+}
+
+export function renderShelves(opts) {
+  const root = document.getElementById("shelves-root");
+  if (!root) return;
+  const preserve = !!(opts && opts.preserve);
+  if (!preserve) {
+    const st = history.state || {};
+    if (st.panel === "shelves" && st.shelf) {
+      state.open = st.shelf;
+      state.noneView = st.shelf === "__none__";
+    } else if (st.panel === "shelves" && !st.shelf) {
+      state.open = null;
+      state.noneView = false;
+    }
+  } else {
+    root.querySelectorAll(".shelf-card").forEach(card => {
+      state.drafts.set(card.getAttribute("data-id"), readCard(card));
+    });
+    const search = document.getElementById("shelf-add-search");
+    if (search) state.addQuery = search.value;
+    root.querySelectorAll(".shelf-add-tick").forEach(box => {
+      if (box.checked) state.addTicks.add(box.value);
+      else state.addTicks.delete(box.value);
+    });
+  }
+  root.replaceChildren();
+  if (!hasLocation()) {
+    root.appendChild(el("p", { className: "hint", text: "Shelf field missing. Tell Kyle." }));
+    return;
+  }
+  if (!state.open && !state.noneView) renderShelfList(root);
+  else renderShelfDetail(root);
+}
+
+function renderShelfList(root) {
+  const card = el("div", { className: "card" });
+  card.appendChild(el("h2", { text: "Shelves" }));
+  const grouped = groupShelves(inventoryRows());
+  grouped.shelves.forEach(shelf => {
+    const btn = el("button", { type: "button", className: "secondary tap shelf-row" });
+    btn.textContent = shelf.code + " (" + shelf.count + ")";
+    btn.addEventListener("click", () => openShelf(shelf.code));
+    card.appendChild(btn);
+  });
+  const none = el("button", { type: "button", className: "secondary tap shelf-row" });
+  none.textContent = "No shelf yet (" + grouped.none + ")";
+  none.addEventListener("click", () => openShelf("__none__"));
+  card.appendChild(none);
+  const label = el("label", { for: "shelf-code", text: "New shelf code" });
+  const input = el("input", { id: "shelf-code", type: "text", maxlength: "40", autocomplete: "off" });
+  input.placeholder = "e.g. A1-03";
+  const hint = el("p", { className: "hint", text: "e.g. A1-03" });
+  const openBtn = el("button", { type: "button", className: "tap", text: "Open shelf" });
+  openBtn.addEventListener("click", () => {
+    const problem = shelfCodeProblem(input.value);
+    if (problem) { shop().showStatus(problem, "error"); return; }
+    const code = canonicalShelf(input.value, inventoryRows());
+    openShelf(code);
+  });
+  card.appendChild(label);
+  card.appendChild(input);
+  card.appendChild(hint);
+  card.appendChild(openBtn);
+  root.appendChild(card);
+}
+
+function openShelf(code) {
+  if (shelfScreenDirty() && !confirm("Leave without saving? Your changes will be lost.")) return;
+  state.open = code === "__none__" ? null : code;
+  state.noneView = code === "__none__";
+  state.addQuery = "";
+  state.addTicks = new Set();
+  state.drafts = new Map();
+  const st = history.state || {};
+  const next = { panel: "shelves", depth: (st.depth || 0) + 1, shelf: code };
+  history.pushState(next, "", window.viewUrl ? window.viewUrl("shelves") : location.href);
+  if (typeof window.noteShopHistory === "function") window.noteShopHistory(next);
+  renderShelves({ preserve: false });
+}
+
+function renderShelfDetail(root) {
+  const code = state.noneView ? null : state.open;
+  const title = state.noneView ? "No shelf yet" : code;
+  const parts = state.noneView ? partsWithNoShelf(inventoryRows()) : partsOnShelf(inventoryRows(), code);
+  const card = el("div", { className: "card" });
+  const heading = el("h2");
+  heading.textContent = title;
+  card.appendChild(heading);
+  if (!hasVendor()) card.appendChild(el("p", { className: "hint", text: "Vendor part # needs the sg1_vendor_part_number SQL step." }));
+  if (!state.noneView) {
+    const printBtn = el("button", { type: "button", className: "tap", id: "shelf-print-btn" });
+    printBtn.textContent = "Print labels for this shelf (" + parts.length + ")";
+    printBtn.addEventListener("click", () => printThisShelf(code, parts));
+    card.appendChild(printBtn);
+    card.appendChild(addPartsBlock(code));
+  }
+  root.appendChild(card);
+  parts.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))).forEach(item => {
+    root.appendChild(shelfCard(item, code));
+  });
+  if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? "Every part has a shelf." : "No parts on this shelf yet." }));
+}
+
+function addPartsBlock(code) {
+  const wrap = el("div", { className: "shelf-add" });
+  const label = el("label", { for: "shelf-add-search", text: "Add parts" });
+  const input = el("input", {
+    id: "shelf-add-search",
+    type: "search",
+    name: "shelf-add-lookup",
+    autocomplete: "off",
+    autocorrect: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    enterkeyhint: "search"
+  });
+  input.value = state.addQuery;
+  const results = el("div", { id: "shelf-add-results" });
+  const addBtn = el("button", { type: "button", className: "tap", id: "shelf-add-btn" });
+  const paint = () => {
+    state.addQuery = input.value;
+    paintAddResults(results, code, addBtn);
+  };
+  input.addEventListener("input", paint);
+  wrap.appendChild(label);
+  wrap.appendChild(input);
+  wrap.appendChild(results);
+  wrap.appendChild(addBtn);
+  paintAddResults(results, code, addBtn);
+  return wrap;
+}
+
+function addMatches(query) {
+  const q = String(query || "").trim();
+  if (!q) return [];
+  const ql = q.toLowerCase();
+  return inventoryRows().filter(item => {
+    if (typeof window.itemMatchesQuery === "function" && window.itemMatchesQuery(item, q)) return true;
+    return (item.source || "").toLowerCase().includes(ql)
+      || (item.category || "").toLowerCase().includes(ql)
+      || (item.location || "").toLowerCase().includes(ql)
+      || (item.notes || "").toLowerCase().includes(ql);
+  });
+}
+
+function paintAddResults(results, code, addBtn) {
+  results.replaceChildren();
+  const matches = addMatches(state.addQuery);
+  matches.forEach(item => {
+    const onThis = shelfKey(item.location) === shelfKey(code);
+    const row = el("label", { className: "shelf-add-row" + (onThis ? " on-shelf" : "") });
+    const box = el("input", { type: "checkbox", className: "shelf-add-tick", value: item.id });
+    if (onThis) {
+      box.checked = true;
+      box.disabled = true;
+    } else if (state.addTicks.has(item.id)) box.checked = true;
+    box.addEventListener("change", () => {
+      if (box.checked) state.addTicks.add(item.id);
+      else state.addTicks.delete(item.id);
+      updateAddButton(addBtn, code);
+    });
+    const text = el("span", { className: "shelf-add-text" });
+    const name = el("strong");
+    name.textContent = item.name || "";
+    const pn = el("span", { className: "item-meta" });
+    pn.textContent = item.part_number || "";
+    text.appendChild(name);
+    text.appendChild(pn);
+    if (hasVendor() && item.vendor_part_number) {
+      const vp = el("span", { className: "item-meta" });
+      vp.textContent = item.vendor_part_number;
+      text.appendChild(vp);
+    }
+    const shelf = shelfText(item.location);
+    if (onThis) text.appendChild(el("span", { className: "item-meta", text: "on this shelf" }));
+    else if (shelf) text.appendChild(el("span", { className: "item-meta", text: "on " + shelf }));
+    row.appendChild(box);
+    row.appendChild(text);
+    results.appendChild(row);
+  });
+  updateAddButton(addBtn, code);
+}
+
+function selectedAddIds(code) {
+  return [...state.addTicks].filter(id => {
+    const item = inventoryRows().find(row => row.id === id);
+    return item && shelfKey(item.location) !== shelfKey(code);
+  });
+}
+
+function updateAddButton(addBtn, code) {
+  const n = selectedAddIds(code).length;
+  addBtn.textContent = "Add selected to " + code + " (" + n + ")";
+  addBtn.onclick = () => addSelected(code);
+}
+
+async function addSelected(code) {
+  if (!shop().requireUser || !shop().requireUser("changing shelves")) return;
+  const ids = selectedAddIds(code);
+  if (!ids.length) { shop().showStatus("Tick at least one part", "error"); return; }
+  const client = shop().supabaseClient;
+  if (!client) return;
+  const { data, error } = await client.from("inventory").select("id,location").in("id", ids);
+  if (error || !data) { shop().showStatus("Couldn't check the shelf. Try again.", "error"); return; }
+  const moving = data.filter(row => {
+    const loc = shelfText(row.location);
+    return loc && shelfKey(loc) !== shelfKey(code);
+  });
+  if (moving.length) {
+    const ok = await askMove(moving.length, code);
+    if (!ok) return;
+  }
+  const spelling = canonicalShelf(code, inventoryRows()) || code;
+  const payload = { location: spelling, updated_by: shop().currentUser(), updated_at: new Date().toISOString() };
+  const wrote = await client.from("inventory").update(payload).in("id", ids);
+  if (wrote.error) { shop().showStatus(shop().plainDbError(wrote.error, "save"), "error"); return; }
+  if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  renderShelves({ preserve: true });
+}
+
+function shelfCard(item, code) {
+  const card = el("div", { className: "card shelf-card", "data-id": item.id });
+  const fresh = snapshotFromItem(item);
+  const prev = state.shown.get(item.id);
+  const held = state.drafts.get(item.id);
+  const dirty = !!(prev && held && !sameDraft(held, prev));
+  if (!dirty) state.shown.set(item.id, fresh);
+  const shown = state.shown.get(item.id) || fresh;
+  const draft = dirty ? held : fresh;
+  const unsaved = el("p", { className: "shelf-unsaved hint", text: "Unsaved" });
+  unsaved.hidden = sameDraft(draft, shown);
+  card.appendChild(unsaved);
+
+  card.appendChild(field("Name", "name", draft.name, { maxlength: "120" }));
+  const nameHint = el("p", { className: "hint shelf-name-hint", text: "Keep names ≤ 32 characters so the label stays large." });
+  nameHint.hidden = String(draft.name || "").length <= 32;
+  card.appendChild(nameHint);
+  card.appendChild(field("Part #", "part", draft.part, { maxlength: "40" }));
+  if (hasVendor()) {
+    card.appendChild(field("Vendor part #", "vendor", draft.vendor, { maxlength: "60" }));
+    card.appendChild(el("p", { className: "hint", text: "Vendor's number. Not printed on labels." }));
+  }
+  const prices = el("div", { className: "shelf-prices" });
+  const profile = pricingProfile(item.source);
+  prices.appendChild(priceField(profile.label, "list", draft.list));
+  prices.appendChild(priceField("Sell price ($)", "sell", draft.sell));
+  card.appendChild(prices);
+  const factor = cardSellFactor(item);
+  if (factor != null) {
+    const line = el("p", { className: "hint shelf-factor" });
+    line.textContent = "Sell = list × " + factor + ", up to $5.";
+    card.appendChild(line);
+  }
+  card.appendChild(field("Count", "count", draft.count, { inputmode: "numeric" }));
+  const notesLab = el("label", { text: "Notes" });
+  const notes = el("textarea", { "data-f": "notes", rows: "2" });
+  notes.value = draft.notes || "";
+  card.appendChild(notesLab);
+  card.appendChild(notes);
+
+  card.querySelectorAll("input, textarea").forEach(input => {
+    input.addEventListener("input", () => {
+      if (input.getAttribute("data-f") === "name") nameHint.hidden = input.value.length <= 32;
+      if (input.getAttribute("data-f") === "list") recalcSell(card, item);
+      markUnsaved(card);
+    });
+  });
+
+  const save = el("button", { type: "button", className: "tap", text: "Save" });
+  save.addEventListener("click", () => saveShelfCard(card, item));
+  const edit = el("button", { type: "button", className: "secondary tap", text: "Edit part" });
+  edit.addEventListener("click", () => { if (typeof window.editItem === "function") window.editItem(item.id); });
+  card.appendChild(save);
+  card.appendChild(edit);
+  if (!state.noneView) {
+    const remove = el("button", { type: "button", className: "secondary tap", text: "Remove from shelf" });
+    remove.addEventListener("click", () => removeFromShelf(item, code));
+    card.appendChild(remove);
+  }
+  const saved = el("p", { className: "hint shelf-saved", text: "Saved" });
+  saved.hidden = true;
+  card.appendChild(saved);
+  return card;
+}
+
+function field(label, key, value, attrs) {
+  const wrap = el("div");
+  wrap.appendChild(el("label", { text: label }));
+  const input = el("input", Object.assign({ type: "text", "data-f": key }, attrs || {}));
+  input.value = value == null ? "" : value;
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function priceField(label, key, value) {
+  const wrap = el("div", { className: "shelf-price" });
+  const lab = el("label");
+  lab.textContent = label;
+  const input = el("input", { type: "text", inputmode: "decimal", "data-f": key });
+  input.value = value == null ? "" : value;
+  wrap.appendChild(lab);
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function recalcSell(card, item) {
+  const listRaw = card.querySelector("[data-f=list]").value;
+  const parsed = parseShelfPrice(listRaw, "list");
+  if (parsed.blank || parsed.error || !(parsed.value > 0)) return;
+  const factor = cardSellFactor(item);
+  if (factor == null) return;
+  const sell = sellFromListFactor(parsed.value, factor);
+  if (sell == null) return;
+  card.querySelector("[data-f=sell]").value = sell.toFixed(2);
+}
+
+async function removeFromShelf(item, code) {
+  if (!shop().requireUser || !shop().requireUser("changing shelves")) return;
+  if (!confirm("Remove " + (item.name || "") + " from " + code + "?")) return;
+  const client = shop().supabaseClient;
+  const payload = { location: null, updated_by: shop().currentUser(), updated_at: new Date().toISOString() };
+  const { error } = await client.from("inventory").update(payload).eq("id", item.id);
+  if (error) { shop().showStatus(shop().plainDbError(error, "save"), "error"); return; }
+  state.drafts.delete(item.id);
+  if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  renderShelves({ preserve: true });
+}
+
+function askMove(count, code) {
+  return new Promise(resolve => {
+    const root = document.getElementById("shelves-root");
+    const old = document.getElementById("shelf-move-ask");
+    if (old) old.remove();
+    const box = el("div", { className: "card shelf-ask", id: "shelf-move-ask" });
+    const text = el("p");
+    text.textContent = count + " of these are on another shelf. Move them to " + code + "?";
+    const move = el("button", { type: "button", className: "tap", text: "Move" });
+    const cancel = el("button", { type: "button", className: "secondary tap", text: "Cancel" });
+    const finish = ok => { box.remove(); resolve(ok); };
+    move.addEventListener("click", () => finish(true));
+    cancel.addEventListener("click", () => finish(false));
+    box.appendChild(text);
+    box.appendChild(move);
+    box.appendChild(cancel);
+    if (root) root.insertBefore(box, root.firstChild);
+    else document.body.appendChild(box);
+    move.focus();
+  });
+}
+
+function cardError(card, msg) {
+  let err = card.querySelector(".shelf-card-error");
+  if (!err) {
+    err = el("p", { className: "status error shelf-card-error" });
+    card.appendChild(err);
+  }
+  err.textContent = msg;
+  shop().showStatus(msg, "error");
+}
+
+async function saveShelfCard(card, item) {
+  if (!shop().requireUser || !shop().requireUser("saving parts")) return;
+  const draft = readCard(card);
+  const shown = state.shown.get(item.id) || snapshotFromItem(item);
+  if (sameDraft(draft, shown)) return;
+
+  const name = String(draft.name || "").trim();
+  const partRaw = String(draft.part || "");
+  let part = partRaw.trim().replace(/\s+/g, "");
+  if (!name) { cardError(card, "Name is required."); return; }
+  if (name.length > NAME_MAX) { cardError(card, "Name must be 120 characters or fewer."); return; }
+  if (!part) { cardError(card, "Part # is required."); return; }
+  if (part.length > PART_MAX) { cardError(card, "Part # must be 40 characters or fewer."); return; }
+  if (/\s/.test(partRaw)) {
+    if (!confirm('Part # can\'t have spaces. Save it as "' + part + '"?')) return;
+  }
+  const vendorProblem = hasVendor() ? vendorPartProblem(draft.vendor) : "";
+  if (vendorProblem) { cardError(card, vendorProblem); return; }
+  const list = parseShelfPrice(draft.list, "list");
+  if (list.error) { cardError(card, list.error); return; }
+  const sell = parseShelfPrice(draft.sell, "sell");
+  if (sell.error) { cardError(card, sell.error); return; }
+  const count = parseShelfCount(draft.count);
+  if (count.error) { cardError(card, count.error); return; }
+
+  const client = shop().supabaseClient;
+  const cols = "id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency" + (hasVendor() ? ",vendor_part_number" : "");
+  let liveRes = await client.from("inventory").select(cols).eq("id", item.id).maybeSingle();
+  if (liveRes.error && hasVendor() && missingVendorColumn(liveRes.error)) {
+    if (typeof window.shopMarkVendorMissing === "function") window.shopMarkVendorMissing();
+    liveRes = await client.from("inventory").select("id,name,part_number,list_price,sell_price,notes,qty,location,source,sell_factor,buy_price,list_currency").eq("id", item.id).maybeSingle();
+  }
+  if (liveRes.error || !liveRes.data) { cardError(card, "Couldn't load — try again."); return; }
+  const live = liveRes.data;
+  const vendorShown = hasVendor() ? (shown.vendor || "") : "";
+  const vendorLive = hasVendor() ? (live.vendor_part_number || "") : "";
+  if (!sameText(live.name || "", shown.name) || !sameText(live.part_number || "", shown.part)
+    || (hasVendor() && !sameText(vendorLive, vendorShown))
+    || !samePrice(live.list_price, shown.listPrice) || !samePrice(live.sell_price, shown.sellPrice)
+    || !sameText(live.notes || "", shown.notes)) {
+    cardError(card, "This part was changed on another phone. Reopen it.");
+    return;
+  }
+
+  if (part !== String(shown.part || "").trim().replace(/\s+/g, "")) {
+    const clash = await client.from("inventory").select("id,name").eq("part_number", part).neq("id", item.id).limit(1);
+    if (clash.error) { cardError(card, "Couldn't check the part #. Try again."); return; }
+    if (clash.data && clash.data.length) {
+      cardError(card, "Part # " + part + " is already used by " + (clash.data[0].name || "") + ".");
+      return;
+    }
+  }
+
+  const payload = { updated_by: shop().currentUser(), updated_at: new Date().toISOString() };
+  let detailsChanged = false;
+  if (name !== (live.name || "")) { payload.name = name; detailsChanged = true; }
+  if (part !== (live.part_number || "")) { payload.part_number = part; detailsChanged = true; }
+  const vendor = hasVendor() ? trimVendorPart(draft.vendor) : null;
+  if (hasVendor() && (vendor || "") !== (live.vendor_part_number || "")) { payload.vendor_part_number = vendor; detailsChanged = true; }
+  const listSaved = list.blank ? null : list.value;
+  const sellSaved = sell.blank ? null : (shop().toCents ? shop().toCents(sell.value) : sell.value);
+  const listChanged = !samePrice(listSaved, live.list_price);
+  const sellChanged = !samePrice(sellSaved, live.sell_price);
+  if (listChanged) payload.list_price = listSaved;
+  if (sellChanged) payload.sell_price = sellSaved;
+  const notes = String(draft.notes || "").trim() || null;
+  if ((notes || "") !== (live.notes || "")) { payload.notes = notes; detailsChanged = true; }
+
+  const detailKeys = Object.keys(payload).filter(k => k !== "updated_by" && k !== "updated_at");
+  if (detailKeys.length) {
+    let wrote = await client.from("inventory").update(payload).eq("id", item.id);
+    if (wrote.error && payload.vendor_part_number !== undefined && missingVendorColumn(wrote.error)) {
+      if (typeof window.shopMarkVendorMissing === "function") window.shopMarkVendorMissing();
+      delete payload.vendor_part_number;
+      wrote = await client.from("inventory").update(payload).eq("id", item.id);
+    }
+    if (wrote.error) { cardError(card, shop().plainDbError(wrote.error, "save")); return; }
+  }
+
+  if (listChanged || sellChanged) {
+    await window.shopLogPrice(live, { list_price: listSaved, sell_price: sellSaved, list_currency: live.list_currency }, "Shelf edit");
+  }
+  if (detailsChanged) {
+    await window.shopLogAdjustment({
+      inventory_id: item.id,
+      part_number: part,
+      name: name,
+      action: "update",
+      qty_before: live.qty,
+      qty_after: live.qty,
+      details: "Part details updated (shelf)"
+    });
+  }
+
+  let countFailed = "";
+  if (count.value !== Number(shown.qty || 0)) {
+    const liveQtyRes = await client.from("inventory").select("qty").eq("id", item.id).maybeSingle();
+    if (liveQtyRes.error || !liveQtyRes.data) { cardError(card, "Couldn't check stock. Try again."); return; }
+    if (Number(liveQtyRes.data.qty || 0) !== Number(shown.qty || 0)) {
+      countFailed = "Stock changed since you opened this part. Reopen it.";
+    } else {
+      const res = await window.shopCommitQty({ id: item.id, action: "set", qty: count.value, condition: "new", details: "Shelf count" });
+      if (!res) countFailed = "Count was not saved.";
+    }
+  }
+
+  if (countFailed) {
+    const savedBit = detailKeys.length || listChanged || sellChanged ? name + " details saved. " : "";
+    cardError(card, savedBit + "Count was not saved. " + countFailed);
+    if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+    return;
+  }
+  state.drafts.delete(item.id);
+  if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  renderShelves({ preserve: true });
+  const again = document.querySelector('.shelf-card[data-id="' + item.id + '"] .shelf-saved');
+  if (again) again.hidden = false;
+  shop().showStatus("Saved", "success");
+}
+
+function printThisShelf(code, parts) {
+  if (typeof window.shopPrintShelfLabels === "function") window.shopPrintShelfLabels(code, parts.map(p => p.id));
+}
+
+export function installShelves() {
+  window.renderShelves = renderShelves;
+  window.shelfScreenDirty = shelfScreenDirty;
+  window.discardShelfDrafts = discardShelfDrafts;
+  window.openShelfCode = openShelf;
+}
