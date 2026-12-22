@@ -278,7 +278,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 
 ### Reports (inside More)
 1. **Inventory Valuation** (new qty × buy; used excluded)
-2. **Total inventory valuation** — one line per part. Column picker saved in `inv_valuation_report_columns`. Active / Inactive / both. Filter and sort by source, area, shelf. `*` = excluded from valuation, no buy price, or no new stock. Print uses the in-page sheet, landscape letter. Read-only. Vendor part # may show here; labels still never print it.
+2. **Total inventory valuation** — one line per part. Column picker saved in `inv_valuation_report_columns`; List price can be turned off, and a missing saved key defaults to on. Active / Inactive / both. Filter and sort by source, area, shelf. **Has stock, missing price** lists parts with stock and no buy price, notes whether list price is missing, and prints as Prices needed. `*` = excluded from valuation only. Print uses the in-page sheet, landscape letter. Read-only. Vendor part # may show here; labels still never print it.
 3. **Inventory Adjustment Report**
 4. **Price history**
 5. **Ending inventory (LIFO / FIFO)**
