@@ -31,11 +31,21 @@ const ui = {
   source: "",
   area: "",
   shelf: "",
-  sort: "name"
+  sort: "name",
+  missingPrice: false
 };
 
 export function defaultColumnIds() {
   return COLUMN_IDS.slice();
+}
+
+function columnOn(value) {
+  return !(value === false || value === "false" || value === 0 || value === "0");
+}
+
+function idsFromColumnMap(map) {
+  const ids = COLUMN_IDS.filter(id => columnOn(map[id]));
+  return ids.length ? ids : defaultColumnIds();
 }
 
 export function parseColumnPrefs(raw) {
@@ -45,16 +55,28 @@ export function parseColumnPrefs(raw) {
     try { parsed = JSON.parse(raw); }
     catch (e) { return defaultColumnIds(); }
   }
-  if (!Array.isArray(parsed)) return defaultColumnIds();
-  const ids = [];
-  parsed.forEach(id => {
-    if (COLUMN_IDS.includes(id) && !ids.includes(id)) ids.push(id);
-  });
-  return ids.length ? ids : defaultColumnIds();
+  if (Array.isArray(parsed)) {
+    const ids = [];
+    parsed.forEach(id => {
+      if (COLUMN_IDS.includes(id) && !ids.includes(id)) ids.push(id);
+    });
+    return ids.length ? ids : defaultColumnIds();
+  }
+  if (parsed && typeof parsed === "object") {
+    const map = {};
+    COLUMN_IDS.forEach(id => {
+      map[id] = Object.prototype.hasOwnProperty.call(parsed, id) ? parsed[id] : true;
+    });
+    return idsFromColumnMap(map);
+  }
+  return defaultColumnIds();
 }
 
 export function serializeColumnPrefs(ids) {
-  return JSON.stringify(parseColumnPrefs(ids));
+  const on = new Set(parseColumnPrefs(ids));
+  const map = {};
+  COLUMN_IDS.forEach(id => { map[id] = on.has(id); });
+  return JSON.stringify(map);
 }
 
 export function isExcludedFromValue(item) {
@@ -81,6 +103,32 @@ export function buyPriceOf(item) {
   return Number(item && item.buy_price) || 0;
 }
 
+export function stockQtyOf(item) {
+  return newQtyOf(item) + usedQtyOf(item);
+}
+
+export function hasStock(item) {
+  return stockQtyOf(item) > 0;
+}
+
+export function missingBuyPrice(item) {
+  return !(Number(item && item.buy_price) > 0);
+}
+
+export function missingListPrice(item) {
+  if (!item || item.list_price == null || item.list_price === "") return true;
+  const n = Number(item.list_price);
+  return !Number.isFinite(n) || n <= 0;
+}
+
+export function priceNeedLabels(item) {
+  const labels = [];
+  if (missingBuyPrice(item)) labels.push("Buy price missing");
+  if (missingListPrice(item)) labels.push("List price missing");
+  else labels.push("List price on file");
+  return labels;
+}
+
 export function partLineValue(item) {
   if (isExcludedFromValue(item)) return 0;
   return newQtyOf(item) * buyPriceOf(item);
@@ -95,15 +143,11 @@ export function inventoryAtCost(items) {
 }
 
 export function exclusionReasons(item) {
-  if (isExcludedFromValue(item)) return ["Excluded from valuation"];
-  const reasons = [];
-  if (newQtyOf(item) <= 0) reasons.push("No new stock");
-  if (!(Number(item && item.buy_price) > 0)) reasons.push("No buy price");
-  return reasons;
+  return isExcludedFromValue(item) ? ["Excluded from valuation"] : [];
 }
 
 export function isStarred(item) {
-  return exclusionReasons(item).length > 0;
+  return isExcludedFromValue(item);
 }
 
 function textOf(value) {
@@ -129,6 +173,7 @@ export function filterValuationItems(items, filters) {
   const source = textOf(opts.source);
   const area = textOf(opts.area);
   const shelf = textOf(opts.shelf);
+  const missingPrice = !!opts.missingPrice;
   return (items || []).filter(item => {
     if (status === "active" && partIsInactive(item)) return false;
     if (status === "inactive" && !partIsInactive(item)) return false;
@@ -139,6 +184,7 @@ export function filterValuationItems(items, filters) {
     if (shelf === "__none__") {
       if (shelfText(item.location)) return false;
     } else if (shelf && textOf(item.location).toLowerCase() !== shelf.toLowerCase()) return false;
+    if (missingPrice && (!hasStock(item) || !missingBuyPrice(item))) return false;
     return true;
   });
 }
@@ -148,12 +194,22 @@ export function sortValuationItems(items, sortKey) {
   const rows = (items || []).slice();
   rows.sort((a, b) => {
     let cmp = 0;
-    if (key === "source") cmp = compareBlankLast(a.source, b.source);
-    else if (key === "area") cmp = compareBlankLast(areaText(a.area), areaText(b.area));
+    if (key === "source") {
+      cmp = compareBlankLast(a.source, b.source);
+      if (cmp) return cmp;
+      cmp = compareText(a.name, b.name);
+      if (cmp) return cmp;
+      return compareText(a.part_number, b.part_number);
+    }
+    if (key === "area") cmp = compareBlankLast(areaText(a.area), areaText(b.area));
     else if (key === "shelf") cmp = compareBlankLast(shelfText(a.location), shelfText(b.location));
     else if (key === "part_number") cmp = compareText(a.part_number, b.part_number);
     else cmp = compareText(a.name, b.name);
     if (cmp) return cmp;
+    if (key === "area" || key === "shelf") {
+      cmp = compareText(a.name, b.name);
+      if (cmp) return cmp;
+    }
     return compareText(a.part_number, b.part_number);
   });
   return rows;
@@ -198,7 +254,10 @@ function rowFromItem(item) {
     inactive: partIsInactive(item),
     lineValue: partLineValue(item),
     starred: reasons.length > 0,
-    reasons
+    reasons,
+    missingBuy: missingBuyPrice(item),
+    missingList: missingListPrice(item),
+    priceNotes: priceNeedLabels(item)
   };
 }
 
@@ -209,15 +268,17 @@ export function buildValuationReport(items, options) {
     status: opts.status || "both",
     source: opts.source || "",
     area: opts.area || "",
-    shelf: opts.shelf || ""
+    shelf: opts.shelf || "",
+    missingPrice: !!opts.missingPrice
   };
-  const filtered = sortValuationItems(filterValuationItems(items, filters), opts.sort || "name");
+  const sort = opts.sort || (filters.missingPrice ? "source" : "name");
+  const filtered = sortValuationItems(filterValuationItems(items, filters), sort);
   const rows = filtered.map(rowFromItem);
   const total = rows.reduce((sum, row) => sum + row.lineValue, 0);
   return {
     columns,
     filters,
-    sort: opts.sort || "name",
+    sort,
     rows,
     total,
     shopTotal: inventoryAtCost(items),
@@ -296,18 +357,15 @@ export function activeFilterLines(report) {
   else if (filters.area) lines.push("Area: " + filters.area);
   if (filters.shelf === "__none__") lines.push("Shelf: No shelf");
   else if (filters.shelf) lines.push("Shelf: " + filters.shelf);
+  if (filters.missingPrice) lines.push("Has stock, missing price");
   const sort = (report && report.sort) || "name";
   const sortLabels = { name: "Part name", source: "Source", area: "Area", shelf: "Shelf", part_number: "Part #" };
   lines.push("Sort: " + (sortLabels[sort] || sort));
   return lines;
 }
 
-function footnoteHtml(report) {
-  const reasons = new Set();
-  (report.rows || []).forEach(row => (row.reasons || []).forEach(reason => reasons.add(reason)));
-  const extra = [...reasons];
-  const reasonText = extra.length ? " Reasons on this page: " + extra.join("; ") + "." : "";
-  return `<p class="val-footnote">* Not in the Inventory at Cost total, or counted as $0. Used qty is never valued.${reasonText} Inactive parts with stock stay in the total.</p>`;
+function footnoteHtml() {
+  return `<p class="val-footnote">* Asterisked parts are excluded from inventory valuation.</p>`;
 }
 
 function groupKey(row, sort) {
@@ -319,26 +377,35 @@ function groupKey(row, sort) {
 
 function tableHtml(report, forPrint) {
   const cols = report.columns || defaultColumnIds();
-  const head = cols.map(id => `<th>${escapeHtml(columnLabel(id))}</th>`).join("") + "<th>Line value</th>";
+  const pricesNeeded = !!(report.filters && report.filters.missingPrice);
+  const extraCols = 1;
+  const head = cols.map(id => `<th>${escapeHtml(columnLabel(id))}</th>`).join("")
+    + (pricesNeeded ? "<th>Price needed</th>" : "<th>Line value</th>");
   const body = [];
   let lastGroup = null;
   (report.rows || []).forEach(row => {
     const group = groupKey(row, report.sort);
     if (group && group !== lastGroup) {
       lastGroup = group;
-      body.push(`<tr class="val-group"><td colspan="${cols.length + 1}">${escapeHtml(group)}</td></tr>`);
+      body.push(`<tr class="val-group"><td colspan="${cols.length + extraCols}">${escapeHtml(group)}</td></tr>`);
     }
     const cells = cols.map(id => {
       const label = columnLabel(id);
       return `<td data-label="${escapeHtml(label)}">${cellValue(row, id)}</td>`;
     }).join("");
-    body.push(`<tr class="val-row${row.starred ? " val-starred" : ""}">${cells}<td data-label="Line value">${moneyUsd(row.lineValue)}</td></tr>`);
+    const tail = pricesNeeded
+      ? `<td data-label="Price needed">${escapeHtml((row.priceNotes || []).join(" · "))}</td>`
+      : `<td data-label="Line value">${moneyUsd(row.lineValue)}</td>`;
+    body.push(`<tr class="val-row${row.starred ? " val-starred" : ""}">${cells}${tail}</tr>`);
   });
   if (!body.length) {
-    body.push(`<tr><td colspan="${cols.length + 1}">No parts match these filters.</td></tr>`);
+    body.push(`<tr><td colspan="${cols.length + extraCols}">No parts match these filters.</td></tr>`);
   }
   const tableClass = forPrint ? "val-print-table" : "val-table";
-  return `<table class="${tableClass}"><thead><tr>${head}</tr></thead><tbody>${body.join("")}</tbody><tfoot><tr><td colspan="${cols.length}"><strong>Total</strong></td><td><strong>${moneyUsd(report.total)}</strong></td></tr></tfoot></table>`;
+  const foot = pricesNeeded
+    ? `<tr><td colspan="${cols.length}"><strong>Parts</strong></td><td><strong>${report.rows.length}</strong></td></tr>`
+    : `<tr><td colspan="${cols.length}"><strong>Total</strong></td><td><strong>${moneyUsd(report.total)}</strong></td></tr>`;
+  return `<table class="${tableClass}"><thead><tr>${head}</tr></thead><tbody>${body.join("")}</tbody><tfoot>${foot}</tfoot></table>`;
 }
 
 function optionList(values, selected, blankLabel, noneValue, noneLabel) {
@@ -358,16 +425,17 @@ export function valuationScreenHtml(report) {
   }).join("");
   const filters = report.filters || {};
   const choices = report.choices || { sources: [], areas: [], shelves: [] };
-  const shopNote = report.total === report.shopTotal
+  const shopNote = filters.missingPrice || report.total === report.shopTotal
     ? ""
     : `<div class="hint">Shop Inventory at Cost ${moneyUsd(report.shopTotal)}. This page total follows the filters.</div>`;
   return `
     <p class="hint">One line per part. New qty × buy. Used qty is excluded. Same total as Inventory at Cost when every part is shown.</p>
     <div class="val-status-row" role="group" aria-label="Active and inactive">
-      <button type="button" class="filter-chip${filters.status === "both" || !filters.status ? " active" : ""}" data-val-status="both">Active and inactive</button>
-      <button type="button" class="filter-chip${filters.status === "active" ? " active" : ""}" data-val-status="active">Active</button>
-      <button type="button" class="filter-chip${filters.status === "inactive" ? " active" : ""}" data-val-status="inactive">Inactive</button>
+      <button type="button" class="filter-chip${filters.status === "both" || !filters.status ? " active" : ""}" data-val-status="both"${filters.status === "both" || !filters.status ? " aria-pressed=\"true\"" : " aria-pressed=\"false\""}>Active and inactive</button>
+      <button type="button" class="filter-chip${filters.status === "active" ? " active" : ""}" data-val-status="active"${filters.status === "active" ? " aria-pressed=\"true\"" : " aria-pressed=\"false\""}>Active</button>
+      <button type="button" class="filter-chip${filters.status === "inactive" ? " active" : ""}" data-val-status="inactive"${filters.status === "inactive" ? " aria-pressed=\"true\"" : " aria-pressed=\"false\""}>Inactive</button>
     </div>
+    <label class="val-col val-missing-toggle"><input type="checkbox" id="val-missing-price"${filters.missingPrice ? " checked" : ""}> Has stock, missing price</label>
     <div class="adj-filters val-filters">
       <div>
         <label for="val-source">Source</label>
@@ -399,7 +467,7 @@ export function valuationScreenHtml(report) {
     <div class="btn-group" style="margin-bottom:0.75rem;">
       <button type="button" class="secondary" id="val-print-btn">Print</button>
     </div>
-    <div class="val-total"><strong>Total ${moneyUsd(report.total)}</strong> · ${report.rows.length} part${report.rows.length === 1 ? "" : "s"}${report.starredCount ? " · " + report.starredCount + " marked *" : ""}</div>
+    <div class="val-total"><strong>${filters.missingPrice ? "Prices needed" : "Total " + moneyUsd(report.total)}</strong> · ${report.rows.length} part${report.rows.length === 1 ? "" : "s"}${report.starredCount ? " · " + report.starredCount + " marked *" : ""}</div>
     ${shopNote}
     <div class="val-table-wrap">${tableHtml(report, false)}</div>
     ${footnoteHtml(report)}
@@ -427,10 +495,13 @@ export function valuationPrintHtml(report, options) {
     .val-group td { font-weight: 700; background: #f3f3f3; }
     .val-footnote { margin-top: 8px; }
     .val-print-total { margin: 8px 0 0; font-weight: 700; }
+    .val-price-note { display: block; }
   </style>
-  <h1>Total inventory valuation</h1>
+  <h1>${report.filters && report.filters.missingPrice ? "Prices needed" : "Total inventory valuation"}</h1>
   <p class="val-print-meta">Printed ${escapeHtml(printedAt)} · ${filters}</p>
-  <p class="val-print-total">Inventory at Cost ${moneyUsd(report.shopTotal)} · This page ${moneyUsd(report.total)} · ${report.rows.length} parts</p>
+  <p class="val-print-total">${report.filters && report.filters.missingPrice
+    ? report.rows.length + " part" + (report.rows.length === 1 ? "" : "s") + " with stock and no buy price"
+    : "Inventory at Cost " + moneyUsd(report.shopTotal) + " · This page " + moneyUsd(report.total) + " · " + report.rows.length + " parts"}</p>
   ${tableHtml(report, true)}
   ${footnoteHtml(report)}`;
 }
@@ -459,7 +530,8 @@ function currentReport() {
     source: ui.source,
     area: ui.area,
     shelf: ui.shelf,
-    sort: ui.sort
+    sort: ui.sort,
+    missingPrice: ui.missingPrice
   });
 }
 
@@ -482,6 +554,10 @@ function bindRoot(root) {
     else if (target.id === "val-area") ui.area = target.value;
     else if (target.id === "val-shelf") ui.shelf = target.value;
     else if (target.id === "val-sort") ui.sort = target.value || "name";
+    else if (target.id === "val-missing-price") {
+      ui.missingPrice = !!target.checked;
+      if (ui.missingPrice) ui.sort = "source";
+    }
     else if (target.matches("[data-val-col]")) {
       const next = [];
       root.querySelectorAll("[data-val-col]").forEach(box => {
@@ -506,8 +582,9 @@ export function renderValuationReport() {
 export function printValuationReport() {
   const report = currentReport();
   const body = valuationPrintHtml(report, { printedAt: new Date().toISOString() });
+  const title = report.filters && report.filters.missingPrice ? "Prices needed" : "Total inventory valuation";
   if (typeof window.openPrintSheet === "function") {
-    window.openPrintSheet("Total inventory valuation", body, {
+    window.openPrintSheet(title, body, {
       kind: "document",
       plain: true,
       share: true,
@@ -516,7 +593,7 @@ export function printValuationReport() {
     return;
   }
   if (typeof window.printDocWindow === "function") {
-    window.printDocWindow("Total inventory valuation", body, { plain: true });
+    window.printDocWindow(title, body, { plain: true });
   }
 }
 

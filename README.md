@@ -199,7 +199,7 @@ A database error keeps a known sale sentence exactly (`Q-… is cancelled…`, `
 
 - **Inventory at Cost** = Σ (new qty × buy). Used/salvage is excluded.
 - **At Sell Price** / **Potential Margin** (new qty)
-- **Total inventory valuation** (More → Reports): one line per part. Tick the columns to show; the choice stays on that phone. Filter Active, Inactive, or both, and by source, area, or shelf. A `*` marks a part that is excluded from valuation or counts as $0 (no buy price, or no new stock). Print is landscape letter, with the header on each page and the print time in US Central.
+- **Total inventory valuation** (More → Reports): one line per part. Tick the columns to show, including List price; the choice stays on that phone. Filter Active, Inactive, or both, and by source, area, or shelf. Tick **Has stock, missing price** to list parts that have stock and no buy price, then print that list for the supplier. A `*` marks only a part excluded from inventory valuation. Print is landscape letter, with the header on each page and the print time in US Central.
 - **Adjustment report**
 - **Price history** and **Ending inventory (FIFO or LIFO)** — needs Phase 3 SQL
 - **Needs attention:** Low only if reorder level is set above 0

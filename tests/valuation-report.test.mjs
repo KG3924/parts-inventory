@@ -20,7 +20,10 @@ import {
   valuationScreenHtml,
   valuationPrintHtml,
   valuationPrintPageCss,
-  chicagoPrintedAt
+  chicagoPrintedAt,
+  missingBuyPrice,
+  missingListPrice,
+  hasStock
 } from "../src/valuation-report.js";
 
 const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
@@ -144,6 +147,11 @@ test("column prefs remember a subset and fall back to all", () => {
   const saved = serializeColumnPrefs(["name", "part_number", "buy_price"]);
   assert.deepEqual(parseColumnPrefs(saved), ["name", "part_number", "buy_price"]);
   assert.deepEqual(parseColumnPrefs(serializeColumnPrefs([])), defaultColumnIds());
+  assert.deepEqual(parseColumnPrefs(["name", "part_number", "buy_price"]), ["name", "part_number", "buy_price"]);
+  const missingListKey = parseColumnPrefs({ name: true, part_number: true, buy_price: false });
+  assert.equal(missingListKey.includes("list_price"), true);
+  assert.equal(missingListKey.includes("buy_price"), false);
+  assert.equal(missingListKey.includes("name"), true);
 });
 
 test("turning a column off hides it on screen and in print", () => {
@@ -160,6 +168,24 @@ test("turning a column off hides it on screen and in print", () => {
   assert.equal(printHead.includes("Vendor part #"), false);
   assert.match(screen, /ZZ Blade 10in/);
   assert.match(screen, /Line value/);
+});
+
+test("list price can be turned off in the column picker", () => {
+  const screenAll = valuationScreenHtml(buildValuationReport(zz, { status: "both" }));
+  assert.match(screenAll, /data-val-col="list_price"/);
+  assert.match(screenAll, /List price/);
+  const report = buildValuationReport(zz, {
+    columns: defaultColumnIds().filter(id => id !== "list_price")
+  });
+  const screen = valuationScreenHtml(report);
+  const print = valuationPrintHtml(report, { printedAt: "2026-12-22T21:05:00.000Z" });
+  const screenHead = screen.slice(screen.indexOf("<thead>"), screen.indexOf("</thead>"));
+  const printHead = print.slice(print.indexOf("<thead>"), print.indexOf("</thead>"));
+  assert.equal(screenHead.includes("List price"), false);
+  assert.equal(printHead.includes("List price"), false);
+  assert.match(screen, /data-val-col="list_price"/);
+  assert.equal(screen.includes('data-val-col="list_price" checked'), false);
+  assert.match(screenHead, /Buy price/);
 });
 
 test("active, inactive, and both filters keep one line per part", () => {
@@ -185,28 +211,30 @@ test("inactive parts with stock stay in the valuation total", () => {
   assert.equal(report.total, existingInventoryAtCost(zz));
 });
 
-test("excluded and $0 parts get an asterisk with the reason", () => {
+test("asterisk marks only parts excluded from valuation", () => {
   assert.equal(isExcludedFromValue(zz[2]), true);
   assert.deepEqual(exclusionReasons(zz[2]), ["Excluded from valuation"]);
   assert.equal(isStarred(zz[2]), true);
   assert.equal(partLineValue(zz[2]), 0);
-  assert.deepEqual(exclusionReasons(zz[3]), ["No buy price"]);
-  assert.equal(isStarred(zz[3]), true);
+  assert.deepEqual(exclusionReasons(zz[3]), []);
+  assert.equal(isStarred(zz[3]), false);
   assert.equal(partLineValue(zz[3]), 0);
-  assert.deepEqual(exclusionReasons(zz[4]), ["No new stock"]);
-  assert.equal(isStarred(zz[4]), true);
+  assert.deepEqual(exclusionReasons(zz[4]), []);
+  assert.equal(isStarred(zz[4]), false);
   assert.equal(partLineValue(zz[4]), 0);
   assert.equal(isStarred(zz[0]), false);
   const report = buildValuationReport(zz, { status: "both" });
   const screen = valuationScreenHtml(report);
+  const print = valuationPrintHtml(report, { printedAt: "2026-12-22T21:05:00.000Z" });
   assert.match(screen, /ZZ Consignment hose \*/);
-  assert.match(screen, /ZZ No buy \*/);
-  assert.match(screen, /ZZ Used only \*/);
+  assert.equal(screen.includes("ZZ No buy *"), false);
+  assert.equal(screen.includes("ZZ Used only *"), false);
   assert.equal(screen.includes("ZZ Blade 10in *"), false);
-  assert.match(screen, /\* Not in the Inventory at Cost total/);
-  assert.match(screen, /Excluded from valuation/);
-  assert.match(screen, /No buy price/);
-  assert.match(screen, /No new stock/);
+  assert.match(screen, /\* Asterisked parts are excluded from inventory valuation\./);
+  assert.equal(screen.includes("No buy price"), false);
+  assert.equal(screen.includes("No new stock"), false);
+  assert.equal(screen.includes("Not in the Inventory at Cost total"), false);
+  assert.match(print, /\* Asterisked parts are excluded from inventory valuation\./);
 });
 
 test("unfiltered total matches the existing Inventory at Cost number", () => {
@@ -226,6 +254,71 @@ test("source and area filters keep the same line math", () => {
   assert.deepEqual(room.rows.map(r => r.id).sort(), ["b", "e"]);
   const shelf = buildValuationReport(zz, { status: "both", area: "Parts Room", shelf: "ZZ-B2" });
   assert.deepEqual(shelf.rows.map(r => r.id).sort(), ["b", "e"]);
+});
+
+test("has stock missing price keeps supplier filters and source then name sort", () => {
+  const extra = zz.concat([
+    {
+      id: "f",
+      name: "ZZ Alpha no price",
+      part_number: "ZZ-Z",
+      vendor_part_number: "ZZ-V-Z",
+      source: "Wynn",
+      category: "Misc",
+      area: "Mezzanine",
+      location: "ZZ-A1",
+      qty: 0,
+      qty_used: 2,
+      list_price: 11,
+      buy_price: null,
+      is_active: true,
+      exclude_from_valuation: false
+    },
+    {
+      id: "g",
+      name: "ZZ Zero stock no price",
+      part_number: "ZZ-0",
+      source: "Wynn",
+      qty: 0,
+      qty_used: 0,
+      list_price: null,
+      buy_price: null,
+      is_active: true,
+      exclude_from_valuation: false
+    }
+  ]);
+  assert.equal(hasStock(extra[3]), true);
+  assert.equal(missingBuyPrice(extra[3]), true);
+  assert.equal(missingListPrice(extra[3]), true);
+  assert.equal(missingListPrice(extra[5]), false);
+  const needed = filterValuationItems(extra, { status: "both", missingPrice: true });
+  assert.deepEqual(needed.map(i => i.id).sort(), ["d", "f"]);
+  const wynn = buildValuationReport(extra, { status: "both", missingPrice: true, source: "Wynn" });
+  assert.deepEqual(wynn.rows.map(r => r.id), ["f"]);
+  assert.equal(wynn.sort, "source");
+  const area = buildValuationReport(extra, { status: "both", missingPrice: true, area: "Mezzanine" });
+  assert.deepEqual(area.rows.map(r => r.id), ["f"]);
+  const report = buildValuationReport(extra, { status: "both", missingPrice: true });
+  assert.deepEqual(report.rows.map(r => r.name), ["ZZ No buy", "ZZ Alpha no price"]);
+  assert.equal(report.rows[0].priceNotes.includes("Buy price missing"), true);
+  assert.equal(report.rows[0].priceNotes.includes("List price missing"), true);
+  assert.equal(report.rows[1].priceNotes.includes("List price on file"), true);
+  assert.equal(report.total, 0);
+  assert.equal(report.shopTotal, existingInventoryAtCost(extra));
+  const screen = valuationScreenHtml(report);
+  assert.match(screen, /Has stock, missing price/);
+  assert.match(screen, /Prices needed/);
+  assert.match(screen, /Price needed/);
+  assert.match(screen, /List price missing/);
+  assert.match(screen, /List price on file/);
+  const print = valuationPrintHtml(report, { printedAt: "2026-12-22T21:05:00.000Z" });
+  assert.match(print, /Prices needed/);
+  assert.match(print, /Has stock, missing price/);
+  assert.match(print, /Sort: Source/);
+  assert.match(print, /Price needed/);
+  assert.match(print, /thead/);
+  assert.equal(print.includes("ZZ Zero stock no price"), false);
+  assert.equal(print.includes("ZZ Blade 10in"), false);
 });
 
 test("sort by source, area, and shelf", () => {

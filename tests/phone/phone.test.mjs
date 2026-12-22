@@ -1517,6 +1517,97 @@ print(red)
     check(areaSecond.area === "Parts Room" && !areaSecond.conflict, "shelf area save after a prior save " + JSON.stringify(areaSecond));
     await areaRunSave.page.close();
 
+    const valRun = await boot(context, origin + "/index.html", "100", true, true);
+    await valRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(valRun.page);
+    await valRun.page.evaluate(() => {
+      const shop = window.InmarShop;
+      shop.inventory.push({
+        id: "77777777-7777-4777-8777-777777777799",
+        name: "ZZ Needs supplier price",
+        part_number: "ZZ-NEED-1",
+        vendor_part_number: "ZZ-V-NEED",
+        source: "Wynn",
+        category: "ZZ",
+        area: "Mezzanine",
+        location: "ZZ-A1",
+        qty: 3,
+        qty_used: 1,
+        buy_price: null,
+        list_price: null,
+        is_active: true,
+        exclude_from_valuation: false
+      });
+      if (window.renderValuationReport) window.renderValuationReport();
+    });
+    await show(valRun.page, "reports");
+    await valRun.page.waitForTimeout(80);
+    const valStart = await valRun.page.evaluate(() => {
+      const root = document.getElementById("valuation-report-root");
+      const listBox = root && root.querySelector('[data-val-col="list_price"]');
+      return {
+        text: (root && root.innerText) || "",
+        listOn: !!(listBox && listBox.checked),
+        missing: !!(root && root.querySelector("#val-missing-price"))
+      };
+    });
+    check(valStart.text.includes("Total inventory valuation") || valStart.text.includes("One line per part"), "valuation report missing " + valStart.text.slice(0, 80));
+    check(valStart.listOn && valStart.missing, "valuation list price and missing-price controls " + JSON.stringify(valStart));
+    await valRun.page.evaluate(() => {
+      const box = document.querySelector('[data-val-col="list_price"]');
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await valRun.page.waitForTimeout(50);
+    const listOff = await valRun.page.evaluate(() => {
+      const root = document.getElementById("valuation-report-root");
+      const labels = [...root.querySelectorAll("td[data-label]")].map(td => td.getAttribute("data-label"));
+      const box = root.querySelector('[data-val-col="list_price"]');
+      return {
+        labels,
+        checked: !!(box && box.checked),
+        saved: localStorage.getItem("inv_valuation_report_columns") || ""
+      };
+    });
+    check(!listOff.labels.includes("List price") && listOff.labels.includes("Buy price"), "list price column still shown " + JSON.stringify(listOff.labels.slice(0, 12)));
+    check(!listOff.checked, "list price checkbox stayed on");
+    check(listOff.saved.includes("list_price"), "list price pref not saved " + listOff.saved);
+    await valRun.page.evaluate(() => {
+      const box = document.getElementById("val-missing-price");
+      box.checked = true;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await valRun.page.waitForTimeout(50);
+    await valRun.page.selectOption("#val-source", "Wynn");
+    await valRun.page.waitForTimeout(50);
+    const needed = await valRun.page.evaluate(() => document.getElementById("valuation-report-root").innerText);
+    check(needed.includes("Prices needed") && needed.includes("ZZ Needs supplier price"), "missing price list " + needed.slice(0, 200));
+    check(needed.includes("List price missing") && needed.includes("Buy price missing"), "missing price notes " + needed.slice(0, 240));
+    check(!needed.includes("ZZ Wynn blade"), "priced Wynn part stayed on missing list");
+    await valRun.page.click("#val-print-btn");
+    await valRun.page.waitForTimeout(80);
+    const printed = await valRun.page.evaluate(() => {
+      const sheet = document.getElementById("print-sheet");
+      const mount = sheet && sheet.querySelector(".print-sheet-scroll > div");
+      const body = mount && mount.shadowRoot ? mount.shadowRoot.textContent : "";
+      return {
+        open: !!(sheet && !sheet.hidden && getComputedStyle(sheet).display !== "none"),
+        text: ((sheet && sheet.innerText) || "") + " " + body
+      };
+    });
+    check(printed.open && printed.text.includes("Prices needed"), "prices needed print sheet " + printed.text.slice(0, 180));
+    check(printed.text.includes("Has stock, missing price") && printed.text.includes("Source: Wynn"), "print filters " + printed.text.slice(0, 220));
+    check(printed.text.includes("ZZ Needs supplier price") && printed.text.includes("List price missing"), "print part line " + printed.text.slice(0, 240));
+    await valRun.page.evaluate(() => {
+      const close = document.querySelector("#print-sheet .print-sheet-close, #print-sheet button");
+      if (close) close.click();
+    });
+    const valOver = await overflowReport(valRun.page);
+    check(valOver.length === 0, "valuation report overflow " + valOver.join("; "));
+    const valTaps = newTapProblems(await tapAndFont(valRun.page));
+    check(valTaps.length === 0, "valuation report taps " + valTaps.join("; "));
+    await valRun.page.close();
+
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));
   } finally {
