@@ -1296,6 +1296,23 @@ function askAreaMove(count, areaName) {
   });
 }
 
+function rememberShownCard(id, shown, saved) {
+  shown.name = saved.name;
+  shown.part = saved.part;
+  shown.vendor = saved.vendor;
+  shown.list = saved.list;
+  shown.sell = saved.sell;
+  shown.notes = saved.notes;
+  shown.listPrice = saved.listPrice;
+  shown.sellPrice = saved.sellPrice;
+  shown.area = saved.area;
+  if (saved.qty != null) {
+    shown.qty = saved.qty;
+    shown.count = String(saved.qty);
+  }
+  state.shown.set(id, shown);
+}
+
 function cardError(card, msg) {
   let err = card.querySelector(".shelf-card-error");
   if (!err) {
@@ -1430,21 +1447,35 @@ async function saveShelfCard(card, item) {
 
   if (countFailed) {
     if (detailKeys.length) {
-      shown.name = name;
-      shown.part = part;
-      shown.vendor = hasVendor() ? (vendor || "") : shown.vendor;
-      shown.list = list.blank ? "" : String(listSaved);
-      shown.sell = sell.blank ? "" : String(sellSaved);
-      shown.notes = notes || "";
-      shown.listPrice = listSaved;
-      shown.sellPrice = sellSaved;
-      state.shown.set(item.id, shown);
+      rememberShownCard(item.id, shown, {
+        name,
+        part,
+        vendor: hasVendor() ? (vendor || "") : shown.vendor,
+        list: list.blank ? "" : String(listSaved),
+        sell: sell.blank ? "" : String(sellSaved),
+        notes: notes || "",
+        listPrice: listSaved,
+        sellPrice: sellSaved,
+        area: hasArea() ? ((payload.area !== undefined ? payload.area : live.area) || "") : shown.area
+      });
     }
     const savedBit = detailKeys.length ? name + " details saved. " : "";
     cardError(card, savedBit + "Count was not saved. " + countFailed);
     if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
     return;
   }
+  rememberShownCard(item.id, shown, {
+    name,
+    part,
+    vendor: hasVendor() ? (vendor || "") : shown.vendor,
+    list: list.blank ? "" : String(listSaved),
+    sell: sell.blank ? "" : String(sellSaved),
+    notes: notes || "",
+    listPrice: listSaved,
+    sellPrice: sellSaved,
+    area: hasArea() ? ((payload.area !== undefined ? payload.area : live.area) || "") : shown.area,
+    qty: count.value
+  });
   state.drafts.delete(item.id);
   if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
   renderShelves({ preserve: true });

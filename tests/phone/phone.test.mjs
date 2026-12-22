@@ -54,6 +54,7 @@ async function boot(context, path, zoom, withVendor, withArea, withInactive) {
     window.Html5Qrcode = function () { this.start = () => Promise.resolve(); this.stop = () => Promise.resolve(); };
     window.open = function () { throw new Error("window.open blocked"); };
     const DB = init.db;
+    window.__phoneDb = DB;
     function rowsOf(state) {
       let rows = (DB[state.table] || []).map(row => Object.assign({}, row));
       for (const f of state.filters) {
@@ -361,6 +362,33 @@ const PANELS = ["dashboard", "inventory", "add", "scan", "reports", "labels", "d
 async function show(page, name) {
   await page.evaluate(n => { if (window.showPanel) window.showPanel(n); }, name);
   await page.waitForTimeout(50);
+}
+
+async function saveShelfCardField(page, partNumber, field, value) {
+  await page.evaluate(({ partNumber, field, value }) => {
+    const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === partNumber);
+    if (!card) return;
+    const input = card.querySelector("[data-f=" + field + "]");
+    if (!input) return;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const save = [...card.querySelectorAll("button")].find(btn => btn.textContent === "Save");
+    if (save) save.click();
+  }, { partNumber, field, value });
+  await page.waitForTimeout(400);
+  return page.evaluate(partNumber => {
+    const item = (window.InmarShop.inventory || []).find(i => i.part_number === partNumber) || {};
+    const text = document.body.innerText || "";
+    return {
+      saved: text.includes("Saved"),
+      conflict: text.includes("This part was changed on another phone. Reopen it."),
+      stockConflict: text.includes("Stock changed since you opened this part. Reopen it."),
+      notes: item.notes || "",
+      sell: item.sell_price,
+      qty: item.qty,
+      area: item.area || ""
+    };
+  }, partNumber);
 }
 
 async function main() {
@@ -1316,6 +1344,59 @@ print(red)
     const inactiveWrites = await inactiveRun.page.evaluate(() => (window.__writes || []).filter(w => w.table === "inventory").map(w => w.payload));
     check(inactiveWrites.length > 0 && inactiveWrites.every(p => !Object.prototype.hasOwnProperty.call(p || {}, "qty") && !Object.prototype.hasOwnProperty.call(p || {}, "qty_used")), "inactive writes no qty " + JSON.stringify(inactiveWrites));
     await inactiveRun.page.close();
+
+    const saveRun = await boot(context, origin + "/index.html", "100", true, true);
+    await saveRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(saveRun.page);
+    await show(saveRun.page, "shelves");
+    await saveRun.page.evaluate(() => {
+      const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+      if (heading) heading.click();
+    });
+    await saveRun.page.waitForTimeout(80);
+    await saveRun.page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+      if (row) row.click();
+    });
+    await saveRun.page.waitForTimeout(80);
+    const firstSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ first note");
+    check(firstSave.notes === "ZZ first note" && !firstSave.conflict, "first shelf save " + JSON.stringify(firstSave));
+    const secondSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ second note");
+    check(secondSave.notes === "ZZ second note" && !secondSave.conflict, "second shelf save on the same open shelf " + JSON.stringify(secondSave));
+    const priceSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "sell", "18.50");
+    check(Number(priceSave.sell) === 18.5 && !priceSave.conflict, "shelf sell save after a prior save " + JSON.stringify(priceSave));
+    const countSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "count", "6");
+    check(Number(countSave.qty) === 6 && !countSave.conflict && !countSave.stockConflict, "shelf count save after a prior save " + JSON.stringify(countSave));
+    const countAgain = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "count", "7");
+    check(Number(countAgain.qty) === 7 && !countAgain.conflict && !countAgain.stockConflict, "second shelf count save on the same open shelf " + JSON.stringify(countAgain));
+    await saveRun.page.evaluate(() => {
+      const row = (window.__phoneDb.inventory || []).find(item => item.part_number === "ZZ-PART-0");
+      if (row) row.notes = "ZZ other phone";
+    });
+    const conflictSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ local note");
+    const liveNotes = await saveRun.page.evaluate(() => ((window.__phoneDb.inventory || []).find(item => item.part_number === "ZZ-PART-0") || {}).notes || "");
+    check(conflictSave.conflict && liveNotes === "ZZ other phone", "other-device shelf edit still conflicts " + JSON.stringify({ conflictSave, liveNotes }));
+    await saveRun.page.close();
+
+    const areaRunSave = await boot(context, origin + "/index.html", "100", true, true);
+    await areaRunSave.page.setViewportSize({ width: 390, height: 844 });
+    await ready(areaRunSave.page);
+    await show(areaRunSave.page, "shelves");
+    await areaRunSave.page.evaluate(() => {
+      const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+      if (heading) heading.click();
+    });
+    await areaRunSave.page.waitForTimeout(80);
+    await areaRunSave.page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+      if (row) row.click();
+    });
+    await areaRunSave.page.waitForTimeout(80);
+    const areaFirst = await saveShelfCardField(areaRunSave.page, "ZZ-PART-0", "notes", "ZZ area first");
+    check(areaFirst.notes === "ZZ area first" && !areaFirst.conflict, "area shelf first save " + JSON.stringify(areaFirst));
+    const areaSecond = await saveShelfCardField(areaRunSave.page, "ZZ-PART-0", "area", "Parts Room");
+    check(areaSecond.area === "Parts Room" && !areaSecond.conflict, "shelf area save after a prior save " + JSON.stringify(areaSecond));
+    await areaRunSave.page.close();
 
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));
