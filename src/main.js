@@ -33,6 +33,7 @@ import { splitLabelCss } from "./label-css.js";
 import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
 import { installPrintSheetCss } from "./print-sheet.js";
 import { installVersionStamp } from "./version-stamp.js";
+import { installValuationReport } from "./valuation-report.js";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
@@ -69,3 +70,4 @@ window.ShelfKit = {
 installShelves();
 installInactive();
 installVersionStamp();
+installValuationReport();
