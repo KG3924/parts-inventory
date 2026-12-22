@@ -266,6 +266,36 @@
     .adj-filters > div { min-width: 120px; flex: 1; }
     .adj-filters label { margin-bottom: 0.2rem; }
     .adj-filters input, .adj-filters select { margin-bottom: 0; }
+    .val-status-row { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0 0 0.75rem; }
+    .val-columns { margin: 0 0 0.75rem; }
+    .val-columns summary { cursor: pointer; font-weight: 650; min-height: 44px; display: flex; align-items: center; }
+    .val-col-grid { display: flex; flex-wrap: wrap; gap: 0.35rem 0.85rem; margin-top: 0.4rem; }
+    .val-col { display: flex; align-items: center; gap: 0.35rem; min-height: 44px; font-size: 0.9rem; }
+    .val-col input { width: auto; margin: 0; }
+    .val-total { margin: 0 0 0.5rem; }
+    .val-table-wrap { overflow-x: auto; }
+    .val-table { width: 100%; }
+    .val-table th, .val-table td { font-size: 0.75rem; padding: 0.28rem 0.28rem; vertical-align: top; }
+    .val-table td[data-label="Part #"], .val-table td[data-label="New qty"], .val-table td[data-label="Used qty"],
+    .val-table td[data-label="List price"], .val-table td[data-label="Buy price"], .val-table td[data-label="Line value"],
+    .val-table td[data-label="Status"] { white-space: nowrap; }
+    .val-group td { font-weight: 700; background: var(--bg); }
+    .val-footnote { font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0; }
+    @media (max-width: 640px) {
+      .val-table thead { display: none; }
+      .val-table, .val-table tbody, .val-table tfoot { display: block; width: 100%; }
+      .val-table tr.val-row, .val-table tfoot tr {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.35rem 0.5rem; padding: 0.7rem 0; border-bottom: 1px solid var(--border);
+      }
+      .val-table tr.val-group { display: block; padding: 0.45rem 0 0.15rem; }
+      .val-table tr.val-row > td, .val-table tfoot td { display: block; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+      .val-table td[data-label]::before {
+        content: attr(data-label); display: block; font-size: 0.75rem; font-weight: 650;
+        color: var(--label); text-transform: uppercase;
+      }
+      .val-table td[data-label="Part name"] { grid-column: 1 / -1; }
+    }
     @media print {
       .adj-print-area, .adj-print-area * { visibility: visible !important; }
       .adj-print-area { position: absolute; left: 0; top: 0; width: 100%; background: white; padding: 12px; }
@@ -890,6 +920,10 @@
         <h2>Inventory Valuation</h2>
         <p class="hint">New qty × buy. Used qty is excluded.</p>
         <div class="value-cards" id="report-values"></div>
+      </div>
+      <div class="card">
+        <h2>Total inventory valuation</h2>
+        <div id="valuation-report-root"></div>
       </div>
       <div class="card">
         <h2>Inventory Adjustment Report</h2>
@@ -2975,6 +3009,7 @@ notify pgrst, 'reload schema';</pre>
       renderAttentionFilters();
       renderAttentionList();
       if (typeof window.renderInactiveReview === 'function') window.renderInactiveReview();
+      if (typeof window.renderValuationReport === 'function') window.renderValuationReport();
     }
 
     function renderAttentionFilters() {

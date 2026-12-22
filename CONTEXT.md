@@ -278,11 +278,12 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 
 ### Reports (inside More)
 1. **Inventory Valuation** (new qty × buy; used excluded)
-2. **Inventory Adjustment Report**
-3. **Price history**
-4. **Ending inventory (LIFO / FIFO)**
-5. **Items Needing Attention** — Low only if reorder > 0
-6. About these numbers
+2. **Total inventory valuation** — one line per part. Column picker saved in `inv_valuation_report_columns`. Active / Inactive / both. Filter and sort by source, area, shelf. `*` = excluded from valuation, no buy price, or no new stock. Print uses the in-page sheet, landscape letter. Read-only. Vendor part # may show here; labels still never print it.
+3. **Inventory Adjustment Report**
+4. **Price history**
+5. **Ending inventory (LIFO / FIFO)**
+6. **Items Needing Attention** — Low only if reorder > 0
+7. About these numbers
 
 ### More
 - Export/Import JSON (import generates barcode if column exists)
@@ -456,6 +457,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `src/quote-markup.js` | Quote screen HTML |
 | `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/`. Bakes the commit SHA and build time and writes `version.json` |
 | `src/version-stamp.js` | More-page version line and the cheap newer-build hint |
+| `src/valuation-report.js` | Read-only total inventory valuation report: columns, filters, asterisks, print HTML |
 | `package.json` | `npm run dev` / `npm run build` |
 | `.github/workflows/pages.yml` | `npm ci`, build, secret scan, publish `dist/` |
 | `scripts/refuse-shipped-secrets.sh` | Fails the Pages build if a real secret is in `dist/` |
