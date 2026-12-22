@@ -448,6 +448,10 @@ async function main() {
             await page.click("#find-go");
             await page.waitForTimeout(200);
           }
+          if (panel === "data") {
+            const stamp = await page.evaluate(() => (document.getElementById("app-version") || {}).textContent || "");
+            check(/^Version [0-9a-f]{7} · [A-Z][a-z]{2} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M CT$/.test(stamp), width + " @" + zoom + " more version " + stamp);
+          }
           if (panel === "shelves") {
             const listOver = await overflowReport(page);
             check(listOver.length === 0, width + " @" + zoom + " shelves list overflow " + listOver.join("; "));

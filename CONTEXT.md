@@ -290,6 +290,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 - **Costing method** FIFO or LIFO
 - Schema status line (quotes, docs/factors, used-qty, price-history, cost-layers)
 - Full setup SQL (inventory extras + Phase 1 + Phase 2 + Phase 3) + clear all inventory. Once schema/b038_part_delete_guard.sql has been run, Clear all is refused as a whole while any part is on an open quote.
+- Bottom of More: running build stamp, `Version` + 7-character commit SHA + build time in America/Chicago. Vite bakes the SHA and time into the JS and writes `dist/version.json`. The stamp is the code actually running. GitHub Pages caches for 10 minutes and there is no service worker; More fetches `version.json` with a cache-bust and shows **Newer version ready. Reload.** when the served SHA differs.
 
 ---
 
@@ -452,7 +453,8 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `src/search-clear.js` | Clear button and attributes for every search box |
 | `tests/phone/` | Playwright WebKit phone checks. `npm run test:phone`. Not part of `npm test` |
 | `src/quote-markup.js` | Quote screen HTML |
-| `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/` |
+| `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/`. Bakes the commit SHA and build time and writes `version.json` |
+| `src/version-stamp.js` | More-page version line and the cheap newer-build hint |
 | `package.json` | `npm run dev` / `npm run build` |
 | `.github/workflows/pages.yml` | `npm ci`, build, secret scan, publish `dist/` |
 | `scripts/refuse-shipped-secrets.sh` | Fails the Pages build if a real secret is in `dist/` |
