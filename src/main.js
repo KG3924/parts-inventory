@@ -22,7 +22,11 @@ import {
   partsOnAreaShelf,
   historyAreaValue,
   areaFromHistory,
-  SEED_AREAS
+  SEED_AREAS,
+  shelfCardDirty,
+  shelfSavedLine,
+  shelfUpdatedToday,
+  shelfUpdatedMark
 } from "./shelves.js";
 import { installInactive } from "./inactive.js";
 import { splitLabelCss } from "./label-css.js";
@@ -56,7 +60,11 @@ window.ShelfKit = {
   partsOnAreaShelf,
   historyAreaValue,
   areaFromHistory,
-  SEED_AREAS
+  SEED_AREAS,
+  shelfCardDirty,
+  shelfSavedLine,
+  shelfUpdatedToday,
+  shelfUpdatedMark
 };
 installShelves();
 installInactive();

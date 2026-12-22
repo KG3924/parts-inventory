@@ -145,8 +145,13 @@ async function boot(context, path, zoom, withVendor, withArea, withInactive) {
         if (name === "shop_find_docs_by_part") return { data: [], error: null };
         if (name === "shop_set_po_status") return { data: { ok: true }, error: null };
         if (name === "shop_commit_qty") {
+          if (window.__failCommit) return { data: null, error: { message: "commit failed" } };
           const row = (DB.inventory || []).find(r => r.id === args.p_inventory_id);
-          if (row && args.p_action === "set" && (args.p_condition || "new") === "new") row.qty = args.p_qty;
+          if (row && args.p_action === "set" && (args.p_condition || "new") === "new") {
+            row.qty = args.p_qty;
+            row.updated_at = new Date().toISOString();
+            row.updated_by = "ZZ Test Staff";
+          }
           window.__commits = window.__commits || [];
           window.__commits.push(args);
           return { data: { ok: true }, error: null };
@@ -193,7 +198,9 @@ function seed(withVendor, withArea, withInactive) {
       open_order: false,
       reorder_level: 0,
       exclude_from_valuation: false,
-      list_price: 10
+      list_price: 10,
+      updated_at: i === 0 ? "2026-12-19T21:10:00Z" : "2026-12-22T13:42:00Z",
+      updated_by: "ZZ Test Staff"
     });
   }
   parts.push({
@@ -213,7 +220,9 @@ function seed(withVendor, withArea, withInactive) {
     reorder_level: 0,
     exclude_from_valuation: false,
     list_price: 10,
-    sell_factor: 2.585
+    sell_factor: 2.585,
+    updated_at: "2026-12-19T21:10:00Z",
+    updated_by: "ZZ Test Staff"
   });
   parts.push({
     id: "77777777-7777-4777-8777-777777777781",
@@ -378,6 +387,8 @@ async function saveShelfCardField(page, partNumber, field, value) {
   await page.waitForTimeout(400);
   return page.evaluate(partNumber => {
     const item = (window.InmarShop.inventory || []).find(i => i.part_number === partNumber) || {};
+    const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === partNumber);
+    const unsaved = card && card.querySelector(".shelf-unsaved");
     const text = document.body.innerText || "";
     return {
       saved: text.includes("Saved"),
@@ -386,7 +397,11 @@ async function saveShelfCardField(page, partNumber, field, value) {
       notes: item.notes || "",
       sell: item.sell_price,
       qty: item.qty,
-      area: item.area || ""
+      area: item.area || "",
+      unsaved: !!(unsaved && !unsaved.hidden),
+      dirty: !!(window.shelfScreenDirty && window.shelfScreenDirty()),
+      mark: ((card && card.querySelector(".shelf-updated-mark")) || {}).textContent || "",
+      savedWhen: ((card && card.querySelector(".shelf-saved-when")) || {}).textContent || ""
     };
   }, partNumber);
 }
@@ -1365,14 +1380,20 @@ print(red)
     await saveRun.page.waitForTimeout(80);
     const firstSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ first note");
     check(firstSave.notes === "ZZ first note" && !firstSave.conflict, "first shelf save " + JSON.stringify(firstSave));
+    check(!firstSave.unsaved && !firstSave.dirty, "first save clears unsaved " + JSON.stringify(firstSave));
+    check(firstSave.mark.includes("Updated today") && firstSave.savedWhen.startsWith("Saved today"), "first save shows today marker " + JSON.stringify(firstSave));
     const secondSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ second note");
     check(secondSave.notes === "ZZ second note" && !secondSave.conflict, "second shelf save on the same open shelf " + JSON.stringify(secondSave));
+    check(!secondSave.unsaved && !secondSave.dirty, "second save clears unsaved " + JSON.stringify(secondSave));
     const priceSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "sell", "18.50");
     check(Number(priceSave.sell) === 18.5 && !priceSave.conflict, "shelf sell save after a prior save " + JSON.stringify(priceSave));
+    check(!priceSave.unsaved && !priceSave.dirty, "sell save with cents clears unsaved " + JSON.stringify(priceSave));
     const countSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "count", "6");
     check(Number(countSave.qty) === 6 && !countSave.conflict && !countSave.stockConflict, "shelf count save after a prior save " + JSON.stringify(countSave));
+    check(!countSave.unsaved && !countSave.dirty, "count save clears unsaved " + JSON.stringify(countSave));
     const countAgain = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "count", "7");
     check(Number(countAgain.qty) === 7 && !countAgain.conflict && !countAgain.stockConflict, "second shelf count save on the same open shelf " + JSON.stringify(countAgain));
+    check(!countAgain.unsaved && !countAgain.dirty, "second count save clears unsaved " + JSON.stringify(countAgain));
     await saveRun.page.evaluate(() => {
       const row = (window.__phoneDb.inventory || []).find(item => item.part_number === "ZZ-PART-0");
       if (row) row.notes = "ZZ other phone";
@@ -1380,7 +1401,101 @@ print(red)
     const conflictSave = await saveShelfCardField(saveRun.page, "ZZ-PART-0", "notes", "ZZ local note");
     const liveNotes = await saveRun.page.evaluate(() => ((window.__phoneDb.inventory || []).find(item => item.part_number === "ZZ-PART-0") || {}).notes || "");
     check(conflictSave.conflict && liveNotes === "ZZ other phone", "other-device shelf edit still conflicts " + JSON.stringify({ conflictSave, liveNotes }));
+    check(conflictSave.unsaved && conflictSave.dirty, "failed conflict save stays unsaved " + JSON.stringify(conflictSave));
     await saveRun.page.close();
+
+    const dirtyRun = await boot(context, origin + "/index.html", "100", true, true);
+    await dirtyRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(dirtyRun.page);
+    const leaveDialogs = [];
+    dirtyRun.page.on("dialog", async dialog => {
+      leaveDialogs.push(dialog.message());
+      await dialog.dismiss();
+    });
+    await show(dirtyRun.page, "shelves");
+    await dirtyRun.page.evaluate(() => {
+      const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+      if (heading) heading.click();
+    });
+    await dirtyRun.page.waitForTimeout(80);
+    await dirtyRun.page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+      if (row) row.click();
+    });
+    await dirtyRun.page.waitForTimeout(80);
+    const beforeSave = await dirtyRun.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-PART-0");
+      return {
+        mark: ((card && card.querySelector(".shelf-updated-mark")) || {}).textContent || "",
+        savedWhen: ((card && card.querySelector(".shelf-saved-when")) || {}).textContent || "",
+        filter: (document.getElementById("shelf-not-updated-btn") || {}).textContent || "",
+        rule: (document.getElementById("shelf-updated-rule") || {}).textContent || ""
+      };
+    });
+    check(beforeSave.mark.includes("Not updated today"), "stale card uses text marker " + JSON.stringify(beforeSave));
+    check(beforeSave.savedWhen.includes("Saved Dec 19") && beforeSave.savedWhen.includes("ZZ Test Staff"), "stale card shows last saved " + JSON.stringify(beforeSave));
+    check(beforeSave.filter.includes("Not updated today"), "shelf shows not-updated count " + JSON.stringify(beforeSave));
+    check(beforeSave.rule.includes("US Central"), "updated rule is named in text " + JSON.stringify(beforeSave));
+    await dirtyRun.page.click("#shelf-not-updated-btn");
+    await dirtyRun.page.waitForTimeout(80);
+    const filtered = await dirtyRun.page.evaluate(() => [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value));
+    check(filtered.includes("ZZ-PART-0"), "not-updated filter keeps stale part " + JSON.stringify(filtered));
+    await dirtyRun.page.click("#shelf-not-updated-btn");
+    await dirtyRun.page.waitForTimeout(80);
+    const priceSaveDirty = await saveShelfCardField(dirtyRun.page, "ZZ-PART-0", "sell", "18.50");
+    check(!priceSaveDirty.unsaved && !priceSaveDirty.dirty, "saved cents price is clean " + JSON.stringify(priceSaveDirty));
+    leaveDialogs.length = 0;
+    await dirtyRun.page.click("#shelf-print-btn");
+    await dirtyRun.page.waitForTimeout(200);
+    const afterPrint = await dirtyRun.page.evaluate(() => window.currentPanelName && window.currentPanelName());
+    check(leaveDialogs.length === 0 && afterPrint === "labels", "print after save does not ask to leave " + JSON.stringify({ leaveDialogs, afterPrint }));
+    await show(dirtyRun.page, "shelves");
+    await dirtyRun.page.waitForTimeout(80);
+    if (await dirtyRun.page.evaluate(() => !(history.state && history.state.shelf))) {
+      await dirtyRun.page.evaluate(() => {
+        const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+        if (heading) heading.click();
+      });
+      await dirtyRun.page.waitForTimeout(80);
+      await dirtyRun.page.evaluate(() => {
+        const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-A1"));
+        if (row) row.click();
+      });
+      await dirtyRun.page.waitForTimeout(80);
+    }
+    await dirtyRun.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-PART-0");
+      const input = card.querySelector("[data-f=notes]");
+      input.value = "ZZ unsaved note";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const edited = await dirtyRun.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-PART-0");
+      const unsaved = card.querySelector(".shelf-unsaved");
+      return { unsaved: !!(unsaved && !unsaved.hidden), dirty: window.shelfScreenDirty() };
+    });
+    check(edited.unsaved && edited.dirty, "real edit shows unsaved " + JSON.stringify(edited));
+    leaveDialogs.length = 0;
+    await dirtyRun.page.click("#shelf-print-btn");
+    await dirtyRun.page.waitForTimeout(200);
+    const stayed = await dirtyRun.page.evaluate(() => window.currentPanelName && window.currentPanelName());
+    check(leaveDialogs.some(msg => msg.includes("Leave without saving")) && stayed === "shelves", "print with unsaved edits asks first " + JSON.stringify({ leaveDialogs, stayed }));
+    await dirtyRun.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-PART-0");
+      const input = card.querySelector("[data-f=notes]");
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const reverted = await dirtyRun.page.evaluate(() => {
+      const card = [...document.querySelectorAll(".shelf-card")].find(c => (c.querySelector("[data-f=part]") || {}).value === "ZZ-PART-0");
+      const unsaved = card.querySelector(".shelf-unsaved");
+      return { unsaved: !!(unsaved && !unsaved.hidden), dirty: window.shelfScreenDirty(), notes: card.querySelector("[data-f=notes]").value };
+    });
+    check(!reverted.unsaved && !reverted.dirty, "reverting a field clears unsaved " + JSON.stringify(reverted));
+    await dirtyRun.page.evaluate(() => { window.__failCommit = true; });
+    const failed = await saveShelfCardField(dirtyRun.page, "ZZ-PART-0", "count", "9");
+    check(failed.unsaved && failed.dirty && Number(failed.qty) !== 9, "failed save stays unsaved " + JSON.stringify(failed));
+    await dirtyRun.page.close();
 
     const areaRunSave = await boot(context, origin + "/index.html", "100", true, true);
     await areaRunSave.page.setViewportSize({ width: 390, height: 844 });

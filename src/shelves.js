@@ -2,6 +2,7 @@
 // Stock changes go through shop_commit_qty. This file never writes qty.
 
 export const DEFAULT_GBP_SELL_FACTOR = 2.585;
+export const SHELF_TZ = "America/Chicago";
 export const SHELF_CODE_MAX = 40;
 export const AREA_MAX = 40;
 export const VENDOR_PART_MAX = 60;
@@ -149,6 +150,63 @@ export function samePrice(a, b) {
 
 export function sameText(a, b) {
   return String(a == null ? "" : a) === String(b == null ? "" : b);
+}
+
+function sameCount(a, b) {
+  const left = String(a == null ? "" : a).trim();
+  const right = String(b == null ? "" : b).trim();
+  if (/^\d+$/.test(left) && /^\d+$/.test(right)) return Number(left) === Number(right);
+  return left === right;
+}
+
+export function shelfCardDirty(draft, shown) {
+  if (!draft || !shown) return false;
+  return !(sameText(draft.name, shown.name) && sameText(draft.part, shown.part) && sameText(draft.vendor, shown.vendor)
+    && samePrice(draft.list, shown.list) && samePrice(draft.sell, shown.sell) && sameCount(draft.count, shown.count)
+    && sameText(draft.notes, shown.notes) && sameText(draft.area, shown.area));
+}
+
+function chicagoParts(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: SHELF_TZ,
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true
+  }).formatToParts(date);
+  const get = type => (parts.find(part => part.type === type) || {}).value || "";
+  return {
+    ymd: new Intl.DateTimeFormat("en-CA", { timeZone: SHELF_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(date),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour"),
+    minute: get("minute"),
+    dayPeriod: get("dayPeriod")
+  };
+}
+
+export function shelfUpdatedToday(item, now) {
+  const stamp = chicagoParts(item && item.updated_at);
+  const today = chicagoParts(now || new Date());
+  return !!(stamp && today && stamp.ymd === today.ymd);
+}
+
+export function shelfSavedLine(item, now) {
+  const stamp = chicagoParts(item && item.updated_at);
+  if (!stamp) return "Save time unknown";
+  const today = chicagoParts(now || new Date());
+  const time = stamp.hour + ":" + stamp.minute + " " + stamp.dayPeriod;
+  const when = today && stamp.ymd === today.ymd ? ("Saved today " + time) : ("Saved " + stamp.month + " " + stamp.day + ", " + time);
+  const who = String(item && item.updated_by || "").trim();
+  return who ? (when + " · " + who) : when;
+}
+
+export function shelfUpdatedMark(item, now) {
+  return shelfUpdatedToday(item, now) ? "Updated today" : "Not updated today";
 }
 
 export function missingVendorColumn(error) {
@@ -400,7 +458,7 @@ function shownParts(parts) {
   if (shelfShowInactive()) return active.concat(inactive);
   return active.concat(inactive.filter(item => {
     const card = document.querySelector('.shelf-card[data-id="' + item.id + '"]');
-    return !!(card && state.drafts.has(item.id) && state.shown.get(item.id) && !sameDraft(state.drafts.get(item.id), state.shown.get(item.id)));
+    return !!(card && state.drafts.has(item.id) && state.shown.get(item.id) && shelfCardDirty(state.drafts.get(item.id), state.shown.get(item.id)));
   }));
 }
 
@@ -426,7 +484,8 @@ const state = {
   addTicks: new Set(),
   drafts: new Map(),
   shown: new Map(),
-  noneShelfCode: ""
+  noneShelfCode: "",
+  notUpdatedOnly: false
 };
 
 export function shelfScreenDirty() {
@@ -435,7 +494,7 @@ export function shelfScreenDirty() {
   state.drafts.forEach((draft, id) => {
     const shown = state.shown.get(id);
     if (!shown) return;
-    if (!sameDraft(draft, shown)) dirty = true;
+    if (shelfCardDirty(draft, shown)) dirty = true;
   });
   return dirty;
 }
@@ -450,9 +509,7 @@ function shopPanelName() {
 }
 
 function sameDraft(a, b) {
-  return sameText(a.name, b.name) && sameText(a.part, b.part) && sameText(a.vendor, b.vendor)
-    && sameText(a.list, b.list) && sameText(a.sell, b.sell) && sameText(a.count, b.count) && sameText(a.notes, b.notes)
-    && sameText(a.area, b.area);
+  return !shelfCardDirty(a, b);
 }
 
 function moneyText(value) {
@@ -747,6 +804,7 @@ function openShelf(code, areaName) {
   state.addTicks = new Set();
   state.drafts = new Map();
   state.noneShelfCode = "";
+  state.notUpdatedOnly = false;
   pushShelfHistory(code, state.openArea);
   renderShelves({ preserve: false });
 }
@@ -838,8 +896,27 @@ function renderShelfDetail(root) {
     card.appendChild(addPartsBlock(code, areaName, true));
   }
   appendShelfShow(card);
+  const notUpdated = parts.filter(item => !shelfUpdatedToday(item)).length;
+  const filterBtn = el("button", { type: "button", className: "secondary tap", id: "shelf-not-updated-btn" });
+  filterBtn.textContent = state.notUpdatedOnly
+    ? ("Show all parts (" + parts.length + ")")
+    : ("Not updated today (" + notUpdated + ")");
+  filterBtn.addEventListener("click", () => {
+    state.notUpdatedOnly = !state.notUpdatedOnly;
+    renderShelves({ preserve: true });
+  });
+  card.appendChild(filterBtn);
+  card.appendChild(el("p", { className: "hint", id: "shelf-updated-rule", text: "Updated today means this part was saved today in US Central time." }));
   root.appendChild(card);
-  parts.slice().sort((a, b) => {
+  const visible = state.notUpdatedOnly
+    ? parts.filter(item => {
+      if (!shelfUpdatedToday(item)) return true;
+      const draft = state.drafts.get(item.id);
+      const shown = state.shown.get(item.id);
+      return !!(draft && shown && shelfCardDirty(draft, shown));
+    })
+    : parts;
+  visible.slice().sort((a, b) => {
     const off = (partOff(a) ? 1 : 0) - (partOff(b) ? 1 : 0);
     if (off) return off;
     return String(a.name || "").localeCompare(String(b.name || ""));
@@ -847,6 +924,7 @@ function renderShelfDetail(root) {
     root.appendChild(shelfCard(item, code));
   });
   if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? (hasArea() ? "No parts with no shelf in this area." : "Every part has a shelf.") : "No parts on this shelf yet." }));
+  else if (!visible.length) root.appendChild(el("p", { className: "hint", text: "Every part on this shelf was updated today." }));
 }
 
 function addPartsBlock(code, areaName, noneTarget) {
@@ -1094,6 +1172,13 @@ function shelfCard(item, code) {
   const unsaved = el("p", { className: "shelf-unsaved hint", text: "Unsaved" });
   unsaved.hidden = sameDraft(draft, shown);
   card.appendChild(unsaved);
+  const updated = shelfUpdatedToday(item);
+  const mark = el("p", {
+    className: "shelf-updated-mark" + (updated ? " is-updated" : " is-stale"),
+    text: (updated ? "✓ " : "○ ") + shelfUpdatedMark(item)
+  });
+  card.appendChild(mark);
+  card.appendChild(el("p", { className: "hint shelf-saved-when", text: shelfSavedLine(item) }));
   if (partOff(item)) {
     card.appendChild(el("span", { className: "badge inactive", text: "Inactive" }));
     if (window.inactiveSinceText) card.appendChild(el("p", { className: "hint", text: window.inactiveSinceText(item) }));
