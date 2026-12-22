@@ -1561,13 +1561,16 @@ print(red)
     await valRun.page.waitForTimeout(50);
     const listOff = await valRun.page.evaluate(() => {
       const root = document.getElementById("valuation-report-root");
-      const head = root.querySelector("thead");
+      const labels = [...root.querySelectorAll("td[data-label]")].map(td => td.getAttribute("data-label"));
+      const box = root.querySelector('[data-val-col="list_price"]');
       return {
-        head: (head && head.innerText) || "",
+        labels,
+        checked: !!(box && box.checked),
         saved: localStorage.getItem("inv_valuation_report_columns") || ""
       };
     });
-    check(!listOff.head.includes("List price"), "list price column still shown " + listOff.head);
+    check(!listOff.labels.includes("List price") && listOff.labels.includes("Buy price"), "list price column still shown " + JSON.stringify(listOff.labels.slice(0, 12)));
+    check(!listOff.checked, "list price checkbox stayed on");
     check(listOff.saved.includes("list_price"), "list price pref not saved " + listOff.saved);
     await valRun.page.evaluate(() => {
       const box = document.getElementById("val-missing-price");
@@ -1581,6 +1584,24 @@ print(red)
     check(needed.includes("Prices needed") && needed.includes("ZZ Needs supplier price"), "missing price list " + needed.slice(0, 200));
     check(needed.includes("List price missing") && needed.includes("Buy price missing"), "missing price notes " + needed.slice(0, 240));
     check(!needed.includes("ZZ Wynn blade"), "priced Wynn part stayed on missing list");
+    await valRun.page.click("#val-print-btn");
+    await valRun.page.waitForTimeout(80);
+    const printed = await valRun.page.evaluate(() => {
+      const sheet = document.getElementById("print-sheet");
+      const mount = sheet && sheet.querySelector(".print-sheet-scroll > div");
+      const body = mount && mount.shadowRoot ? mount.shadowRoot.textContent : "";
+      return {
+        open: !!(sheet && !sheet.hidden && getComputedStyle(sheet).display !== "none"),
+        text: ((sheet && sheet.innerText) || "") + " " + body
+      };
+    });
+    check(printed.open && printed.text.includes("Prices needed"), "prices needed print sheet " + printed.text.slice(0, 180));
+    check(printed.text.includes("Has stock, missing price") && printed.text.includes("Source: Wynn"), "print filters " + printed.text.slice(0, 220));
+    check(printed.text.includes("ZZ Needs supplier price") && printed.text.includes("List price missing"), "print part line " + printed.text.slice(0, 240));
+    await valRun.page.evaluate(() => {
+      const close = document.querySelector("#print-sheet .print-sheet-close, #print-sheet button");
+      if (close) close.click();
+    });
     const valOver = await overflowReport(valRun.page);
     check(valOver.length === 0, "valuation report overflow " + valOver.join("; "));
     const valTaps = newTapProblems(await tapAndFont(valRun.page));
