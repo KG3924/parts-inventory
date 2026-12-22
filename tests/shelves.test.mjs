@@ -16,7 +16,10 @@ import {
   pricingProfile,
   samePrice,
   sellFromListFactor,
+  shelfCardDirty,
   shelfKey,
+  shelfSavedLine,
+  shelfUpdatedToday,
   tickVisible,
   trimVendorPart
 } from "../src/shelves.js";
@@ -172,4 +175,45 @@ test("missing vendor column is detected and left out of a save", () => {
   const hasVendorPartColumn = false;
   if (hasVendorPartColumn) payload.vendor_part_number = trimVendorPart("ZZ-V-100");
   assert.equal(Object.prototype.hasOwnProperty.call(payload, "vendor_part_number"), false);
+});
+
+const savedCard = {
+  name: "ZZ Blade 10in",
+  part: "ZZ-10",
+  vendor: "",
+  list: "10",
+  sell: "18.5",
+  count: "4",
+  notes: "ZZ first note",
+  area: "Mezzanine"
+};
+
+test("shelf card stays clean when a saved price is typed with cents", () => {
+  assert.equal(shelfCardDirty({ ...savedCard, sell: "18.50" }, savedCard), false);
+  assert.equal(shelfCardDirty({ ...savedCard, list: "10.00" }, savedCard), false);
+  assert.equal(shelfCardDirty({ ...savedCard, sell: "19" }, savedCard), true);
+  assert.equal(shelfCardDirty({ ...savedCard, notes: "ZZ typed" }, savedCard), true);
+  assert.equal(shelfCardDirty({ ...savedCard, notes: "ZZ first note" }, savedCard), false);
+});
+
+test("shelf saved line uses Chicago time and names who saved it", () => {
+  const now = new Date("2026-12-22T18:00:00Z");
+  assert.equal(
+    shelfSavedLine({ updated_at: "2026-12-22T13:42:00Z", updated_by: "ZZ Test Staff" }, now),
+    "Saved today 7:42 AM · ZZ Test Staff"
+  );
+  assert.equal(
+    shelfSavedLine({ updated_at: "2026-12-19T21:10:00Z", updated_by: "ZZ Test Staff" }, now),
+    "Saved Dec 19, 3:10 PM · ZZ Test Staff"
+  );
+  assert.equal(shelfSavedLine({ updated_at: "2026-12-22T13:42:00Z" }, now), "Saved today 7:42 AM");
+  assert.equal(shelfSavedLine({}, now), "Save time unknown");
+});
+
+test("updated today follows the Chicago calendar day", () => {
+  const now = new Date("2026-12-22T18:00:00Z");
+  assert.equal(shelfUpdatedToday({ updated_at: "2026-12-22T13:42:00Z" }, now), true);
+  assert.equal(shelfUpdatedToday({ updated_at: "2026-12-22T05:30:00Z" }, now), false);
+  assert.equal(shelfUpdatedToday({ updated_at: "2026-12-19T21:10:00Z" }, now), false);
+  assert.equal(shelfUpdatedToday({}, now), false);
 });

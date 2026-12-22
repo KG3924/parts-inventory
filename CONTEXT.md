@@ -161,6 +161,7 @@ SEC1 signs in by name. The `staff-sign-in` Edge Function looks the login email u
 - Add to Home Screen uses `public/manifest.webmanifest`. The name is In-Mar Systems Parts. The short name is Parts. The icons are the Systems marks `icon-180.png`, `icon-192.png`, and `icon-512.png`. The Apple touch icon is `icon-180.png` and the Apple title is Parts.
 - **+ Add part** is at the top of Inventory. Add is not a tab.
 - **More** is a link on Home, not the front row. Schema/SQL, sell factors, exchange rates, export/import, costing, Passwords, and **Reports** are there.
+- **Shelves** is a link on Home. An open shelf card shows **Updated today** or **Not updated today** from `updated_at` on the Chicago calendar day, and a last-saved line such as `Saved today 7:42 AM · Glynn Grantham`. **Not updated today** filters that shelf. A successful save leaves the card clean. Price text `18.50` and `18.5` count as the same saved value.
 
 ### Home
 - Stats row: **Parts**, **Units**, **Low**, **Open Orders**. Until the parts list loads, these tiles and the value cards show —. They then fill from that list and do not wait for settings. Parts, Low, and Open Orders open Inventory on that list. Parts opens the full list. Units is a count only. A failed parts list says `Couldn't load — try again.` The connection line says `Couldn't load — try again`. It does not stay on `Loading…`.
