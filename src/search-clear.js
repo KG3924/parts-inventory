@@ -11,7 +11,8 @@ const NAMES = {
   "po-picker-q": "po-link-lookup",
   "quote-part-search": "quote-part-lookup",
   "quotes-search": "quote-list-lookup",
-  "shelf-add-search": "shelf-add-lookup"
+  "shelf-add-search": "shelf-add-lookup",
+  "shelf-find": "shelf-find-lookup"
 };
 
 const SUGGEST = {

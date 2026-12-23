@@ -598,13 +598,15 @@ async function main() {
     await show(page, "shelves");
     await page.locator(".shelf-row").first().click();
     await page.waitForTimeout(80);
-    const searches = ["#find-q", "#search", "#price-hist-q", "#label-search", "#cust-search", "#po-search", "#po-picker-q", "#quote-part-search", "#quotes-search", "#shelf-add-search"];
+    const searches = ["#find-q", "#search", "#price-hist-q", "#label-search", "#cust-search", "#po-search", "#po-picker-q", "#quote-part-search", "#quotes-search", "#shelf-add-search", "#shelf-find"];
     for (const sel of searches) {
-      const panel = sel === "#shelf-add-search" ? "shelves" : sel === "#search" ? "inventory" : sel === "#label-search" ? "labels" : sel.startsWith("#po") ? "po" : sel.startsWith("#quote") || sel === "#quotes-search" ? "quote" : sel === "#cust-search" ? "customers" : sel === "#price-hist-q" ? "reports" : "find";
+      const panel = sel === "#shelf-add-search" || sel === "#shelf-find" ? "shelves" : sel === "#search" ? "inventory" : sel === "#label-search" ? "labels" : sel.startsWith("#po") ? "po" : sel.startsWith("#quote") || sel === "#quotes-search" ? "quote" : sel === "#cust-search" ? "customers" : sel === "#price-hist-q" ? "reports" : "find";
       await show(page, panel);
-      if (sel === "#shelf-add-search") {
-        await page.locator(".shelf-row").first().click();
-        await page.waitForTimeout(50);
+      if (sel === "#shelf-add-search" || sel === "#shelf-find") {
+        if (await page.locator(".shelf-row").count()) {
+          await page.locator(".shelf-row").first().click();
+          await page.waitForTimeout(50);
+        }
       }
       if (sel === "#price-hist-q") await show(page, "reports");
       if (sel === "#po-picker-q") {
@@ -1607,6 +1609,83 @@ print(red)
     const valTaps = newTapProblems(await tapAndFont(valRun.page));
     check(valTaps.length === 0, "valuation report taps " + valTaps.join("; "));
     await valRun.page.close();
+
+    const orderRun = await boot(context, origin + "/index.html", "100", true, true);
+    await orderRun.page.setViewportSize({ width: 390, height: 844 });
+    await ready(orderRun.page);
+    await orderRun.page.evaluate(() => {
+      const shop = window.InmarShop;
+      [
+        { id: "77777777-7777-4777-8777-777777777791", name: "ZZ ten", part_number: "ZZ-N-10", area: "Mezzanine", location: "ZZ-N1", qty: 2, qty_used: 1 },
+        { id: "77777777-7777-4777-8777-777777777792", name: "ZZ two", part_number: "ZZ-N-2", area: "Mezzanine", location: "ZZ-N1", qty: 4, qty_used: 0 },
+        { id: "77777777-7777-4777-8777-777777777793", name: "ZZ one", part_number: "ZZ-N-1", area: "Mezzanine", location: "ZZ-N1", qty: 1, qty_used: 3 }
+      ].forEach(row => {
+        const item = Object.assign({
+          barcode: row.part_number, category: "ZZ", source: "ZZ", notes: "", sell_price: 10, buy_price: 4,
+          list_price: 8, reorder_level: 0, exclude_from_valuation: false, vendor_part_number: "ZZ-V-" + row.part_number,
+          updated_at: "2026-12-19T21:10:00Z", updated_by: "ZZ Test Staff", is_active: true
+        }, row);
+        shop.inventory.push(item);
+        window.__phoneDb.inventory.push(Object.assign({}, item));
+      });
+      window.renderShelves();
+    });
+    await show(orderRun.page, "shelves");
+    await orderRun.page.evaluate(() => {
+      const heading = [...document.querySelectorAll(".area-heading")].find(b => b.textContent.startsWith("Mezzanine"));
+      if (heading) heading.click();
+    });
+    await orderRun.page.waitForTimeout(80);
+    await orderRun.page.evaluate(() => {
+      const row = [...document.querySelectorAll(".shelf-row")].find(b => b.textContent.startsWith("ZZ-N1"));
+      if (row) row.click();
+    });
+    await orderRun.page.waitForTimeout(80);
+    const shelfOpened = await orderRun.page.evaluate(() => ({
+      parts: [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value),
+      sort: (document.getElementById("shelf-sort") || {}).value || "",
+      find: !!document.getElementById("shelf-find"),
+      print: (document.getElementById("shelf-count-print-btn") || {}).textContent || "",
+      marks: [...document.querySelectorAll(".shelf-updated-mark")].map(n => n.textContent)
+    }));
+    check(shelfOpened.parts.join(",") === "ZZ-N-1,ZZ-N-2,ZZ-N-10", "shelf default part order " + JSON.stringify(shelfOpened.parts));
+    check(shelfOpened.sort === "part" && shelfOpened.find && shelfOpened.print.includes("Print count sheet"), "shelf sort find print controls " + JSON.stringify(shelfOpened));
+    check(shelfOpened.marks.every(text => text.includes("Not updated today") || text.includes("Updated today")), "shelf save markers stay " + JSON.stringify(shelfOpened.marks));
+    await orderRun.page.fill("#shelf-find", "ZZ-N-2");
+    await orderRun.page.waitForTimeout(50);
+    const shelfFound = await orderRun.page.evaluate(() => [...document.querySelectorAll(".shelf-card")].filter(card => !card.hidden).map(card => card.querySelector("[data-f=part]").value));
+    check(shelfFound.join(",") === "ZZ-N-2", "shelf find filters one part " + JSON.stringify(shelfFound));
+    await orderRun.page.evaluate(() => {
+      const input = document.getElementById("shelf-find");
+      input.value = "";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await orderRun.page.waitForTimeout(50);
+    const restored = await orderRun.page.evaluate(() => [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value));
+    check(restored.join(",") === "ZZ-N-1,ZZ-N-2,ZZ-N-10", "clearing find restores the shelf " + JSON.stringify(restored));
+    const orderBeforeSave = restored.slice();
+    const renamed = await saveShelfCardField(orderRun.page, "ZZ-N-2", "name", "ZZ renamed two");
+    const afterSave = await orderRun.page.evaluate(() => ({
+      parts: [...document.querySelectorAll(".shelf-card [data-f=part]")].map(i => i.value),
+      name: ((window.InmarShop.inventory || []).find(item => item.part_number === "ZZ-N-2") || {}).name || ""
+    }));
+    check(afterSave.name === "ZZ renamed two" && afterSave.parts.join(",") === orderBeforeSave.join(","), "saved shelf card keeps its place " + JSON.stringify({ renamed, afterSave }));
+    check(!renamed.unsaved && !renamed.dirty, "renamed save stays clean " + JSON.stringify(renamed));
+    await orderRun.page.click("#shelf-count-print-btn");
+    await orderRun.page.waitForTimeout(200);
+    const countSheet = await orderRun.page.evaluate(() => {
+      const host = document.getElementById("print-sheet");
+      const root = host && host.querySelector(".print-sheet-scroll div");
+      const shadow = root && root.shadowRoot;
+      const text = shadow ? shadow.textContent : "";
+      const parts = shadow ? [...shadow.querySelectorAll("[data-part]")].map(row => row.getAttribute("data-part")) : [];
+      return { open: !!host, text, parts };
+    });
+    check(countSheet.open && countSheet.parts.join(",") === "ZZ-N-1,ZZ-N-2,ZZ-N-10", "print sheet rows match screen order " + JSON.stringify(countSheet.parts));
+    check(countSheet.text.includes("Mezzanine") && countSheet.text.includes("ZZ-N1") && countSheet.text.includes("Counted by") && !countSheet.text.includes("ZZ-V-ZZ-N-1"), "print sheet header and no vendor # " + countSheet.text.slice(0, 180));
+    const orderOver = await overflowReport(orderRun.page);
+    check(orderOver.length === 0, "shelf print view overflow " + orderOver.join("; "));
+    await orderRun.page.close();
 
     console.log("phone layout pass so far, failures", failures.length);
     if (failures.length) failures.forEach(f => console.log("FAIL", f));

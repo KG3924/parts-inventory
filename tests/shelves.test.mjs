@@ -17,9 +17,13 @@ import {
   samePrice,
   sellFromListFactor,
   shelfCardDirty,
+  shelfCountSheetHtml,
+  shelfFindMatch,
   shelfKey,
   shelfSavedLine,
   shelfUpdatedToday,
+  sortShelfParts,
+  stableShelfOrder,
   tickVisible,
   trimVendorPart
 } from "../src/shelves.js";
@@ -216,4 +220,61 @@ test("updated today follows the Chicago calendar day", () => {
   assert.equal(shelfUpdatedToday({ updated_at: "2026-12-22T05:30:00Z" }, now), false);
   assert.equal(shelfUpdatedToday({ updated_at: "2026-12-19T21:10:00Z" }, now), false);
   assert.equal(shelfUpdatedToday({}, now), false);
+});
+
+const shelfOrderRows = [
+  { id: "a", name: "ZZ Hose", part_number: "ZZ-10", qty: 3, qty_used: 1, vendor_part_number: "ZZ-V-10" },
+  { id: "b", name: "ZZ Blade", part_number: "ZZ-2", qty: 4, qty_used: 0, vendor_part_number: "ZZ-V-2" },
+  { id: "c", name: "ZZ Pump", part_number: "ZZ-1", qty: 1, qty_used: 2, vendor_part_number: "ZZ-V-1" }
+];
+
+test("shelf parts sort by natural part number so 2 comes before 10", () => {
+  const ordered = sortShelfParts(shelfOrderRows, "part");
+  assert.deepEqual(ordered.map(item => item.part_number), ["ZZ-1", "ZZ-2", "ZZ-10"]);
+});
+
+test("shelf parts can sort by name", () => {
+  const ordered = sortShelfParts(shelfOrderRows, "name");
+  assert.deepEqual(ordered.map(item => item.name), ["ZZ Blade", "ZZ Hose", "ZZ Pump"]);
+});
+
+test("a saved item keeps its index when the shelf list is held", () => {
+  const opened = sortShelfParts(shelfOrderRows, "part");
+  const held = opened.map(item => item.id);
+  const saved = opened.map(item => item.id === "b"
+    ? { ...item, name: "ZZ renamed blade", part_number: "ZZ-99", qty: 9 }
+    : item);
+  const afterSave = stableShelfOrder(saved, held);
+  assert.equal(afterSave.findIndex(item => item.id === "b"), held.indexOf("b"));
+  assert.deepEqual(afterSave.map(item => item.id), held);
+});
+
+test("shelf find matches part number or name and ignores a blank query", () => {
+  assert.equal(shelfFindMatch(shelfOrderRows[0], ""), true);
+  assert.equal(shelfFindMatch(shelfOrderRows[0], "zz-10"), true);
+  assert.equal(shelfFindMatch(shelfOrderRows[0], "hose"), true);
+  assert.equal(shelfFindMatch(shelfOrderRows[0], "blade"), false);
+  assert.equal(shelfFindMatch(shelfOrderRows[1], "ZZ-2"), true);
+});
+
+test("print count sheet lists active rows in the same order as the screen", () => {
+  const screen = sortShelfParts(shelfOrderRows, "part");
+  const html = shelfCountSheetHtml({
+    area: "Mezzanine",
+    shelf: "A1-03",
+    printedAt: "2026-12-23T18:00:00Z",
+    parts: screen.concat([{ id: "off", name: "ZZ Hidden", part_number: "ZZ-0", qty: 8, qty_used: 1, is_active: false, vendor_part_number: "ZZ-V-OFF" }])
+  });
+  const partOrder = [...html.matchAll(/data-part="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(partOrder, screen.map(item => item.part_number));
+  assert.equal(html.includes("ZZ Hidden"), false);
+  assert.equal(html.includes("ZZ-V-10"), false);
+  assert.equal(html.includes("ZZ-V-OFF"), false);
+  assert.equal(html.includes("Mezzanine"), true);
+  assert.equal(html.includes("A1-03"), true);
+  assert.equal(html.includes("Counted by"), true);
+  assert.equal(html.includes("Date counted"), true);
+  assert.equal(html.includes("Counted New"), true);
+  assert.equal(html.includes("Counted Used"), true);
+  assert.match(html, /thead[\s\S]*Part #/);
 });
