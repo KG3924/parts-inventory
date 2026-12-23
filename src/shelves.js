@@ -12,6 +12,9 @@ export const SEED_AREAS = ["Mezzanine", "Parts Room", "Warehouse Rack"];
 export const NO_AREA_MARK = "__no_area__";
 export const AREA_SCREEN_MARK = "__area__";
 export const NO_SHELF_MARK = "__none__";
+export const SHELF_SORT_KEY = "inv_shelf_sort";
+export const SHELF_SORT_PART = "part";
+export const SHELF_SORT_NAME = "name";
 
 export function shelfKey(value) {
   return String(value == null ? "" : value).trim().toLowerCase();
@@ -24,6 +27,165 @@ export function shelfText(value) {
 
 export function naturalShelfCompare(a, b) {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function naturalPartCompare(a, b) {
+  return String(a == null ? "" : a).localeCompare(String(b == null ? "" : b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function readShelfSort(storage) {
+  try {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    const value = store && store.getItem ? store.getItem(SHELF_SORT_KEY) : "";
+    return value === SHELF_SORT_NAME ? SHELF_SORT_NAME : SHELF_SORT_PART;
+  } catch (e) {
+    return SHELF_SORT_PART;
+  }
+}
+
+export function writeShelfSort(value, storage) {
+  const next = value === SHELF_SORT_NAME ? SHELF_SORT_NAME : SHELF_SORT_PART;
+  try {
+    const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+    if (store && store.setItem) store.setItem(SHELF_SORT_KEY, next);
+  } catch (e) { /* private mode can refuse storage */ }
+  return next;
+}
+
+function partIsOff(item) {
+  return !!(item && item.is_active === false);
+}
+
+export function sortShelfParts(parts, sortKey) {
+  const key = sortKey === SHELF_SORT_NAME ? SHELF_SORT_NAME : SHELF_SORT_PART;
+  return (parts || []).slice().sort((a, b) => {
+    const off = (partIsOff(a) ? 1 : 0) - (partIsOff(b) ? 1 : 0);
+    if (off) return off;
+    if (key === SHELF_SORT_NAME) {
+      const byName = String(a && a.name || "").localeCompare(String(b && b.name || ""), undefined, { numeric: true, sensitivity: "base" });
+      if (byName) return byName;
+      return naturalPartCompare(a && a.part_number, b && b.part_number);
+    }
+    const byPart = naturalPartCompare(a && a.part_number, b && b.part_number);
+    if (byPart) return byPart;
+    return String(a && a.name || "").localeCompare(String(b && b.name || ""), undefined, { numeric: true, sensitivity: "base" });
+  });
+}
+
+export function stableShelfOrder(parts, heldIds, sortKey) {
+  const list = parts || [];
+  const byId = new Map();
+  list.forEach(item => {
+    if (item && item.id != null) byId.set(String(item.id), item);
+  });
+  const ordered = [];
+  (heldIds || []).forEach(id => {
+    const key = String(id);
+    const hit = byId.get(key);
+    if (!hit) return;
+    ordered.push(hit);
+    byId.delete(key);
+  });
+  return ordered.concat(sortShelfParts([...byId.values()], sortKey));
+}
+
+function compactFind(value) {
+  return String(value == null ? "" : value).toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+export function shelfFindMatch(item, query) {
+  const q = String(query == null ? "" : query).trim().toLowerCase();
+  if (!q) return true;
+  const part = String(item && item.part_number || "").toLowerCase();
+  const name = String(item && item.name || "").toLowerCase();
+  if (part.includes(q) || name.includes(q)) return true;
+  const compact = compactFind(q);
+  return !!(compact && (compactFind(part).includes(compact) || compactFind(name).includes(compact)));
+}
+
+function escapeShelfHtml(value) {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function chicagoPrintDate(value) {
+  const stamp = chicagoParts(value || new Date());
+  if (!stamp) return "";
+  return stamp.month + " " + stamp.day + ", " + stamp.year;
+}
+
+function qtyText(value) {
+  const n = Number(value);
+  return isFinite(n) ? String(n) : "0";
+}
+
+export function shelfCountSheetHtml(opts) {
+  const options = opts || {};
+  const area = areaText(options.area) || "No area";
+  const shelf = shelfText(options.shelf) || "No shelf";
+  const printed = chicagoPrintDate(options.printedAt);
+  const parts = (options.parts || []).filter(item => item && item.is_active !== false);
+  const rows = parts.map((item, index) => {
+    const part = item.part_number || "";
+    return `<tr data-part="${escapeShelfHtml(part)}">`
+      + `<td class="count-num">${index + 1}</td>`
+      + `<td class="count-part">${escapeShelfHtml(part)}</td>`
+      + `<td class="count-name">${escapeShelfHtml(item.name || "")}</td>`
+      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty))}</td>`
+      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty_used))}</td>`
+      + `<td class="count-write"></td>`
+      + `<td class="count-write"></td>`
+      + `<td class="count-notes"></td>`
+      + `</tr>`;
+  }).join("");
+  const empty = parts.length ? "" : `<tr><td colspan="8">No active parts on this shelf.</td></tr>`;
+  return `<style>
+    .shelf-count-sheet { font-family: system-ui, sans-serif; color: #111; font-size: 12px; }
+    .shelf-count-sheet h1 { font-size: 18px; margin: 0 0 8px; }
+    .shelf-count-meta { margin: 0 0 6px; }
+    .shelf-count-writein { margin: 0 0 10px; }
+    .shelf-count-writein span { display: inline-block; min-width: 12rem; border-bottom: 1px solid #111; margin-right: 1.25rem; }
+    table.shelf-count-table { width: 100%; min-width: 720px; border-collapse: collapse; }
+    table.shelf-count-table thead { display: table-header-group; }
+    table.shelf-count-table th, table.shelf-count-table td { border: 1px solid #111; padding: 8px 6px; text-align: left; vertical-align: top; }
+    table.shelf-count-table th { font-size: 11px; }
+    table.shelf-count-table tr { break-inside: avoid; page-break-inside: avoid; }
+    table.shelf-count-table .count-num, table.shelf-count-table .count-qty { width: 3.2rem; text-align: center; }
+    table.shelf-count-table .count-write, table.shelf-count-table .count-notes { height: 2.1rem; min-width: 4.5rem; }
+    table.shelf-count-table .count-notes { min-width: 7rem; }
+    @media print { table.shelf-count-table { min-width: 0; } }
+  </style>
+  <div class="shelf-count-sheet">
+    <h1>Shelf count sheet</h1>
+    <p class="shelf-count-meta"><strong>Area:</strong> ${escapeShelfHtml(area)}</p>
+    <p class="shelf-count-meta"><strong>Shelf:</strong> ${escapeShelfHtml(shelf)}</p>
+    <p class="shelf-count-meta"><strong>Date printed:</strong> ${escapeShelfHtml(printed)}</p>
+    <p class="shelf-count-meta"><strong>Item count:</strong> ${parts.length}</p>
+    <p class="shelf-count-writein"><strong>Counted by:</strong> <span></span></p>
+    <p class="shelf-count-writein"><strong>Date counted:</strong> <span></span></p>
+    <table class="shelf-count-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Part #</th>
+          <th>Name</th>
+          <th>New qty</th>
+          <th>Used qty</th>
+          <th>Counted New</th>
+          <th>Counted Used</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>${rows || empty}</tbody>
+    </table>
+  </div>`;
+}
+
+export function shelfCountPrintPageCss() {
+  return "@media print { @page { size: letter landscape; margin: 0.45in; } }";
 }
 
 export function canonicalShelf(typed, items) {
@@ -181,6 +343,7 @@ function chicagoParts(value) {
   const get = type => (parts.find(part => part.type === type) || {}).value || "";
   return {
     ymd: new Intl.DateTimeFormat("en-CA", { timeZone: SHELF_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(date),
+    year: get("year"),
     month: get("month"),
     day: get("day"),
     hour: get("hour"),
@@ -485,7 +648,12 @@ const state = {
   drafts: new Map(),
   shown: new Map(),
   noneShelfCode: "",
-  notUpdatedOnly: false
+  notUpdatedOnly: false,
+  findQuery: "",
+  sortKey: SHELF_SORT_PART,
+  heldIds: [],
+  listScroll: 0,
+  findFocus: false
 };
 
 export function shelfScreenDirty() {
@@ -620,6 +788,14 @@ export function renderShelves(opts) {
     });
     const search = document.getElementById("shelf-add-search");
     if (search) state.addQuery = search.value;
+    const find = document.getElementById("shelf-find");
+    if (find) {
+      state.findQuery = find.value;
+      state.findFocus = document.activeElement === find;
+    }
+    const sort = document.getElementById("shelf-sort");
+    if (sort) state.sortKey = sort.value === SHELF_SORT_NAME ? SHELF_SORT_NAME : SHELF_SORT_PART;
+    state.listScroll = window.scrollY || document.documentElement.scrollTop || 0;
     root.querySelectorAll(".shelf-add-tick").forEach(box => {
       if (box.checked) state.addTicks.add(box.value);
       else state.addTicks.delete(box.value);
@@ -805,6 +981,11 @@ function openShelf(code, areaName) {
   state.drafts = new Map();
   state.noneShelfCode = "";
   state.notUpdatedOnly = false;
+  state.findQuery = "";
+  state.heldIds = [];
+  state.listScroll = 0;
+  state.findFocus = false;
+  state.sortKey = readShelfSort();
   pushShelfHistory(code, state.openArea);
   renderShelves({ preserve: false });
 }
@@ -879,23 +1060,67 @@ function renderShelfDetail(root) {
   heading.textContent = title;
   card.appendChild(heading);
   if (!hasVendor()) card.appendChild(el("p", { className: "hint", text: "Vendor part # needs the sg1_vendor_part_number SQL step." }));
+  const printable = parts.filter(item => !partOff(item));
+  const countBtn = el("button", { type: "button", className: "tap", id: "shelf-count-print-btn" });
+  countBtn.textContent = "Print count sheet (" + printable.length + ")";
+  countBtn.addEventListener("click", () => printCountSheet(code, areaName));
+  card.appendChild(countBtn);
   if (!state.noneView) {
     const printBtn = el("button", { type: "button", className: "tap", id: "shelf-print-btn" });
-    const printable = parts.filter(item => !partOff(item));
     printBtn.textContent = "Print labels for this shelf (" + printable.length + ")";
     printBtn.addEventListener("click", () => printThisShelf(code, printable, areaName));
     card.appendChild(printBtn);
-    card.appendChild(addPartsBlock(code, areaName, false));
-  } else if (hasArea()) {
-    card.appendChild(el("label", { for: "shelf-none-code", text: "Shelf code" }));
-    const noneCode = el("input", { id: "shelf-none-code", type: "text", maxlength: "40", autocomplete: "off" });
-    noneCode.placeholder = "e.g. A1-03";
-    noneCode.value = state.noneShelfCode;
-    noneCode.addEventListener("input", () => { state.noneShelfCode = noneCode.value; });
-    card.appendChild(noneCode);
-    card.appendChild(addPartsBlock(code, areaName, true));
   }
-  appendShelfShow(card);
+  card.appendChild(el("label", { for: "shelf-sort", text: "Sort" }));
+  const sort = el("select", { id: "shelf-sort" });
+  [["part", "Part #"], ["name", "Name"]].forEach(pair => {
+    const opt = el("option");
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    if ((state.sortKey || readShelfSort()) === pair[0]) opt.selected = true;
+    sort.appendChild(opt);
+  });
+  sort.addEventListener("change", () => {
+    state.sortKey = writeShelfSort(sort.value);
+    state.heldIds = [];
+    renderShelves({ preserve: true });
+  });
+  card.appendChild(sort);
+  card.appendChild(el("label", { for: "shelf-find", text: "Find on this shelf" }));
+  const find = el("input", {
+    id: "shelf-find",
+    type: "search",
+    name: "shelf-find-lookup",
+    autocomplete: "off",
+    autocorrect: "off",
+    autocapitalize: "off",
+    spellcheck: "false",
+    enterkeyhint: "search",
+    placeholder: "Part # or name"
+  });
+  find.value = state.findQuery || "";
+  find.addEventListener("input", () => {
+    const next = find.value;
+    if (!String(state.findQuery || "").trim() && String(next || "").trim()) {
+      state.listScroll = window.scrollY || document.documentElement.scrollTop || 0;
+    }
+    const clearing = !!String(state.findQuery || "").trim() && !String(next || "").trim();
+    state.findQuery = next;
+    if (clearing) {
+      const shownCards = document.querySelectorAll(".shelf-card").length;
+      const expected = shelfCardsForCurrentFilters(false).length;
+      if (shownCards < expected) {
+        state.findFocus = true;
+        renderShelves({ preserve: true });
+      } else {
+        applyShelfFindVisibility();
+      }
+      window.scrollTo(0, state.listScroll || 0);
+      return;
+    }
+    applyShelfFindVisibility();
+  });
+  card.appendChild(find);
   const notUpdated = parts.filter(item => !shelfUpdatedToday(item)).length;
   const filterBtn = el("button", { type: "button", className: "secondary tap", id: "shelf-not-updated-btn" });
   filterBtn.textContent = state.notUpdatedOnly
@@ -907,24 +1132,93 @@ function renderShelfDetail(root) {
   });
   card.appendChild(filterBtn);
   card.appendChild(el("p", { className: "hint", id: "shelf-updated-rule", text: "Updated today means this part was saved today in US Central time." }));
+  if (!state.noneView) {
+    card.appendChild(addPartsBlock(code, areaName, false));
+  } else if (hasArea()) {
+    card.appendChild(el("label", { for: "shelf-none-code", text: "Shelf code" }));
+    const noneCode = el("input", { id: "shelf-none-code", type: "text", maxlength: "40", autocomplete: "off" });
+    noneCode.placeholder = "e.g. A1-03";
+    noneCode.value = state.noneShelfCode;
+    noneCode.addEventListener("input", () => { state.noneShelfCode = noneCode.value; });
+    card.appendChild(noneCode);
+    card.appendChild(addPartsBlock(code, areaName, true));
+  }
+  appendShelfShow(card);
   root.appendChild(card);
-  const visible = state.notUpdatedOnly
-    ? parts.filter(item => {
+  const ordered = orderedShelfParts(parts);
+  let visible = state.notUpdatedOnly
+    ? ordered.filter(item => {
       if (!shelfUpdatedToday(item)) return true;
       const draft = state.drafts.get(item.id);
       const shown = state.shown.get(item.id);
       return !!(draft && shown && shelfCardDirty(draft, shown));
     })
-    : parts;
-  visible.slice().sort((a, b) => {
-    const off = (partOff(a) ? 1 : 0) - (partOff(b) ? 1 : 0);
-    if (off) return off;
-    return String(a.name || "").localeCompare(String(b.name || ""));
-  }).forEach(item => {
+    : ordered;
+  if (String(state.findQuery || "").trim()) {
+    visible = visible.filter(item => shelfFindMatch(item, state.findQuery));
+  }
+  visible.forEach(item => {
     root.appendChild(shelfCard(item, code));
   });
   if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? (hasArea() ? "No parts with no shelf in this area." : "Every part has a shelf.") : "No parts on this shelf yet." }));
+  else if (!visible.length && String(state.findQuery || "").trim()) root.appendChild(el("p", { className: "hint", id: "shelf-find-empty", text: "No parts on this shelf match." }));
   else if (!visible.length) root.appendChild(el("p", { className: "hint", text: "Every part on this shelf was updated today." }));
+  restoreShelfView();
+}
+
+function shelfCardsForCurrentFilters(applyFind) {
+  const ordered = orderedShelfParts(partsHere());
+  let visible = state.notUpdatedOnly
+    ? ordered.filter(item => {
+      if (!shelfUpdatedToday(item)) return true;
+      const draft = state.drafts.get(item.id);
+      const shown = state.shown.get(item.id);
+      return !!(draft && shown && shelfCardDirty(draft, shown));
+    })
+    : ordered;
+  if (applyFind && String(state.findQuery || "").trim()) {
+    visible = visible.filter(item => shelfFindMatch(item, state.findQuery));
+  }
+  return visible;
+}
+
+function applyShelfFindVisibility() {
+  const q = String(state.findQuery || "").trim();
+  let shown = 0;
+  document.querySelectorAll(".shelf-card").forEach(card => {
+    const id = card.getAttribute("data-id");
+    const item = inventoryRows().find(row => String(row.id) === String(id));
+    const visible = !q || !!(item && shelfFindMatch(item, q));
+    card.hidden = !visible;
+    if (visible) shown++;
+  });
+  const root = document.getElementById("shelves-root");
+  let empty = document.getElementById("shelf-find-empty");
+  if (q && shown === 0) {
+    if (!empty && root) {
+      empty = el("p", { className: "hint", id: "shelf-find-empty", text: "No parts on this shelf match." });
+      root.appendChild(empty);
+    }
+  } else if (empty) empty.remove();
+}
+
+function orderedShelfParts(parts) {
+  const sortKey = state.sortKey || readShelfSort();
+  const ordered = state.heldIds && state.heldIds.length
+    ? stableShelfOrder(parts, state.heldIds, sortKey)
+    : sortShelfParts(parts, sortKey);
+  state.heldIds = ordered.map(item => item.id);
+  return ordered;
+}
+
+function restoreShelfView() {
+  const find = document.getElementById("shelf-find");
+  if (find && state.findFocus) {
+    find.focus();
+    const end = find.value.length;
+    try { find.setSelectionRange(end, end); } catch (e) { /* search inputs on some phones */ }
+  }
+  if (state.listScroll) window.scrollTo(0, state.listScroll);
 }
 
 function addPartsBlock(code, areaName, noneTarget) {
@@ -1085,6 +1379,7 @@ async function addSelected(code, areaName, noneTarget) {
   const wrote = await writeShelfPayload(client, ids, payload);
   if (wrote.error) { shop().showStatus(shop().plainDbError(wrote.error, "save"), "error"); return; }
   if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  state.heldIds = [];
   renderShelves({ preserve: true });
 }
 
@@ -1157,6 +1452,7 @@ async function addSelectedToArea(areaName) {
   const wrote = await writeShelfPayload(client, ids, payload);
   if (wrote.error) { shop().showStatus(shop().plainDbError(wrote.error, "save"), "error"); return; }
   if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  state.heldIds = [];
   renderShelves({ preserve: true });
 }
 
@@ -1332,6 +1628,7 @@ async function removeFromShelf(item, code) {
   if (error) { shop().showStatus(shop().plainDbError(error, "save"), "error"); return; }
   state.drafts.delete(item.id);
   if (typeof window.shopLoadInventory === "function") await window.shopLoadInventory();
+  state.heldIds = [];
   renderShelves({ preserve: true });
 }
 
@@ -1575,7 +1872,30 @@ function printThisShelf(code, parts, areaName) {
   window.shopPrintShelfLabels(filter, parts.map(p => p.id));
 }
 
+function printCountSheet(code, areaName) {
+  const parts = orderedShelfParts(partsHere()).filter(item => !partOff(item));
+  const html = shelfCountSheetHtml({
+    area: hasArea() ? areaName : "",
+    shelf: state.noneView ? "" : code,
+    printedAt: new Date().toISOString(),
+    parts
+  });
+  if (typeof window.openPrintSheet === "function") {
+    window.openPrintSheet("Shelf count sheet", html, {
+      kind: "document",
+      plain: true,
+      share: false,
+      pageCss: shelfCountPrintPageCss()
+    });
+    return;
+  }
+  if (typeof window.printDocWindow === "function") {
+    window.printDocWindow("Shelf count sheet", html, { plain: true });
+  }
+}
+
 export function installShelves() {
+  state.sortKey = readShelfSort();
   window.renderShelves = renderShelves;
   window.shelfScreenDirty = shelfScreenDirty;
   window.discardShelfDrafts = discardShelfDrafts;
