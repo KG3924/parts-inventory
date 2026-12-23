@@ -1545,14 +1545,16 @@ print(red)
     const valStart = await valRun.page.evaluate(() => {
       const root = document.getElementById("valuation-report-root");
       const listBox = root && root.querySelector('[data-val-col="list_price"]');
+      const lineBox = root && root.querySelector('[data-val-col="line_value"]');
       return {
         text: (root && root.innerText) || "",
         listOn: !!(listBox && listBox.checked),
+        lineOn: !!(lineBox && lineBox.checked),
         missing: !!(root && root.querySelector("#val-missing-price"))
       };
     });
     check(valStart.text.includes("Total inventory valuation") || valStart.text.includes("One line per part"), "valuation report missing " + valStart.text.slice(0, 80));
-    check(valStart.listOn && valStart.missing, "valuation list price and missing-price controls " + JSON.stringify(valStart));
+    check(valStart.listOn && valStart.lineOn && valStart.missing, "valuation list price, line value, and missing-price controls " + JSON.stringify(valStart));
     await valRun.page.evaluate(() => {
       const box = document.querySelector('[data-val-col="list_price"]');
       box.checked = false;
@@ -1572,6 +1574,27 @@ print(red)
     check(!listOff.labels.includes("List price") && listOff.labels.includes("Buy price"), "list price column still shown " + JSON.stringify(listOff.labels.slice(0, 12)));
     check(!listOff.checked, "list price checkbox stayed on");
     check(listOff.saved.includes("list_price"), "list price pref not saved " + listOff.saved);
+    await valRun.page.evaluate(() => {
+      const box = document.querySelector('[data-val-col="line_value"]');
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await valRun.page.waitForTimeout(50);
+    const lineOff = await valRun.page.evaluate(() => {
+      const root = document.getElementById("valuation-report-root");
+      const labels = [...root.querySelectorAll("td[data-label]")].map(td => td.getAttribute("data-label"));
+      const box = root.querySelector('[data-val-col="line_value"]');
+      return {
+        labels,
+        checked: !!(box && box.checked),
+        text: (root && root.innerText) || "",
+        saved: localStorage.getItem("inv_valuation_report_columns") || ""
+      };
+    });
+    check(!lineOff.labels.includes("Line value") && lineOff.labels.includes("Buy price"), "line value column still shown " + JSON.stringify(lineOff.labels.slice(0, 12)));
+    check(!lineOff.checked, "line value checkbox stayed on");
+    check(lineOff.saved.includes("line_value"), "line value pref not saved " + lineOff.saved);
+    check(/Total \$/.test(lineOff.text), "valuation total missing after hiding line value " + lineOff.text.slice(0, 160));
     await valRun.page.evaluate(() => {
       const box = document.getElementById("val-missing-price");
       box.checked = true;

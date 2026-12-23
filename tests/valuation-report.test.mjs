@@ -136,7 +136,8 @@ test("default columns include every requested field", () => {
     "qty_used",
     "list_price",
     "buy_price",
-    "status"
+    "status",
+    "line_value"
   ]);
 });
 
@@ -152,6 +153,39 @@ test("column prefs remember a subset and fall back to all", () => {
   assert.equal(missingListKey.includes("list_price"), true);
   assert.equal(missingListKey.includes("buy_price"), false);
   assert.equal(missingListKey.includes("name"), true);
+  const missingLineValueKey = parseColumnPrefs({
+    name: true,
+    part_number: true,
+    vendor_part_number: true,
+    source: true,
+    category: true,
+    area: true,
+    shelf: true,
+    qty: true,
+    qty_used: true,
+    list_price: true,
+    buy_price: true,
+    status: true
+  });
+  assert.equal(missingLineValueKey.includes("line_value"), true);
+  const oldSavedArray = parseColumnPrefs(JSON.stringify([
+    "name",
+    "part_number",
+    "vendor_part_number",
+    "source",
+    "category",
+    "area",
+    "shelf",
+    "qty",
+    "qty_used",
+    "list_price",
+    "buy_price",
+    "status"
+  ]));
+  assert.equal(oldSavedArray.includes("line_value"), true);
+  const lineValueOff = parseColumnPrefs(serializeColumnPrefs(defaultColumnIds().filter(id => id !== "line_value")));
+  assert.equal(lineValueOff.includes("line_value"), false);
+  assert.equal(lineValueOff.includes("buy_price"), true);
 });
 
 test("turning a column off hides it on screen and in print", () => {
@@ -167,7 +201,80 @@ test("turning a column off hides it on screen and in print", () => {
   assert.match(printHead, /Part name/);
   assert.equal(printHead.includes("Vendor part #"), false);
   assert.match(screen, /ZZ Blade 10in/);
-  assert.match(screen, /Line value/);
+  assert.equal(screenHead.includes("Line value"), false);
+});
+
+test("line value can be turned off in the column picker", () => {
+  const screenAll = valuationScreenHtml(buildValuationReport(zz, { status: "both" }));
+  assert.match(screenAll, /data-val-col="line_value"/);
+  assert.match(screenAll, /data-val-col="line_value" checked/);
+  assert.match(screenAll, /Line value/);
+  const shown = buildValuationReport(zz, { status: "both" });
+  const shownScreen = valuationScreenHtml(shown);
+  const shownPrint = valuationPrintHtml(shown, { printedAt: "2026-12-22T21:05:00.000Z" });
+  const shownScreenHead = shownScreen.slice(shownScreen.indexOf("<thead>"), shownScreen.indexOf("</thead>"));
+  const shownPrintHead = shownPrint.slice(shownPrint.indexOf("<thead>"), shownPrint.indexOf("</thead>"));
+  assert.match(shownScreenHead, /Line value/);
+  assert.match(shownPrintHead, /Line value/);
+  assert.match(shownScreen, /data-label="Line value"/);
+  const report = buildValuationReport(zz, {
+    columns: defaultColumnIds().filter(id => id !== "line_value")
+  });
+  const screen = valuationScreenHtml(report);
+  const print = valuationPrintHtml(report, { printedAt: "2026-12-22T21:05:00.000Z" });
+  const screenHead = screen.slice(screen.indexOf("<thead>"), screen.indexOf("</thead>"));
+  const printHead = print.slice(print.indexOf("<thead>"), print.indexOf("</thead>"));
+  assert.equal(screenHead.includes("Line value"), false);
+  assert.equal(printHead.includes("Line value"), false);
+  assert.equal(screen.includes('data-label="Line value"'), false);
+  assert.equal(print.includes('data-label="Line value"'), false);
+  assert.match(screen, /data-val-col="line_value"/);
+  assert.equal(screen.includes('data-val-col="line_value" checked'), false);
+  assert.match(screenHead, /Buy price/);
+  assert.match(screen, /Total \$48\.00/);
+  assert.match(screen, /<strong>Total<\/strong>/);
+  assert.match(print, /This page \$48\.00/);
+  assert.match(print, /Inventory at Cost \$48\.00/);
+  assert.equal(report.total, existingInventoryAtCost(zz));
+  assert.equal(shown.total, report.total);
+});
+
+test("old saved column choices still show line value by default", () => {
+  const oldMap = {
+    name: true,
+    part_number: true,
+    vendor_part_number: false,
+    source: true,
+    category: true,
+    area: true,
+    shelf: true,
+    qty: true,
+    qty_used: true,
+    list_price: false,
+    buy_price: true,
+    status: true
+  };
+  const fromMap = buildValuationReport(zz, { columns: oldMap });
+  assert.equal(fromMap.columns.includes("line_value"), true);
+  assert.equal(fromMap.columns.includes("list_price"), false);
+  const mapScreen = valuationScreenHtml(fromMap);
+  const mapHead = mapScreen.slice(mapScreen.indexOf("<thead>"), mapScreen.indexOf("</thead>"));
+  assert.match(mapHead, /Line value/);
+  assert.equal(mapHead.includes("List price"), false);
+  const oldArray = JSON.stringify([
+    "name",
+    "part_number",
+    "source",
+    "qty",
+    "buy_price",
+    "status"
+  ]);
+  const fromArray = buildValuationReport(zz, { columns: oldArray });
+  assert.equal(fromArray.columns.includes("line_value"), true);
+  const arrayScreen = valuationScreenHtml(fromArray);
+  const arrayHead = arrayScreen.slice(arrayScreen.indexOf("<thead>"), arrayScreen.indexOf("</thead>"));
+  assert.match(arrayHead, /Line value/);
+  assert.equal(fromArray.total, existingInventoryAtCost(zz));
 });
 
 test("list price can be turned off in the column picker", () => {
@@ -309,6 +416,7 @@ test("has stock missing price keeps supplier filters and source then name sort",
   assert.match(screen, /Has stock, missing price/);
   assert.match(screen, /Prices needed/);
   assert.match(screen, /Price needed/);
+  assert.equal(screen.includes("<th>Line value</th>"), false);
   assert.match(screen, /List price missing/);
   assert.match(screen, /List price on file/);
   const print = valuationPrintHtml(report, { printedAt: "2026-12-22T21:05:00.000Z" });

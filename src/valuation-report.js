@@ -20,7 +20,8 @@ export const VALUATION_COLUMNS = [
   { id: "qty_used", label: "Used qty" },
   { id: "list_price", label: "List price" },
   { id: "buy_price", label: "Buy price" },
-  { id: "status", label: "Status" }
+  { id: "status", label: "Status" },
+  { id: "line_value", label: "Line value" }
 ];
 
 const COLUMN_IDS = VALUATION_COLUMNS.map(col => col.id);
@@ -51,15 +52,19 @@ function idsFromColumnMap(map) {
 export function parseColumnPrefs(raw) {
   if (raw == null || raw === "") return defaultColumnIds();
   let parsed = raw;
+  let savedArray = false;
   if (typeof raw === "string") {
     try { parsed = JSON.parse(raw); }
     catch (e) { return defaultColumnIds(); }
+    savedArray = Array.isArray(parsed);
   }
   if (Array.isArray(parsed)) {
     const ids = [];
     parsed.forEach(id => {
       if (COLUMN_IDS.includes(id) && !ids.includes(id)) ids.push(id);
     });
+    // Older phones saved a column-id array before Line value was optional.
+    if (savedArray && ids.length && !ids.includes("line_value")) ids.push("line_value");
     return ids.length ? ids : defaultColumnIds();
   }
   if (parsed && typeof parsed === "object") {
@@ -335,6 +340,7 @@ function cellValue(row, columnId) {
   if (columnId === "list_price") return listPriceText(row);
   if (columnId === "buy_price") return moneyUsd(row.buy_price);
   if (columnId === "status") return escapeHtml(row.status);
+  if (columnId === "line_value") return moneyUsd(row.lineValue);
   return "";
 }
 
@@ -376,11 +382,12 @@ function groupKey(row, sort) {
 }
 
 function tableHtml(report, forPrint) {
-  const cols = report.columns || defaultColumnIds();
   const pricesNeeded = !!(report.filters && report.filters.missingPrice);
-  const extraCols = 1;
+  const cols = (report.columns || defaultColumnIds()).filter(id => !(pricesNeeded && id === "line_value"));
+  const extraCols = pricesNeeded ? 1 : 0;
+  const lineValueOn = !pricesNeeded && cols.includes("line_value");
   const head = cols.map(id => `<th>${escapeHtml(columnLabel(id))}</th>`).join("")
-    + (pricesNeeded ? "<th>Price needed</th>" : "<th>Line value</th>");
+    + (pricesNeeded ? "<th>Price needed</th>" : "");
   const body = [];
   let lastGroup = null;
   (report.rows || []).forEach(row => {
@@ -395,16 +402,23 @@ function tableHtml(report, forPrint) {
     }).join("");
     const tail = pricesNeeded
       ? `<td data-label="Price needed">${escapeHtml((row.priceNotes || []).join(" · "))}</td>`
-      : `<td data-label="Line value">${moneyUsd(row.lineValue)}</td>`;
+      : "";
     body.push(`<tr class="val-row${row.starred ? " val-starred" : ""}">${cells}${tail}</tr>`);
   });
   if (!body.length) {
-    body.push(`<tr><td colspan="${cols.length + extraCols}">No parts match these filters.</td></tr>`);
+    body.push(`<tr><td colspan="${Math.max(cols.length + extraCols, 1)}">No parts match these filters.</td></tr>`);
   }
   const tableClass = forPrint ? "val-print-table" : "val-table";
-  const foot = pricesNeeded
-    ? `<tr><td colspan="${cols.length}"><strong>Parts</strong></td><td><strong>${report.rows.length}</strong></td></tr>`
-    : `<tr><td colspan="${cols.length}"><strong>Total</strong></td><td><strong>${moneyUsd(report.total)}</strong></td></tr>`;
+  let foot;
+  if (pricesNeeded) {
+    foot = `<tr><td colspan="${cols.length}"><strong>Parts</strong></td><td><strong>${report.rows.length}</strong></td></tr>`;
+  } else if (lineValueOn && cols.length > 1) {
+    foot = `<tr><td colspan="${cols.length - 1}"><strong>Total</strong></td><td><strong>${moneyUsd(report.total)}</strong></td></tr>`;
+  } else if (lineValueOn) {
+    foot = `<tr><td><strong>Total</strong> <strong>${moneyUsd(report.total)}</strong></td></tr>`;
+  } else {
+    foot = `<tr><td colspan="${Math.max(cols.length, 1)}"><strong>Total</strong> <strong>${moneyUsd(report.total)}</strong></td></tr>`;
+  }
   return `<table class="${tableClass}"><thead><tr>${head}</tr></thead><tbody>${body.join("")}</tbody><tfoot>${foot}</tfoot></table>`;
 }
 
