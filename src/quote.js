@@ -392,7 +392,7 @@ export function installQuote() {
     if (!id) return;                                  // no open quote: unsaved builder as today
     const local = localStorage.getItem('inv_quote') || '[]';
     const base = localStorage.getItem('inv_quote_base');   // read BEFORE openQuote, which overwrites it
-    const p = openQuote(id);
+    const p = openQuote(id, { quiet: true });
     const mine = openQuoteSeq;
     await p;
     if (openQuoteSeq !== mine) return;                // a newer Edit / New quote won: no wipe, no toast
@@ -1443,14 +1443,15 @@ export function installQuote() {
     }
   }
 
-  async function openQuote(id) {
+  async function openQuote(id, opts) {
+    const quiet = !!(opts && opts.quiet);
     const seq = ++openQuoteSeq;
     const still = () => seq === openQuoteSeq;
     resetInvoiceBox();
     if (String(id || '') !== currentQuoteId()) resetQuoteInvoiceUi();
     if (!(await ensureQuotesTables())) {
       if (!still()) return false;
-      shop().showStatus('Quotes tables not installed', 'error');
+      if (!quiet) shop().showStatus('Quotes tables not installed', 'error');
       await refreshQuoteInvoices();
       return false;
     }
@@ -1458,7 +1459,7 @@ export function installQuote() {
     const { data: q, error } = await shop().supabaseClient.from('quotes').select('*').eq('id', id).maybeSingle();
     if (!still()) return false;
     if (error || !q) {
-      shop().showStatus(error ? shop().plainDbError(error, 'load') : 'Quote not found', 'error');
+      if (!quiet) shop().showStatus(error ? shop().plainDbError(error, 'load') : 'Quote not found', 'error');
       await refreshQuoteInvoices();
       return false;
     }
@@ -1509,7 +1510,7 @@ export function installQuote() {
       if (quoteSaleBlocked() || quoteIsVoidFinal()) resetInvoiceBox();
       else fillInvoiceBoxFromDraft(newestOpenDraft());
     }
-    shop().showStatus(`Opened ${q.number}`, 'success');
+    if (!quiet) shop().showStatus(`Opened ${q.number}`, 'success');
     return true;
   }
 
