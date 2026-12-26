@@ -532,6 +532,8 @@ async function main() {
     await page.evaluate(() => { const b = document.getElementById("item-open-order"); b.checked = true; toggleOrderFields(); });
     for (const sel of ["#item-date-ordered", "#item-est-delivery"]) check(!(await dateOk(sel, "#item-location")), await dateOk(sel, "#item-location"));
     await show(page, "reports");
+    await page.selectOption("#report-picker", "adjustments");
+    await page.waitForTimeout(50);
     for (const sel of ["#adj-from", "#adj-to"]) check(!(await dateOk(sel, "#adj-user-filter")), await dateOk(sel, "#adj-user-filter"));
     await show(page, "quote");
     for (const sel of ["#quote-date", "#quote-valid"]) check(!(await dateOk(sel, "#quote-number")), await dateOk(sel, "#quote-number"));
@@ -608,7 +610,11 @@ async function main() {
           await page.waitForTimeout(50);
         }
       }
-      if (sel === "#price-hist-q") await show(page, "reports");
+      if (sel === "#price-hist-q") {
+        await show(page, "reports");
+        await page.selectOption("#report-picker", "price-history");
+        await page.waitForTimeout(50);
+      }
       if (sel === "#po-picker-q") {
         await page.evaluate(() => document.getElementById("po-link-quote").click());
         await page.waitForSelector("#po-picker:not([hidden])");
@@ -1312,6 +1318,7 @@ print(red)
         check(shelfScreenTaps.length === 0, width + " @" + zoom + " inactive shelf screen " + shelfScreenTaps.join("; "));
 
         await show(inactiveRun.page, "reports");
+        await inactiveRun.page.selectOption("#report-picker", "inactive-review");
         await inactiveRun.page.waitForTimeout(200);
         const reportOver = await overflowReport(inactiveRun.page);
         check(reportOver.length === 0, width + " @" + zoom + " inactive review overflow " + reportOver.join("; "));
@@ -1544,6 +1551,16 @@ print(red)
     });
     await show(valRun.page, "reports");
     await valRun.page.waitForTimeout(80);
+    const reportsOpen = await valRun.page.evaluate(() => ({
+      picker: !!(document.getElementById("report-picker")),
+      table: !!document.querySelector("#valuation-report-root table"),
+      summary: (document.getElementById("report-values") || {}).innerText || "",
+      attention: (document.getElementById("attention-list") || {}).innerText || "",
+      visibleReports: [...document.querySelectorAll("#reports .report-block")].filter(card => !card.hidden).length
+    }));
+    check(reportsOpen.picker && reportsOpen.visibleReports === 0 && !reportsOpen.table && !reportsOpen.summary && !reportsOpen.attention, "reports open with no data " + JSON.stringify(reportsOpen));
+    await valRun.page.selectOption("#report-picker", "valuation");
+    await valRun.page.waitForTimeout(50);
     const valStart = await valRun.page.evaluate(() => {
       const root = document.getElementById("valuation-report-root");
       const listBox = root && root.querySelector('[data-val-col="list_price"]');
@@ -1552,11 +1569,15 @@ print(red)
         text: (root && root.innerText) || "",
         listOn: !!(listBox && listBox.checked),
         lineOn: !!(lineBox && lineBox.checked),
-        missing: !!(root && root.querySelector("#val-missing-price"))
+        missing: !!(root && root.querySelector("#val-missing-price")),
+        table: !!(root && root.querySelector("table")),
+        generate: !!(root && root.querySelector("#val-generate-btn"))
       };
     });
     check(valStart.text.includes("Total inventory valuation") || valStart.text.includes("One line per part"), "valuation report missing " + valStart.text.slice(0, 80));
-    check(valStart.listOn && valStart.lineOn && valStart.missing, "valuation list price, line value, and missing-price controls " + JSON.stringify(valStart));
+    check(valStart.listOn && valStart.lineOn && valStart.missing && valStart.generate && !valStart.table, "valuation list price, line value, and missing-price controls " + JSON.stringify(valStart));
+    await valRun.page.click("#val-generate-btn");
+    await valRun.page.waitForTimeout(50);
     await valRun.page.evaluate(() => {
       const box = document.querySelector('[data-val-col="list_price"]');
       box.checked = false;

@@ -33,7 +33,8 @@ const ui = {
   area: "",
   shelf: "",
   sort: "name",
-  missingPrice: false
+  missingPrice: false,
+  generated: false
 };
 
 export function defaultColumnIds() {
@@ -431,7 +432,9 @@ function optionList(values, selected, blankLabel, noneValue, noneLabel) {
   return opts.join("");
 }
 
-export function valuationScreenHtml(report) {
+export function valuationScreenHtml(report, options) {
+  const opts = options || {};
+  const generated = opts.generated !== false;
   const cols = report.columns || defaultColumnIds();
   const checks = VALUATION_COLUMNS.map(col => {
     const on = cols.includes(col.id);
@@ -442,6 +445,12 @@ export function valuationScreenHtml(report) {
   const shopNote = filters.missingPrice || report.total === report.shopTotal
     ? ""
     : `<div class="hint">Shop Inventory at Cost ${moneyUsd(report.shopTotal)}. This page total follows the filters.</div>`;
+  const results = generated ? `
+    <div class="val-total"><strong>${filters.missingPrice ? "Prices needed" : "Total " + moneyUsd(report.total)}</strong> · ${report.rows.length} part${report.rows.length === 1 ? "" : "s"}${report.starredCount ? " · " + report.starredCount + " marked *" : ""}</div>
+    ${shopNote}
+    <div class="val-table-wrap">${tableHtml(report, false)}</div>
+    ${footnoteHtml(report)}
+  ` : `<p class="hint" id="val-generate-hint">Set the options, then tap Generate.</p>`;
   return `
     <p class="hint">One line per part. New qty × buy. Used qty is excluded. Same total as Inventory at Cost when every part is shown.</p>
     <div class="val-status-row" role="group" aria-label="Active and inactive">
@@ -474,17 +483,15 @@ export function valuationScreenHtml(report) {
         </select>
       </div>
     </div>
+    <div class="btn-group" style="margin-bottom:0.75rem;">
+      <button type="button" class="tap" id="val-generate-btn">Generate</button>
+      ${generated ? `<button type="button" class="secondary" id="val-print-btn">Print</button>` : ""}
+    </div>
     <details class="val-columns">
       <summary>Columns</summary>
       <div class="val-col-grid">${checks}</div>
     </details>
-    <div class="btn-group" style="margin-bottom:0.75rem;">
-      <button type="button" class="secondary" id="val-print-btn">Print</button>
-    </div>
-    <div class="val-total"><strong>${filters.missingPrice ? "Prices needed" : "Total " + moneyUsd(report.total)}</strong> · ${report.rows.length} part${report.rows.length === 1 ? "" : "s"}${report.starredCount ? " · " + report.starredCount + " marked *" : ""}</div>
-    ${shopNote}
-    <div class="val-table-wrap">${tableHtml(report, false)}</div>
-    ${footnoteHtml(report)}
+    ${results}
   `;
 }
 
@@ -559,6 +566,11 @@ function bindRoot(root) {
       renderValuationReport();
       return;
     }
+    if (event.target && event.target.id === "val-generate-btn") {
+      ui.generated = true;
+      renderValuationReport();
+      return;
+    }
     if (event.target && event.target.id === "val-print-btn") printValuationReport();
   });
   root.addEventListener("change", event => {
@@ -583,17 +595,22 @@ function bindRoot(root) {
   });
 }
 
+export function resetValuationReport() {
+  ui.generated = false;
+}
+
 export function renderValuationReport() {
   const root = document.getElementById("valuation-report-root");
   if (!root) return;
   bindRoot(root);
   const columnsOpen = !!(root.querySelector(".val-columns") && root.querySelector(".val-columns").open);
-  root.innerHTML = valuationScreenHtml(currentReport());
+  root.innerHTML = valuationScreenHtml(currentReport(), { generated: ui.generated });
   const details = root.querySelector(".val-columns");
   if (details && columnsOpen) details.open = true;
 }
 
 export function printValuationReport() {
+  if (!ui.generated) return;
   const report = currentReport();
   const body = valuationPrintHtml(report, { printedAt: new Date().toISOString() });
   const title = report.filters && report.filters.missingPrice ? "Prices needed" : "Total inventory valuation";
@@ -614,4 +631,5 @@ export function printValuationReport() {
 export function installValuationReport() {
   window.renderValuationReport = renderValuationReport;
   window.printValuationReport = printValuationReport;
+  window.resetValuationReport = resetValuationReport;
 }

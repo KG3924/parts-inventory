@@ -277,6 +277,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 - Deep link after sign-in: read `?p=`, then `?part=`, then `?pn=`. Open the Scan found card. `p`, `part`, and `pn` are removed and the address is cleaned to `?view=scan`
 
 ### Reports (inside More)
+The Reports screen opens with a **Report** dropdown and no rows. Pick a report to see only that report’s options. Data loads after **Generate** (Inactive review uses **Show review**). The chosen report stays in the address as `?view=reports&report=…`, so a refresh returns to that report’s options with no rows until Generate. Switching the dropdown shows the other report without a reload.
 1. **Inventory Valuation** (new qty × buy; used excluded)
 2. **Total inventory valuation** — one line per part. Column picker saved in `inv_valuation_report_columns`; List price and Line value can be turned off, and a missing saved key defaults to on. The page total still shows when Line value is hidden. Active / Inactive / both. Filter and sort by source, area, shelf. **Has stock, missing price** lists parts with stock and no buy price, notes whether list price is missing, and prints as Prices needed. `*` = excluded from valuation only. Print uses the in-page sheet, landscape letter. Read-only. Vendor part # may show here; labels still never print it.
 3. **Inventory Adjustment Report**

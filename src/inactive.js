@@ -662,13 +662,22 @@ async function loadReview() {
   review.loaded = true;
 }
 
+export function resetInactiveReview() {
+  review.loaded = false;
+  review.loading = false;
+  review.error = "";
+  review.rows = [];
+  review.ticks = new Set();
+  review.undo = null;
+  review.source = null;
+}
+
 export async function openInactiveReview() {
   if (!inactiveFeaturesOn()) {
     renderReview();
     return;
   }
-  if (!review.loaded && !review.loading) await loadReview();
-  else if (review.loaded) rebuildReviewRows();
+  if (review.loaded) rebuildReviewRows();
   renderReview();
 }
 
@@ -687,7 +696,7 @@ function renderReview() {
   count.value = review.countStart;
   count.addEventListener("change", async () => {
     review.countStart = count.value.trim() || COUNT_START_DEFAULT;
-    await loadReview();
+    if (review.loaded) await loadReview();
     renderReview();
   });
   card.appendChild(countLab);
@@ -703,7 +712,7 @@ function renderReview() {
   });
   look.addEventListener("change", async () => {
     review.lookback = Number(look.value) || 12;
-    await loadReview();
+    if (review.loaded) await loadReview();
     renderReview();
   });
   card.appendChild(lookLab);
@@ -981,9 +990,13 @@ export function refreshInactiveUi() {
   syncStaticControls();
   ensurePickers();
   if (window.currentPanelName && window.currentPanelName() === "reports") {
-    if (review.loaded) rebuildReviewRows();
-    renderReview();
+    const section = document.querySelector('[data-report="inactive-review"]');
+    if (section && !section.hidden) {
+      if (review.loaded) rebuildReviewRows();
+      renderReview();
+    }
   }
+  if (typeof window.syncReportPicker === "function") window.syncReportPicker();
   if (window.currentPanelName && window.currentPanelName() === "inactive") renderInactiveList();
 }
 
@@ -1001,6 +1014,7 @@ export function installInactive() {
   window.setPartsActive = setPartsActive;
   window.renderInactiveReview = renderReview;
   window.openInactiveReview = openInactiveReview;
+  window.resetInactiveReview = resetInactiveReview;
   window.renderInactiveParts = renderInactiveList;
   window.refreshInactiveUi = refreshInactiveUi;
   window.inactiveSinceText = inactiveSinceText;
