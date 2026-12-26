@@ -287,6 +287,15 @@
     .val-table td[data-label="Status"] { white-space: nowrap; }
     .val-group td { font-weight: 700; background: var(--bg); }
     .val-footnote { font-size: 0.85rem; color: var(--muted); margin: 0.6rem 0 0; }
+    .about-group { margin: 0 0 1.1rem; }
+    .about-group h2 { font-size: 1.02rem; margin: 0 0 0.35rem; }
+    .about-item { border-top: 1px solid var(--border); padding: 0.7rem 0 0.15rem; }
+    .about-item h3 { font-size: 0.95rem; margin: 0 0 0.4rem; overflow-wrap: anywhere; }
+    .about-item dl { margin: 0; }
+    .about-item dl > div { margin: 0 0 0.4rem; }
+    .about-item dt { font-size: 0.78rem; font-weight: 700; color: var(--label); }
+    .about-item dd { margin: 0.1rem 0 0; overflow-wrap: anywhere; }
+    .about-math { font-variant-numeric: tabular-nums; }
     @media (max-width: 640px) {
       .val-table thead { display: none; }
       .val-table, .val-table tbody, .val-table tfoot { display: block; width: 100%; }
@@ -1038,9 +1047,7 @@
       </div>
       <div class="card report-block" data-report="about" hidden>
         <h2>About these numbers</h2>
-        <p style="font-size:0.85rem; color:var(--muted);">
-          <strong>Cost</strong> = new qty × buy (or LIFO/FIFO layers). Used/salvage qty is not valued.
-        </p>
+        <div id="about-numbers-root"></div>
       </div>
     </div>
 
@@ -3087,7 +3094,7 @@ notify pgrst, 'reload schema';</pre>
       const hint = document.getElementById('report-picker-hint');
       if (hint) {
         if (!selectedReport) hint.textContent = 'Choose a report, then set its options and tap Generate.';
-        else if (selectedReport === 'about') hint.textContent = 'How inventory totals are counted.';
+        else if (selectedReport === 'about') hint.textContent = 'How each counted number in the shop is worked out.';
         else hint.textContent = 'Set the options for this report, then tap Generate.';
       }
       if (selectedReport === 'valuation' && typeof window.renderValuationReport === 'function') {
@@ -3095,6 +3102,9 @@ notify pgrst, 'reload schema';</pre>
       }
       if (selectedReport === 'inactive-review' && typeof window.renderInactiveReview === 'function') {
         window.renderInactiveReview();
+      }
+      if (selectedReport === 'about' && typeof window.renderAboutNumbers === 'function') {
+        window.renderAboutNumbers();
       }
     }
 

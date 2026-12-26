@@ -284,7 +284,7 @@ The Reports screen opens with a **Report** dropdown and no rows. Pick a report t
 4. **Price history**
 5. **Ending inventory (LIFO / FIFO)**
 6. **Items Needing Attention** — Low only if reorder > 0
-7. About these numbers
+7. About these numbers — after that report is picked, lists every counted number in the shop: where it shows, the formula in plain words, the math, the inputs, and what it is used for. The notes do not change any calculation.
 
 ### More
 - Export/Import JSON (import generates barcode if column exists)
@@ -459,6 +459,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `vite.config.js` | Build. Base path ./ (relative; works at inventory.inmarsystems.com and the old address). Output `dist/`. Bakes the commit SHA and build time and writes `version.json` |
 | `src/version-stamp.js` | More-page version line and the cheap newer-build hint |
 | `src/valuation-report.js` | Read-only total inventory valuation report: columns, filters, asterisks, print HTML |
+| `src/about-numbers.js` | Read-only About these numbers notes: where each shop calculation shows, the formula, inputs, and purpose |
 | `package.json` | `npm run dev` / `npm run build` |
 | `.github/workflows/pages.yml` | `npm ci`, build, secret scan, publish `dist/` |
 | `scripts/refuse-shipped-secrets.sh` | Fails the Pages build if a real secret is in `dist/` |

@@ -1559,6 +1559,11 @@ print(red)
       visibleReports: [...document.querySelectorAll("#reports .report-block")].filter(card => !card.hidden).length
     }));
     check(reportsOpen.picker && reportsOpen.visibleReports === 0 && !reportsOpen.table && !reportsOpen.summary && !reportsOpen.attention, "reports open with no data " + JSON.stringify(reportsOpen));
+    const aboutHidden = await valRun.page.evaluate(() => {
+      const root = document.getElementById("about-numbers-root");
+      return { html: (root && root.innerHTML) || "", hidden: !!(document.querySelector('[data-report="about"]') || {}).hidden };
+    });
+    check(aboutHidden.hidden && !aboutHidden.html, "about notes stayed hidden on reports open " + JSON.stringify(aboutHidden));
     await valRun.page.selectOption("#report-picker", "valuation");
     await valRun.page.waitForTimeout(50);
     const valStart = await valRun.page.evaluate(() => {
@@ -1652,6 +1657,25 @@ print(red)
     check(valOver.length === 0, "valuation report overflow " + valOver.join("; "));
     const valTaps = newTapProblems(await tapAndFont(valRun.page));
     check(valTaps.length === 0, "valuation report taps " + valTaps.join("; "));
+    await valRun.page.selectOption("#report-picker", "about");
+    await valRun.page.waitForTimeout(80);
+    const aboutShown = await valRun.page.evaluate(() => {
+      const root = document.getElementById("about-numbers-root");
+      const text = (root && root.innerText) || "";
+      return {
+        hidden: !!(document.querySelector('[data-report="about"]') || {}).hidden,
+        text,
+        hasWhere: text.includes("Where"),
+        hasMath: text.includes("Math"),
+        hasHome: text.includes("Home · Parts"),
+        hasSell: text.includes("Sell = round up to next $5")
+      };
+    });
+    check(!aboutShown.hidden && aboutShown.hasWhere && aboutShown.hasMath && aboutShown.hasHome && aboutShown.hasSell, "about notes " + JSON.stringify(aboutShown).slice(0, 240));
+    const aboutOver = await overflowReport(valRun.page);
+    check(aboutOver.length === 0, "about notes overflow " + aboutOver.join("; "));
+    const aboutTaps = newTapProblems(await tapAndFont(valRun.page));
+    check(aboutTaps.length === 0, "about notes taps " + aboutTaps.join("; "));
     await valRun.page.close();
 
     const orderRun = await boot(context, origin + "/index.html", "100", true, true);
