@@ -264,6 +264,8 @@
     }
     .filter-chip.att-chip.active { background: var(--danger); border-color: var(--danger); color: white; }
     .filter-chip.att-chip:hover:not(.active) { border-color: var(--danger); color: var(--danger); }
+    #report-picker { min-height: 48px; font-size: max(1rem, 16px); }
+    .report-block[hidden] { display: none !important; }
     .adj-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; align-items: flex-end; }
     .adj-filters > div { min-width: 120px; flex: 1; }
     .adj-filters label { margin-bottom: 0.2rem; }
@@ -921,20 +923,40 @@
     <div id="reports" class="panel">
       <button type="button" class="secondary tap" onclick="showPanel('data')" style="width:100%;margin-bottom:0.75rem;">More</button>
       <div class="card">
+        <h2>Reports</h2>
+        <label for="report-picker">Report</label>
+        <select id="report-picker" onchange="selectReport(this.value)">
+          <option value="">Choose a report</option>
+          <option value="valuation-summary">Inventory Valuation</option>
+          <option value="valuation">Total inventory valuation</option>
+          <option value="adjustments">Inventory Adjustment Report</option>
+          <option value="price-history">Price history</option>
+          <option value="ending-inventory">Ending inventory (LIFO / FIFO)</option>
+          <option value="inactive-review" id="report-opt-inactive-review">Inactive review</option>
+          <option value="attention">Items Needing Attention</option>
+          <option value="about">About these numbers</option>
+        </select>
+        <p class="hint" id="report-picker-hint">Choose a report, then set its options and tap Generate.</p>
+      </div>
+      <div class="card report-block" data-report="valuation-summary" hidden>
         <h2>Inventory Valuation</h2>
         <p class="hint">New qty × buy. Used qty is excluded.</p>
+        <div class="btn-group" style="margin-bottom:0.75rem;">
+          <button type="button" class="tap" id="valuation-summary-generate" onclick="generateValuationSummary()">Generate</button>
+        </div>
+        <p class="hint" id="valuation-summary-status">Generate to load the totals.</p>
         <div class="value-cards" id="report-values"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="valuation" hidden>
         <h2>Total inventory valuation</h2>
         <div id="valuation-report-root"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="adjustments" hidden>
         <h2>Inventory Adjustment Report</h2>
         <p class="hint">Who changed what, and when. Needs the adjustments table (More → SQL).</p>
         <div class="adj-filters">
           <div>
-            <label>User</label>
+            <label for="adj-user-filter">User</label>
             <select id="adj-user-filter">
               <option value="">All users</option>
               <option value="Glynn Grantham">Glynn Grantham</option>
@@ -945,15 +967,15 @@
             </select>
           </div>
           <div>
-            <label>From</label>
+            <label for="adj-from">From</label>
             <input type="date" id="adj-from">
           </div>
           <div>
-            <label>To</label>
+            <label for="adj-to">To</label>
             <input type="date" id="adj-to">
           </div>
           <div>
-            <label>Action</label>
+            <label for="adj-action-filter">Action</label>
             <select id="adj-action-filter">
               <option value="">All actions</option>
               <option value="stock_in">Stock in</option>
@@ -967,50 +989,54 @@
           </div>
         </div>
         <div class="btn-group" style="margin-bottom:0.75rem;">
-          <button type="button" onclick="loadAdjustmentReport()">Generate report</button>
+          <button type="button" class="tap" onclick="loadAdjustmentReport()">Generate report</button>
           <button type="button" class="secondary" onclick="exportAdjustmentCsv()">Export CSV</button>
           <button type="button" class="secondary" onclick="printAdjustmentReport()">Print</button>
         </div>
         <p class="hint" id="adj-status">Generate to load adjustments.</p>
         <div class="adj-print-area" id="adj-report-table" style="overflow-x:auto;"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="price-history" hidden>
         <h2>Price history</h2>
         <p class="hint">Buy / sell / list changes over time.</p>
         <div class="row">
           <div>
-            <label>Part # or name</label>
+            <label for="price-hist-q">Part # or name</label>
             <input type="search" id="price-hist-q" name="price-history-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Optional filter" oninput="renderPriceHistory()">
           </div>
         </div>
         <div class="btn-group" style="margin-bottom:0.75rem;">
-          <button type="button" onclick="loadPriceHistory()">Generate</button>
+          <button type="button" class="tap" onclick="loadPriceHistory()">Generate</button>
           <button type="button" class="secondary" onclick="exportPriceHistoryCsv()">Export CSV</button>
         </div>
-        <p class="hint" id="price-hist-status"></p>
+        <p class="hint" id="price-hist-status">Generate to load price history.</p>
         <div id="price-hist-table" style="overflow-x:auto;"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="ending-inventory" hidden>
         <h2>Ending inventory (LIFO / FIFO)</h2>
         <p class="hint" id="costing-report-hint">Uses the method set on More. New stock only.</p>
         <div class="btn-group" style="margin-bottom:0.75rem;">
-          <button type="button" onclick="loadEndingInventoryReport()">Generate</button>
+          <button type="button" class="tap" onclick="loadEndingInventoryReport()">Generate</button>
           <button type="button" class="secondary" onclick="exportEndingInventoryCsv()">Export CSV</button>
         </div>
-        <p class="hint" id="ending-inv-status"></p>
+        <p class="hint" id="ending-inv-status">Generate to load ending inventory.</p>
         <div id="ending-inv-table" style="overflow-x:auto;"></div>
       </div>
-      <div class="card inactive-feature" id="inactive-review-card" hidden>
+      <div class="card report-block" data-report="inactive-review" id="inactive-review-card" hidden>
         <div id="inactive-review-root"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="attention" hidden>
         <h2>Items Needing Attention</h2>
-        <label class="inactive-show" hidden><input type="checkbox" id="attention-show-inactive" onchange="setShowInactive('attention', this.checked); renderAttentionList();"> Show inactive</label>
-        <p class="hint">Tap a chip to filter.</p>
+        <label class="inactive-show" hidden><input type="checkbox" id="attention-show-inactive" onchange="setShowInactive('attention', this.checked); if (attentionGenerated) renderAttentionList();"> Show inactive</label>
+        <p class="hint">Tap Generate, then tap a chip to filter.</p>
+        <div class="btn-group" style="margin-bottom:0.75rem;">
+          <button type="button" class="tap" id="attention-generate" onclick="generateAttentionReport()">Generate</button>
+        </div>
+        <p class="hint" id="attention-status">Generate to load items needing attention.</p>
         <div id="attention-filters" class="attention-filters"></div>
         <div id="attention-list"></div>
       </div>
-      <div class="card">
+      <div class="card report-block" data-report="about" hidden>
         <h2>About these numbers</h2>
         <p style="font-size:0.85rem; color:var(--muted);">
           <strong>Cost</strong> = new qty × buy (or LIFO/FIFO layers). Used/salvage qty is not valued.
@@ -1338,6 +1364,10 @@ notify pgrst, 'reload schema';</pre>
     let activeCategoryFilter = 'All';
     let homeAttentionFilter = null; // 'open_order' | 'needs_date' | 'out' | 'low' | null
     let attentionFilter = 'all'; // reports attention chips
+    let attentionGenerated = false;
+    let valuationSummaryGenerated = false;
+    const REPORT_IDS = ['valuation-summary','valuation','adjustments','price-history','ending-inventory','inactive-review','attention','about'];
+    let selectedReport = '';
     let hasCategoryColumn = true;
     let hasBarcodeColumn = true;
     let hasAdjustmentsTable = true;
@@ -1501,10 +1531,22 @@ notify pgrst, 'reload schema';</pre>
       if (v === null || v === '') return 'dashboard';
       return safeView(v) || 'inventory';   // unknown value opens the parts list
     }
+    function reportFromUrl() {
+      let v = '';
+      try { v = new URLSearchParams(location.search).get('report') || ''; } catch (e) { v = ''; }
+      return REPORT_IDS.includes(v) ? v : '';
+    }
     function viewUrl(name) {
       const u = new URL(location.href);
       ['p','part','pn'].forEach(k => u.searchParams.delete(k));
       u.searchParams.set('view', name);
+      if (name === 'reports') {
+        const report = selectedReport || reportFromUrl();
+        if (report) u.searchParams.set('report', report);
+        else u.searchParams.delete('report');
+      } else {
+        u.searchParams.delete('report');
+      }
       return u.pathname + u.search + u.hash;
     }
     window.viewUrl = viewUrl;
@@ -1612,14 +1654,14 @@ notify pgrst, 'reload schema';</pre>
         : (name === 'add' ? 'inventory' : name);
       const tab = document.querySelector('.tab[data-tab="' + tabName + '"]');
       if (tab) tab.classList.add('active');
+      if (shopPanel === 'reports' && name !== 'reports') selectedReport = '';
       shopPanel = name;
       if (fromHistory) noteShopHistory(history.state || { panel: name, depth: 0 });
       if (name === 'add' && partFormBase == null) rememberPartForm();
       if (name === 'labels') populateLabelSelect();
       if (name === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves();
       if (name === 'reports') {
-        renderReports();
-        if (typeof window.openInactiveReview === 'function') window.openInactiveReview();
+        openReportsPage();
       }
       if (name === 'inactive' && typeof window.renderInactiveParts === 'function') window.renderInactiveParts();
       if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
@@ -2987,8 +3029,113 @@ notify pgrst, 'reload schema';</pre>
       await loadInventory();
     }
 
+    function inactiveReviewAvailable() {
+      return typeof window.inactiveFeaturesOn === 'function' && window.inactiveFeaturesOn();
+    }
+
+    function syncReportPicker() {
+      const picker = document.getElementById('report-picker');
+      const opt = document.getElementById('report-opt-inactive-review');
+      const on = inactiveReviewAvailable();
+      if (opt) {
+        opt.hidden = !on;
+        opt.disabled = !on;
+      }
+      if (!on && selectedReport === 'inactive-review') selectedReport = '';
+      if (picker && picker.value !== selectedReport) picker.value = selectedReport;
+    }
+    window.syncReportPicker = syncReportPicker;
+
+    function resetGeneratedReports() {
+      valuationSummaryGenerated = false;
+      attentionGenerated = false;
+      lastAdjustmentRows = [];
+      lastPriceHistoryRows = [];
+      priceHistoryFetched = false;
+      lastEndingInvRows = [];
+      const values = document.getElementById('report-values');
+      if (values) values.innerHTML = '';
+      const summaryStatus = document.getElementById('valuation-summary-status');
+      if (summaryStatus) summaryStatus.textContent = 'Generate to load the totals.';
+      const adjTable = document.getElementById('adj-report-table');
+      if (adjTable) adjTable.innerHTML = '';
+      const adjStatus = document.getElementById('adj-status');
+      if (adjStatus) adjStatus.textContent = 'Generate to load adjustments.';
+      const priceTable = document.getElementById('price-hist-table');
+      if (priceTable) priceTable.innerHTML = '';
+      const priceStatus = document.getElementById('price-hist-status');
+      if (priceStatus) priceStatus.textContent = 'Generate to load price history.';
+      const endingTable = document.getElementById('ending-inv-table');
+      if (endingTable) endingTable.innerHTML = '';
+      const endingStatus = document.getElementById('ending-inv-status');
+      if (endingStatus) endingStatus.textContent = 'Generate to load ending inventory.';
+      const attentionFilters = document.getElementById('attention-filters');
+      if (attentionFilters) attentionFilters.innerHTML = '';
+      const attentionList = document.getElementById('attention-list');
+      if (attentionList) attentionList.innerHTML = '';
+      const attentionStatus = document.getElementById('attention-status');
+      if (attentionStatus) attentionStatus.textContent = 'Generate to load items needing attention.';
+      if (typeof window.resetValuationReport === 'function') window.resetValuationReport();
+      if (typeof window.resetInactiveReview === 'function') window.resetInactiveReview();
+    }
+
+    function paintSelectedReport() {
+      syncReportPicker();
+      document.querySelectorAll('#reports .report-block').forEach(card => {
+        card.hidden = card.getAttribute('data-report') !== selectedReport;
+      });
+      const hint = document.getElementById('report-picker-hint');
+      if (hint) {
+        if (!selectedReport) hint.textContent = 'Choose a report, then set its options and tap Generate.';
+        else if (selectedReport === 'about') hint.textContent = 'How inventory totals are counted.';
+        else hint.textContent = 'Set the options for this report, then tap Generate.';
+      }
+      if (selectedReport === 'valuation' && typeof window.renderValuationReport === 'function') {
+        window.renderValuationReport();
+      }
+      if (selectedReport === 'inactive-review' && typeof window.renderInactiveReview === 'function') {
+        window.renderInactiveReview();
+      }
+    }
+
+    function rememberReportUrl() {
+      if (shopPanel !== 'reports') return;
+      try { history.replaceState(history.state || { panel: 'reports', depth: 0 }, '', viewUrl('reports')); }
+      catch (e) { /* ignore */ }
+    }
+
+    function selectReport(id) {
+      selectedReport = REPORT_IDS.includes(id) ? id : '';
+      if (selectedReport === 'inactive-review' && !inactiveReviewAvailable()) selectedReport = '';
+      resetGeneratedReports();
+      paintSelectedReport();
+      rememberReportUrl();
+    }
+    window.selectReport = selectReport;
+
+    function openReportsPage() {
+      resetGeneratedReports();
+      const fromUrl = reportFromUrl();
+      selectedReport = fromUrl || '';
+      if (selectedReport === 'inactive-review' && !inactiveReviewAvailable()) selectedReport = '';
+      paintSelectedReport();
+      rememberReportUrl();
+    }
+
     function renderReports() {
+      paintSelectedReport();
+      if (valuationSummaryGenerated) generateValuationSummary();
+      if (attentionGenerated) {
+        renderAttentionFilters();
+        renderAttentionList();
+      }
+    }
+
+    function generateValuationSummary() {
+      valuationSummaryGenerated = true;
       const t = calcTotals();
+      const status = document.getElementById('valuation-summary-status');
+      if (status) status.textContent = '';
       document.getElementById('report-values').innerHTML = `
         <div class="value-card">
           <div class="label">Total Inventory at Cost</div>
@@ -3010,10 +3157,14 @@ notify pgrst, 'reload schema';</pre>
           <div class="amount">${t.units}</div>
         </div>
       `;
+    }
+
+    function generateAttentionReport() {
+      attentionGenerated = true;
+      const status = document.getElementById('attention-status');
+      if (status) status.textContent = '';
       renderAttentionFilters();
       renderAttentionList();
-      if (typeof window.renderInactiveReview === 'function') window.renderInactiveReview();
-      if (typeof window.renderValuationReport === 'function') window.renderValuationReport();
     }
 
     function renderAttentionFilters() {

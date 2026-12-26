@@ -461,13 +461,27 @@ test("print layout is landscape, repeats the header, and stamps US Central", () 
   assert.match(print, /\*/);
 });
 
+test("valuation screen waits for Generate before showing rows", () => {
+  const report = buildValuationReport(zz, { status: "both" });
+  const waiting = valuationScreenHtml(report, { generated: false });
+  assert.match(waiting, /id="val-generate-btn"/);
+  assert.match(waiting, /Set the options, then tap Generate/);
+  assert.equal(waiting.includes("<table"), false);
+  assert.equal(waiting.includes("ZZ Blade 10in"), false);
+  const shown = valuationScreenHtml(report, { generated: true });
+  assert.match(shown, /ZZ Blade 10in/);
+  assert.match(shown, /id="val-print-btn"/);
+});
+
 test("reports panel hosts the new valuation report and labels stay vendor-free", () => {
   const reportsStart = html.indexOf('<div id="reports" class="panel">');
   const reportsEnd = html.indexOf("<!-- INACTIVE PARTS -->");
   assert.ok(reportsStart >= 0 && reportsEnd > reportsStart);
   const reports = html.slice(reportsStart, reportsEnd);
+  assert.match(reports, /id="report-picker"/);
   assert.match(reports, /id="valuation-report-root"/);
   assert.match(reports, /Total inventory valuation/);
+  assert.match(reports, /Choose a report, then set its options and tap Generate/);
   const labelFn = html.slice(html.indexOf("async function openLabelPrintWindow"), html.indexOf("function priceHistoryVisibleRows"));
   assert.equal(labelFn.includes("vendor_part_number"), false);
   assert.equal(labelsSrc.includes("vendor_part_number"), false);
