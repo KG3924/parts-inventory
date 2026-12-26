@@ -205,6 +205,7 @@ Open **More → Reports**, choose a report, set its options, then tap **Generate
 - **Adjustment report**
 - **Price history** and **Ending inventory (FIFO or LIFO)** — needs Phase 3 SQL
 - **Needs attention:** Low only if reorder level is set above 0
+- **About these numbers:** pick that report to read where each shop total, price, count, and date window comes from. The notes do not change the math.
 
 ---
 

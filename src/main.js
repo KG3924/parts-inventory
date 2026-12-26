@@ -34,6 +34,7 @@ import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
 import { installPrintSheetCss } from "./print-sheet.js";
 import { installVersionStamp } from "./version-stamp.js";
 import { installValuationReport } from "./valuation-report.js";
+import { installAboutNumbers } from "./about-numbers.js";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
@@ -71,3 +72,4 @@ installShelves();
 installInactive();
 installVersionStamp();
 installValuationReport();
+installAboutNumbers();
