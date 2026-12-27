@@ -67,6 +67,9 @@ exclude_from_valuation  -- whole SKU (consignment). Used qty is already excluded
 source, category, location, notes
 open_order, date_ordered, estimated_delivery, ordered_qty
 updated_by, created_at, updated_at
+show_on_website          -- staff tick, default false; nothing public yet
+show_photo_on_website    -- staff tick, default false; a saved photo can stay staff-only
+web_description, web_fits, web_lead_time, web_photo_path
 ```
 
 ### `inventory_adjustments` (history for reports)
@@ -97,6 +100,7 @@ created_at (timestamptz)
 - `schema/vd1_void_invoice.sql` — voids an approved invoice and puts its stock back once at the original cost (Kyle runs it once by hand after this build is on Pages and every phone has hard-refreshed)
 - `schema/ql1_lock_quote_lines.sql` — quote lines lock (run SQL only after this page is on the phones; safe to re-run)
 - `schema/sv1_save_quote.sql` — save an existing quote in one step (run SQL only after this page is on the phones; safe to re-run)
+- `schema/web1_show_on_website.sql` — Show on website tick, Show photo on website tick, web description, fits, lead time, and a private part-photos bucket (run once after this page is on Pages and every phone has hard-refreshed; safe to re-run). Does not grant anon.
 - `schema/po7_stock_line_vendor.sql` — stock PO lines can hold a vendor part # (run once after this build is on Pages and every phone has hard-refreshed; safe to re-run)
 - `schema/pn1_part_number_duplicates_before_check.sql` — read-only list of part # duplicates that differ only by capitals or surrounding spaces
 - `schema/pn1_part_number_unique.sql` — unique index on lower(trim(part_number)); run only after the before-check is empty
@@ -196,6 +200,7 @@ SEC1 signs in by name. The `staff-sign-in` Edge Function looks the login email u
 - If Edit changes the qty, Save reads the live row first. When the shelf moved it says `Stock changed since you opened this part. Reopen it.` and writes nothing. If that check fails it says `Couldn't check stock. Try again.` A successful Save replaces the Add step in Back's history with Inventory.
 - Filter chips and the Scan add-part buttons pass a typed part number from the button's own data. They do not put it inside the click code.
 - Source + Category filter chips
+- Website filter chips: All, On website, Not on website. Ticked parts show the words **On website**. A ticked part with no web description also shows **Missing web description**. A part with a photo shows **Photo on website** or **Photo not on website**. **Select parts** ticks the filtered list and can turn Show on website or Show photo on website on or off for the ticked parts.
 - **+ Add part** at the top
 - Filter bar with Clear filter when a Home tile is on
 - +/− qty logs adjustments on **new** stock only; Quote / Edit / Adjust (Scan, New vs Used). Delete part is at the bottom of Edit (not on the rows), same confirm. A part on an open quote (not void, no approved invoice; draft invoices count through their quote) can't be deleted: "Not deleted. This part is on open quote Q-…. Remove it from that quote first." Clear all is refused as a whole and lists every blocking quote (schema/b038_part_delete_guard.sql).
@@ -219,6 +224,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 - A part number with spaces asks first. Cancel saves nothing. OK saves it with the spaces removed.
 - Reorder default **0**. Edit must load the saved value (`0` is valid — never treat as missing)
 - Create / update / qty change on form → adjustment log + cost layers + price history
+- Website prep on the same form: **Show on website** (off by default), **Show photo on website** (off by default, greyed out until a photo exists), customer-facing web description, Fits, typical lead time, and a photo on a saved part. **Take photo** opens the camera. **Choose from library** picks an existing picture. The phone photo is resized in the browser, stored in the private `part-photos` bucket, and shown to signed-in staff with a signed URL. The thumbnail has **Replace** and **Remove**. Internal notes stay separate.
 
 ### Pricing
 - List currency follows source: **Wynn = £ GBP**, **FFS = € EUR**, **Alu Design = kr NOK**, else **$ USD**

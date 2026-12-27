@@ -2784,6 +2784,7 @@ notify pgrst, 'reload schema';</pre>
       applySettingsGate();
       if (shopPanel === 'shelves' && typeof window.renderShelves === 'function') window.renderShelves({ preserve: true });
       if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
+      if (typeof window.refreshWebsiteUi === 'function') window.refreshWebsiteUi();
     }
 
     function partIsInactive(i) {
@@ -2951,8 +2952,10 @@ notify pgrst, 'reload schema';</pre>
         const cat = i.category || 'Uncategorized';
         const matchSource = activeSourceFilter === 'All' || src === activeSourceFilter;
         const matchCat = activeCategoryFilter === 'All' || cat === activeCategoryFilter;
+        const websiteFilter = typeof window.activeWebsiteFilter === 'function' ? window.activeWebsiteFilter() : 'All';
+        const matchWebsite = typeof window.matchesWebsiteFilter !== 'function' || window.matchesWebsiteFilter(i, websiteFilter);
         const matchFactor = !factorNotSetOnly || partFactorNotSet(i);
-        return matchSearch && matchSource && matchCat && matchFactor && matchesHomeAttention(i);
+        return matchSearch && matchSource && matchCat && matchWebsite && matchFactor && matchesHomeAttention(i);
       }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
       const tbody = document.getElementById('inventory-body');
       const empty = document.getElementById('empty-msg');
@@ -2965,7 +2968,7 @@ notify pgrst, 'reload schema';</pre>
           empty.textContent = 'Loading…';
         } else if (inventory.length === 0) {
           empty.textContent = 'No parts yet. Import clean JSON or add a part.';
-        } else if (homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || factorNotSetOnly) {
+        } else if (homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || factorNotSetOnly || (typeof window.activeWebsiteFilter === 'function' && window.activeWebsiteFilter() !== 'All')) {
           empty.textContent = 'No parts match the current filters.';
         } else {
           empty.textContent = 'No matching parts.';
@@ -2992,7 +2995,7 @@ notify pgrst, 'reload schema';</pre>
         const meta = [];
         if (i.source) meta.push(`<span class="badge source-tag">${escapeHtml(i.source)}</span>`);
         if (i.category) meta.push(`<span class="badge category">${escapeHtml(i.category)}</span>`);
-        return `<tr class="inv-row">
+        return `<tr class="inv-row" data-id="${escapeHtml(i.id)}">
           <td class="inv-name">
             <div class="item-title">${escapeHtml(i.name)}</div>
             <div class="item-meta">${escapeHtml(i.part_number)}</div>
@@ -3017,6 +3020,7 @@ notify pgrst, 'reload schema';</pre>
           </td>
         </tr>`;
       }).join('');
+      if (typeof window.decorateWebsiteRows === 'function') window.decorateWebsiteRows();
     }
 
     async function deleteItem(id, partNumber) {
@@ -3585,6 +3589,10 @@ notify pgrst, 'reload schema';</pre>
         const vendorOpened = document.getElementById('edit-id').dataset.openVendor;
         if (!id || vendorOpened == null || String(vendorTyped) !== String(vendorOpened)) payload.vendor_part_number = vendorNow;
       }
+      if (typeof window.applyWebsitePayload === 'function') {
+        const websiteProblem = window.applyWebsitePayload(payload);
+        if (websiteProblem) { showItemFormError(websiteProblem); return; }
+      }
       if (hasAreaColumn) {
         const areaRaw = document.getElementById('item-area');
         const areaTyped = areaRaw ? areaRaw.value : '';
@@ -3679,6 +3687,20 @@ notify pgrst, 'reload schema';</pre>
           const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
           error = retry.error;
           insertedId = retry.data?.id;
+        }
+      }
+      if (error && window.missingWebsiteColumn && window.missingWebsiteColumn(error)) {
+        delete payload.show_on_website;
+        delete payload.show_photo_on_website;
+        delete payload.web_description;
+        delete payload.web_fits;
+        delete payload.web_lead_time;
+        delete payload.web_photo_path;
+        if (id) ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
+        else {
+          const retryWebsite = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+          error = retryWebsite.error;
+          insertedId = retryWebsite.data?.id;
         }
       }
       if (error && (error.code === 'PGRST204' || error.code === '42703' || /vendor_part_number/i.test(error.message || ''))) {
@@ -3819,6 +3841,7 @@ notify pgrst, 'reload schema';</pre>
       if (bcHint) bcHint.remove();
       toggleOrderFields();
       rememberPartForm();
+      if (typeof window.paintWebsiteForm === 'function') window.paintWebsiteForm();
     }
 
     function editItem(id) {
@@ -3881,6 +3904,7 @@ notify pgrst, 'reload schema';</pre>
       rememberPartForm();
       showPanel('add');
       if (typeof window.paintEditActive === 'function') window.paintEditActive();
+      if (typeof window.paintWebsiteForm === 'function') window.paintWebsiteForm();
       setTimeout(() => {
         document.getElementById('form-title')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 50);
