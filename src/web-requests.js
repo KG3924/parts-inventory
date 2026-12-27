@@ -3,9 +3,10 @@
 
 import { addCalendarDays, quoteValidDays } from "./doc-defaults.js";
 
-export const WEB_REQUESTS_HINT = "Web requests need the web2_storefront_pilot SQL step.";
+export const WEB_REQUESTS_HINT = "Web requests need the web2_storefront_pilot and web3_storefront_hardening SQL steps.";
 export const CATEGORY_SETTING = "web_storefront_categories";
 export const INBOX_SETTING = "web_quote_inbox";
+export const ENABLED_SETTING = "web_quotes_enabled";
 export const REQUEST_STATUSES = ["new", "quoted", "closed"];
 
 function shop() {
@@ -21,6 +22,18 @@ export function statusLabel(status) {
   if (status === "quoted") return "Quoted";
   if (status === "closed") return "Closed";
   return "New";
+}
+
+export function emailStatusLabel(status) {
+  if (status === "sent") return "Sent";
+  if (status === "skipped") return "Skipped";
+  if (status === "failed") return "Failed";
+  return "Not recorded";
+}
+
+// Matches the submit function: only an explicit "true" means submissions are on.
+export function isEnabledSetting(raw) {
+  return trimText(raw).toLowerCase() === "true";
 }
 
 export function parseCategorySetting(raw) {
@@ -74,11 +87,19 @@ export function checklistCategories(existing, selected) {
   );
 }
 
-export function draftQuoteNotes(request) {
+export function draftQuoteNotes(request, extras) {
   const bits = ["From website quote request."];
   if (trimText(request && request.vessel_model)) bits.push("Vessel / machine: " + trimText(request.vessel_model));
   if (trimText(request && request.serial_number)) bits.push("Serial: " + trimText(request.serial_number));
   if (trimText(request && request.notes)) bits.push(trimText(request.notes));
+  const manualParts = (extras && extras.manualParts) || [];
+  if (manualParts.length) {
+    bits.push("Typed in by customer (not linked to inventory): " + manualParts.join(", "));
+  }
+  const missingPriceParts = (extras && extras.missingPriceParts) || [];
+  if (missingPriceParts.length) {
+    bits.push("WARNING: Price needed before sending for: " + missingPriceParts.join(", "));
+  }
   bits.push("Shipping quoted separately. A person reviews and sends this quote.");
   return bits.join("\n");
 }
@@ -98,18 +119,40 @@ export function localIsoDate(now) {
 export function draftQuotePayload(request, lines, inventory, now) {
   const date = localIsoDate(now);
   const byId = new Map((inventory || []).map(item => [String(item.id), item]));
+  const missingPriceParts = [];
+  const manualParts = [];
+
   const quoteLines = (lines || []).map((line, i) => {
-    const part = line.inventory_id ? byId.get(String(line.inventory_id)) : null;
-    const price = part && part.sell_price != null && part.sell_price !== "" ? Number(part.sell_price) : 0;
+    const isManual = line && line.is_manual === true;
+    const partLabel = trimText(line && line.part_number) || "Item";
+    if (isManual) {
+      manualParts.push(partLabel);
+      missingPriceParts.push(partLabel);
+      return {
+        line_no: i + 1,
+        inventory_id: null,
+        part_number: partLabel,
+        name: "Typed-in part: " + partLabel,
+        qty: Number(line.qty) || 1,
+        unit_price: 0
+      };
+    }
+    const part = line && line.inventory_id ? byId.get(String(line.inventory_id)) : null;
+    const rawSell = part && part.sell_price != null && part.sell_price !== "" ? Number(part.sell_price) : null;
+    const hasSell = rawSell != null && Number.isFinite(rawSell) && rawSell > 0;
+    if (!hasSell) {
+      missingPriceParts.push(partLabel);
+    }
     return {
       line_no: i + 1,
-      inventory_id: line.inventory_id || (part && part.id) || null,
-      part_number: line.part_number || (part && part.part_number) || null,
-      name: (part && (part.web_description || part.name)) || line.part_number || "Item",
-      qty: Number(line.qty) || 1,
-      unit_price: Number.isFinite(price) ? price : 0
+      inventory_id: (line && line.inventory_id) || (part && part.id) || null,
+      part_number: (line && line.part_number) || (part && part.part_number) || null,
+      name: (part && (part.web_description || part.name)) || partLabel,
+      qty: Number(line && line.qty) || 1,
+      unit_price: hasSell ? rawSell : 0
     };
   });
+
   return {
     company: "S",
     quote: {
@@ -123,15 +166,32 @@ export function draftQuotePayload(request, lines, inventory, now) {
       valid_until: addCalendarDays(date, quoteValidDays("S")),
       prepared_by: (shop().currentUser && shop().currentUser()) || null,
       created_by: (shop().currentUser && shop().currentUser()) || null,
-      notes: draftQuoteNotes(request),
+      notes: draftQuoteNotes(request, { manualParts, missingPriceParts }),
       project: trimText(request && request.vessel_model) || null
     },
-    lines: quoteLines
+    lines: quoteLines,
+    missingPriceParts,
+    manualParts
   };
 }
 
-function missingWeb2(error) {
-  return !!(error && /web_quote_requests|storefront_parts|schema cache|does not exist/i.test(error.message || ""));
+function missingWebSql(error) {
+  return !!(error && /web_quote_requests|storefront_parts|shop_make_quote_from_web_request|email_status|is_manual|schema cache|does not exist/i.test(error.message || ""));
+}
+
+function formatAttempt(iso) {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Chicago",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit"
+    }).format(new Date(iso)) + " CT";
+  } catch (e) {
+    return String(iso);
+  }
 }
 
 export function installWebRequests() {
@@ -144,9 +204,13 @@ export function installWebRequests() {
       <h2>Web requests</h2>
       <p class="hint">Website quote requests. A person reviews every one. Nothing is sent automatically.</p>
       <p class="hint" id="web-sql-hint" hidden>${WEB_REQUESTS_HINT}</p>
+      <label class="web-cat-row" for="web-enabled" style="margin-bottom:0.65rem;">
+        <input type="checkbox" id="web-enabled"> Accept website quote requests (uncheck to pause submissions)
+      </label>
+      <button type="button" class="secondary tap" id="web-enabled-save" style="margin-bottom:0.85rem;">Save submission status</button>
       <label for="web-inbox">Request inbox</label>
       <input type="email" id="web-inbox" name="web-inbox" autocomplete="off" placeholder="Inbox that should receive website requests">
-      <p class="hint">Saved as a setting. This screen does not send email.</p>
+      <p class="hint">Saved as a setting. Email notices are sent by the website request function.</p>
       <button type="button" class="tap" id="web-inbox-save">Save inbox</button>
     </div>
     <div class="card">
@@ -222,9 +286,12 @@ export function installWebRequests() {
     }
     box.innerHTML = requests.map(row => {
       const who = trimText(row.company) || trimText(row.name) || "Website request";
+      const emailBit = row.email_status === "failed"
+        ? " · <strong>Email failed</strong>"
+        : (row.email_status === "skipped" ? " · Email skipped" : "");
       return `<button type="button" class="web-request-row tap" data-request-id="${esc(row.id)}">
         <span class="item-title"><span class="item-who">${esc(who)}</span></span>
-        <span class="hint">Status: ${esc(statusLabel(row.status))} · ${esc(row.email || "")}</span>
+        <span class="hint">Status: ${esc(statusLabel(row.status))} · ${esc(row.email || "")}${emailBit}</span>
       </button>`;
     }).join("");
   }
@@ -238,16 +305,35 @@ export function installWebRequests() {
       return;
     }
     const lines = linesByRequest[row.id] || [];
+    const byId = new Map((shop().inventory || []).map(item => [String(item.id), item]));
     const lineHtml = lines.length
-      ? "<ul>" + lines.map(line => `<li>${esc(line.part_number)} · qty ${esc(line.qty)}</li>`).join("") + "</ul>"
+      ? "<ul>" + lines.map(line => {
+          if (line.is_manual === true) {
+            return `<li>${esc(line.part_number)} · qty ${esc(line.qty)} <strong>(Typed in by customer — not linked to inventory, price needed)</strong></li>`;
+          }
+          const part = line.inventory_id ? byId.get(String(line.inventory_id)) : null;
+          const hasSell = part && part.sell_price != null && part.sell_price !== "" && Number(part.sell_price) > 0;
+          const warn = hasSell ? "" : " <strong>(No sell price — enter price on draft quote)</strong>";
+          return `<li>${esc(line.part_number)} · qty ${esc(line.qty)}${warn}</li>`;
+        }).join("") + "</ul>"
       : '<p class="hint">No parts on this request.</p>';
+
+    const emailWhen = formatAttempt(row.email_attempted_at);
+    const emailLine = `Email notice: <strong>${esc(emailStatusLabel(row.email_status))}</strong>${emailWhen ? " (" + esc(emailWhen) + ")" : ""}`;
+    const emailErrHtml = row.email_error
+      ? `<p class="hint" style="color:var(--warning);font-weight:600;">Email detail: ${esc(row.email_error)}</p>`
+      : "";
+
     const quoteBit = row.quote_id
       ? `<p>Draft quote linked.</p><button type="button" class="tap" id="web-open-quote">Open draft quote</button>`
       : `<button type="button" class="tap" id="web-make-quote">Make draft quote</button>`;
+
     box.hidden = false;
     box.innerHTML = `
       <h2>${esc(trimText(row.company) || trimText(row.name) || "Website request")}</h2>
       <p>Status: ${esc(statusLabel(row.status))}</p>
+      <p>${emailLine}</p>
+      ${emailErrHtml}
       <p>Name: ${esc(row.name || "—")}</p>
       <p>Company: ${esc(row.company || "—")}</p>
       <p>Email: ${esc(row.email || "—")}</p>
@@ -271,13 +357,16 @@ export function installWebRequests() {
     const client = shop().supabaseClient;
     if (!client) return;
     try {
+      const enabledRaw = await loadSetting(ENABLED_SETTING);
+      const enabledBox = $("web-enabled");
+      if (enabledBox) enabledBox.checked = isEnabledSetting(enabledRaw);
       const inbox = await loadSetting(INBOX_SETTING);
       $("web-inbox").value = inbox;
       selectedCategories = parseCategorySetting(await loadSetting(CATEGORY_SETTING));
       if (!selectedCategories.length) selectedCategories = seedPilotCategories(existingCategories());
       renderCategories();
       const { data, error } = await client.from("web_quote_requests")
-        .select("id,name,company,email,phone,vessel_model,serial_number,tax_exempt_number,notes,status,quote_id,created_at")
+        .select("id,name,company,email,phone,vessel_model,serial_number,tax_exempt_number,notes,status,quote_id,email_status,email_error,email_attempted_at,created_at")
         .order("created_at", { ascending: false });
       if (error) throw error;
       requests = data || [];
@@ -285,7 +374,7 @@ export function installWebRequests() {
       linesByRequest = {};
       if (ids.length) {
         const lines = await client.from("web_quote_request_lines")
-          .select("id,request_id,line_no,inventory_id,part_number,qty")
+          .select("id,request_id,line_no,inventory_id,part_number,qty,is_manual")
           .in("request_id", ids)
           .order("line_no");
         if (lines.error) throw lines.error;
@@ -297,7 +386,7 @@ export function installWebRequests() {
       setHint(false);
       renderList();
     } catch (error) {
-      if (missingWeb2(error)) {
+      if (missingWebSql(error)) {
         setHint(true);
         $("web-request-list").innerHTML = "";
         return;
@@ -316,7 +405,8 @@ export function installWebRequests() {
     }
     busy = true;
     try {
-      const { data, error } = await shop().supabaseClient.rpc("shop_save_new_quote", {
+      const { data, error } = await shop().supabaseClient.rpc("shop_make_quote_from_web_request", {
+        p_request_id: row.id,
         p_company: payload.company,
         p_quote: payload.quote,
         p_lines: payload.lines
@@ -326,17 +416,16 @@ export function installWebRequests() {
         try { saved = JSON.parse(saved); } catch (e) { saved = null; }
       }
       if (error || !saved || !saved.id) {
-        shop().showStatus(shop().plainDbError ? shop().plainDbError(error, "save") : "Couldn't save — try again", "error");
+        const msg = missingWebSql(error)
+          ? WEB_REQUESTS_HINT
+          : (shop().plainDbError ? shop().plainDbError(error, "save") : "Couldn't save — try again");
+        shop().showStatus(msg, "error");
         return;
       }
-      const { error: linkErr } = await shop().supabaseClient.from("web_quote_requests")
-        .update({ quote_id: saved.id, status: "quoted", updated_at: new Date().toISOString() })
-        .eq("id", row.id);
-      if (linkErr) {
-        shop().showStatus("Draft quote saved, but the request was not linked. Open Saved Quotes.", "error");
-      } else {
-        shop().showStatus(`Saved ${saved.number || "draft quote"} from the website request.`, "success");
-      }
+      const warnBit = payload.missingPriceParts.length
+        ? ` Warning: enter sell price for ${payload.missingPriceParts.length} line${payload.missingPriceParts.length === 1 ? "" : "s"} before sending.`
+        : "";
+      shop().showStatus(`Saved ${saved.number || "draft quote"} from the website request.${warnBit}`, payload.missingPriceParts.length ? "warning" : "success");
       await loadAll();
       if (typeof window.openQuote === "function") {
         await window.openQuote(saved.id);
@@ -349,6 +438,15 @@ export function installWebRequests() {
 
   $("web-back").addEventListener("click", () => {
     if (typeof window.showPanel === "function") window.showPanel("dashboard");
+  });
+  $("web-enabled-save").addEventListener("click", async () => {
+    try {
+      const on = Boolean($("web-enabled") && $("web-enabled").checked);
+      await saveSetting(ENABLED_SETTING, on ? "true" : "false");
+      shop().showStatus(on ? "Website quote requests enabled." : "Website quote requests paused.", "success");
+    } catch (e) {
+      shop().showStatus("Couldn't save — try again", "error");
+    }
   });
   $("web-inbox-save").addEventListener("click", async () => {
     try {

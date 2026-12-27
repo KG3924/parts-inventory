@@ -2105,12 +2105,16 @@ notify pgrst, 'reload schema';</pre>
       if (!listEl || !factorEl || !sellEl) return;
       const p = currentPricingProfile();
       const list = parseFloat(listEl.value);
-      let factor = parseFloat(factorEl.value);
+      const rawFactor = String(factorEl.value || '').trim();
+      const explicitZero = rawFactor !== '' && isFinite(Number(rawFactor)) && Number(rawFactor) === 0;
+      let factor = parseFloat(rawFactor);
       if (isFinite(factor) && factor > 0) persistFactor(p.code, factor);
       if (!(isFinite(factor) && factor > 0)) {
-        const fallback = window.ShelfKit.cardSellFactor
-          ? window.ShelfKit.cardSellFactor({ source: document.getElementById('item-source') ? document.getElementById('item-source').value : '', sell_factor: factorEl.value })
-          : (p.defaultFactor != null ? p.defaultFactor : (p.code === 'USD' ? 1 : null));
+        const fallback = explicitZero
+          ? null
+          : (window.ShelfKit.cardSellFactor
+            ? window.ShelfKit.cardSellFactor({ source: document.getElementById('item-source') ? document.getElementById('item-source').value : '', sell_factor: rawFactor })
+            : (p.defaultFactor != null ? p.defaultFactor : (p.code === 'USD' ? 1 : null)));
         factor = fallback;
       }
       refreshFactorNotSetNote();
@@ -2119,6 +2123,9 @@ notify pgrst, 'reload schema';</pre>
       if (usd != null && usd > 0) {
         sellEl.value = usd.toFixed(2);
         sellTxt = `${p.symbol}${list.toFixed(2)} × ${factor} → sell <strong>${money(usd)}</strong>.`;
+      } else if (explicitZero) {
+        if (forceBuy) sellEl.value = '';
+        sellTxt = 'Factor is 0 (not known yet) — sell price left blank.';
       }
       const buyEl = document.getElementById('item-buy-price');
       const fx = p.usesFx ? currentFxRate(p.code) : null;

@@ -1,6 +1,9 @@
 -- Storefront pilot backend. Additive. Safe to run more than once.
+-- The catalog view matches web3: no photo_path. If an older copy of this file
+-- is ever run, run schema/web3_storefront_hardening.sql again afterward.
 -- Creates the public catalog view, website quote-request tables, and staff settings.
--- Grants nothing to anon. The public catalog grant is a separate file:
+-- Grants nothing new to anon. A re-run keeps anon SELECT if anon already had it.
+-- The public catalog grant is a separate file:
 --   schema/web2_DO_NOT_RUN_until_website_launch.sql
 -- DO NOT RUN that go-live file yet.
 --
@@ -50,6 +53,18 @@ drop function if exists public.storefront_category_allowed(text);
 -- only these columns for parts that are ticked, active, and in a website category.
 -- The category list is read inline so the public role never needs EXECUTE
 -- on a helper function.
+-- Remember whether anon could read the catalog before the view is dropped,
+-- so a re-run after launch does not take the public catalog away.
+select set_config(
+  'storefront.anon_had_select',
+  case
+    when to_regclass('public.storefront_parts') is not null
+     and has_table_privilege('anon', 'public.storefront_parts', 'SELECT')
+    then 'on' else 'off'
+  end,
+  true
+);
+
 drop view if exists public.storefront_parts;
 create view public.storefront_parts
 with (security_barrier = true)
@@ -67,11 +82,7 @@ select
   (
     i.show_photo_on_website is true
     and nullif(btrim(i.web_photo_path), '') is not null
-  ) as photo_on_website,
-  case
-    when i.show_photo_on_website is true then nullif(btrim(i.web_photo_path), '')
-    else null
-  end as photo_path
+  ) as photo_on_website
 from public.inventory i
 where i.show_on_website is true
   and coalesce(i.is_active, true) is true
@@ -99,8 +110,18 @@ where i.show_on_website is true
 comment on view public.storefront_parts is
   'Public spare-parts catalog. Quote only. No prices, no stock counts. Filtered by the web_storefront_categories setting.';
 
-revoke all on table public.storefront_parts from public, anon;
-grant select on table public.storefront_parts to authenticated;
+-- Grants are re-applied every run, because dropping the view drops them.
+-- anon keeps SELECT only if it already had it before this run (the launch grant).
+-- A first run, before launch, still grants nothing to anon.
+-- authenticated gets SELECT only. service_role gets SELECT.
+revoke all on table public.storefront_parts from public, anon, authenticated;
+grant select on table public.storefront_parts to authenticated, service_role;
+do $$
+begin
+  if coalesce(current_setting('storefront.anon_had_select', true), 'off') = 'on' then
+    grant select on table public.storefront_parts to anon;
+  end if;
+end $$;
 
 create table if not exists public.web_quote_requests (
   id uuid primary key default gen_random_uuid(),
