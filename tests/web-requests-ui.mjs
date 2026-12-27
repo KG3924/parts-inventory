@@ -184,7 +184,7 @@ async function boot(context, path) {
         rpc: async (fn, args) => {
           window.__rpcs = window.__rpcs || [];
           window.__rpcs.push({ fn, args });
-          if (fn === "shop_save_new_quote") {
+          if (fn === "shop_make_quote_from_web_request") {
             return { data: { id: "quote-zz-1", number: "Q-S00099", company: "S" }, error: null };
           }
           return { data: [], error: null };
@@ -244,8 +244,8 @@ async function main() {
   await page.screenshot({ path: artifacts + "/web-request-detail.png", fullPage: true });
 
   await page.click("#web-make-quote");
-  await page.waitForFunction(() => (window.__rpcs || []).some(row => row.fn === "shop_save_new_quote"), null, { timeout: 8000 });
-  const rpc = await page.evaluate(() => (window.__rpcs || []).find(row => row.fn === "shop_save_new_quote"));
+  await page.waitForFunction(() => (window.__rpcs || []).some(row => row.fn === "shop_make_quote_from_web_request"), null, { timeout: 8000 });
+  const rpc = await page.evaluate(() => (window.__rpcs || []).find(row => row.fn === "shop_make_quote_from_web_request"));
   check(rpc && rpc.args && rpc.args.p_company === "S", "draft quote is In-Mar Systems");
 
   await browser.close();

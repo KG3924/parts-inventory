@@ -559,9 +559,13 @@ export function installQuote() {
               : '';
             const stock = oneOff ? null : (shop().inventory || []).find(item => item && (item.id === c.inventory_id || item.id === c.id));
             const factorNote = stock ? factorNotSetNote(stock) : '';
-            const factorNoteHtml = factorNote
-              ? `<div class="hint" style="margin-top:0.2rem;">${shop().escapeHtml(factorNote)}</div>`
+            const priceMissing = !(Number(c.unit_price) > 0);
+            const priceWarnHtml = priceMissing
+              ? '<div class="quote-price-warn" style="font-size:0.75rem;color:var(--warning);font-weight:600;margin-top:0.2rem;">Price needed — enter sell price</div>'
               : '';
+            const factorNoteHtml = (factorNote
+              ? `<div class="hint" style="margin-top:0.2rem;">${shop().escapeHtml(factorNote)}</div>`
+              : '') + priceWarnHtml;
             const code = oneOff
               ? '<span style="font-size:0.75rem;color:var(--muted)">One-off</span>'
               : `<code style="font-size:0.75rem;color:var(--muted)">${shop().escapeHtml(c.part_number)}</code>`;

@@ -258,6 +258,14 @@ export function pricingProfile(source) {
   return { code: "USD", symbol: "$", label: "List price ($ USD)", factorLabel: "USD sell factor (optional)", defaultFactor: 1, usesFx: false };
 }
 
+export function factorIsExplicitZero(value) {
+  if (value == null) return false;
+  const t = String(value).trim();
+  if (t === "") return false;
+  const n = Number(t);
+  return isFinite(n) && n === 0;
+}
+
 export function factorNotSet(value) {
   if (value == null || value === "") return true;
   const n = Number(value);
@@ -265,14 +273,18 @@ export function factorNotSet(value) {
 }
 
 export function cardSellFactor(item) {
-  const saved = Number(item && item.sell_factor);
+  const raw = item && item.sell_factor;
+  if (factorIsExplicitZero(raw)) return null;
+  const saved = Number(raw);
   if (isFinite(saved) && saved > 0) return saved;
   const profile = pricingProfile(item && item.source);
   return profile.defaultFactor != null ? profile.defaultFactor : null;
 }
 
 export function factorNotSetNote(item) {
-  if (!factorNotSet(item && item.sell_factor)) return "";
+  const raw = item && item.sell_factor;
+  if (!factorNotSet(raw)) return "";
+  if (factorIsExplicitZero(raw)) return "Factor not set";
   const profile = pricingProfile(item && item.source);
   return profile.defaultFactor != null ? "Factor not set - using default" : "Factor not set";
 }

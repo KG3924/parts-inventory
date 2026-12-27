@@ -6,6 +6,7 @@ import {
   canonicalShelf,
   cardSellFactor,
   clearTicks,
+  factorIsExplicitZero,
   factorNotSet,
   factorNotSetNote,
   findPartNumberClash,
@@ -111,7 +112,7 @@ test("shelf sell matches Edit Part for the same list and factor", () => {
   }
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const start = html.indexOf("function applySellFromList");
-  const block = html.slice(start, start + 1200);
+  const block = html.slice(start, start + 1600);
   assert.equal(block.includes("window.ShelfKit.sellFromListFactor(list, factor)"), true);
   assert.equal(block.includes("ceilTo5(list * factor)"), false);
 });
@@ -124,21 +125,47 @@ test("card factor ignores a browser-stored factor", () => {
   assert.equal(cardSellFactor({ source: "Alu Design" }), null);
 });
 
-test("0 and blank sell factors are not set and still use the default factor", () => {
+test("sell factor 0 means not known yet and never falls back to default (blank sell price, not $0)", () => {
+  assert.equal(factorIsExplicitZero(0), true);
+  assert.equal(factorIsExplicitZero("0"), true);
+  assert.equal(factorIsExplicitZero("0.0"), true);
+  assert.equal(factorIsExplicitZero(""), false);
+  assert.equal(factorIsExplicitZero(null), false);
+  assert.equal(factorIsExplicitZero(undefined), false);
+  assert.equal(factorIsExplicitZero(2.585), false);
+
   assert.equal(factorNotSet(0), true);
   assert.equal(factorNotSet("0"), true);
   assert.equal(factorNotSet(""), true);
   assert.equal(factorNotSet(null), true);
   assert.equal(factorNotSet(undefined), true);
   assert.equal(factorNotSet(2.585), false);
-  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: 0 }), 2.585);
-  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: null }), 2.585);
-  assert.equal(cardSellFactor({ source: "ZZ", sell_factor: 0 }), 1);
-  assert.equal(cardSellFactor({ source: "ZZ" }), 1);
+
+  // Factor 0 MUST NOT fall back to default for any source -> returns null (blank sell price)
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: 0 }), null);
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: "0" }), null);
+  assert.equal(cardSellFactor({ source: "ZZ", sell_factor: 0 }), null);
   assert.equal(cardSellFactor({ source: "FFS", sell_factor: 0 }), null);
+  assert.equal(sellFromListFactor(10, cardSellFactor({ source: "Wynn", sell_factor: 0 })), null);
+  assert.equal(sellFromListFactor(10, cardSellFactor({ source: "ZZ", sell_factor: 0 })), null);
+
+  // Null / blank still uses profile default where defined
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: null }), 2.585);
+  assert.equal(cardSellFactor({ source: "ZZ", sell_factor: null }), 1);
+  assert.equal(cardSellFactor({ source: "ZZ" }), 1);
+  assert.equal(cardSellFactor({ source: "FFS", sell_factor: null }), null);
+
+  // Normal and rounding cases (up to next $5)
   assert.equal(sellFromListFactor(10, 0), null);
-  assert.equal(sellFromListFactor(10, cardSellFactor({ source: "ZZ", sell_factor: 0 })), 10);
-  assert.equal(factorNotSetNote({ source: "Wynn", sell_factor: 0 }), "Factor not set - using default");
+  assert.equal(sellFromListFactor(10, null), null);
+  assert.equal(sellFromListFactor(0.01, 1), 5);
+  assert.equal(sellFromListFactor(129.99, 1), 130);
+  assert.equal(sellFromListFactor(130, 1), 130);
+  assert.equal(sellFromListFactor(130.01, 1), 135);
+
+  // Notes: factor 0 must say "Factor not set" (not "using default")
+  assert.equal(factorNotSetNote({ source: "Wynn", sell_factor: 0 }), "Factor not set");
+  assert.equal(factorNotSetNote({ source: "ZZ", sell_factor: 0 }), "Factor not set");
   assert.equal(factorNotSetNote({ source: "ZZ", sell_factor: null }), "Factor not set - using default");
   assert.equal(factorNotSetNote({ source: "FFS", sell_factor: 0 }), "Factor not set");
   assert.equal(factorNotSetNote({ source: "Wynn", sell_factor: 2.585 }), "");
