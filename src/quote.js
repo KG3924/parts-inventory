@@ -4154,6 +4154,8 @@ export function installQuote() {
     });
   })();
 
+  window.openQuote = openQuote;
+
   if (window.InmarShop && typeof window.InmarShop.updateUserUI === "function") {
     window.InmarShop.updateUserUI();
   }

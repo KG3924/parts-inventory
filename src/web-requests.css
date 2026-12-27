@@ -1,0 +1,17 @@
+.web-cat-row,
+.web-request-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 0.5rem;
+  min-height: 44px;
+}
+.web-cat-row {
+  padding: 0.45rem 0;
+}
+.web-request-row {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+}
