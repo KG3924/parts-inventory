@@ -746,6 +746,12 @@
           <div class="filter-row-label">Category</div>
           <div id="category-filters" class="category-filters"></div>
         </div>
+        <div class="filter-row">
+          <div class="filter-row-label">Factor</div>
+          <div id="factor-filters" class="category-filters">
+            <button type="button" class="filter-chip" id="factor-not-set-filter" onclick="setFactorNotSetFilter()">Factor not set</button>
+          </div>
+        </div>
         <div style="overflow-x: auto;">
           <table class="inv-table">
             <thead>
@@ -861,6 +867,7 @@
           </div>
         </div>
         <p class="hint" id="list-price-hint">Wynn = £ · FFS = € · Alu = kr. Sell = list × factor, up to $5.</p>
+        <p class="hint" id="factor-not-set-note" hidden>Factor not set - using default</p>
         <div class="row">
           <div>
             <label>Buy Price ($ USD) — optional</label>
@@ -1500,6 +1507,7 @@ notify pgrst, 'reload schema';</pre>
         return "Shipping, duty and tariffs can't be negative.";
       }
       if (name === 'inventory_prices_not_negative') return "Prices can't be negative.";
+      if (name === 'inventory_part_number_norm_uidx') return 'Part # is already used.';
       if (name === 'inventory_qty_not_negative') return "Qty can't be negative.";
       if (name === 'quotes_valid_until_not_before_date') return "Valid Until can't be before the quote Date.";
       return '';
@@ -1526,6 +1534,9 @@ notify pgrst, 'reload schema';</pre>
       if (lockedLine) return lockedLine;
       const constraintLine = checkConstraintSentence(line);
       if (constraintLine) return constraintLine;
+      if (/inventory_part_number_norm_uidx/i.test(raw) || /inventory_part_number_norm_uidx/i.test(line)) {
+        return 'Part # is already used.';
+      }
       if (!line || isDbDump(line)) return fallback;
       return line;
     }
@@ -2067,6 +2078,19 @@ notify pgrst, 'reload schema';</pre>
         else factorEl.value = '';
       }
       applySellFromList();
+      refreshFactorNotSetNote();
+    }
+
+    function refreshFactorNotSetNote() {
+      const note = document.getElementById('factor-not-set-note');
+      const factorEl = document.getElementById('item-sell-factor');
+      if (!note) return;
+      const source = document.getElementById('item-source') ? document.getElementById('item-source').value : '';
+      const text = (window.ShelfKit && window.ShelfKit.factorNotSetNote)
+        ? window.ShelfKit.factorNotSetNote({ source: source, sell_factor: factorEl ? factorEl.value : '' })
+        : '';
+      note.hidden = !text;
+      note.textContent = text || 'Factor not set - using default';
     }
 
     function applySellFromList(forceBuy) {
@@ -2079,10 +2103,16 @@ notify pgrst, 'reload schema';</pre>
       const list = parseFloat(listEl.value);
       let factor = parseFloat(factorEl.value);
       if (isFinite(factor) && factor > 0) persistFactor(p.code, factor);
-      if (!(isFinite(factor) && factor > 0) && p.code === 'USD') factor = 1;
+      if (!(isFinite(factor) && factor > 0)) {
+        const fallback = window.ShelfKit.cardSellFactor
+          ? window.ShelfKit.cardSellFactor({ source: document.getElementById('item-source') ? document.getElementById('item-source').value : '', sell_factor: factorEl.value })
+          : (p.defaultFactor != null ? p.defaultFactor : (p.code === 'USD' ? 1 : null));
+        factor = fallback;
+      }
+      refreshFactorNotSetNote();
       let sellTxt = '';
       const usd = window.ShelfKit.sellFromListFactor(list, factor);
-      if (usd != null) {
+      if (usd != null && usd > 0) {
         sellEl.value = usd.toFixed(2);
         sellTxt = `${p.symbol}${list.toFixed(2)} × ${factor} → sell <strong>${money(usd)}</strong>.`;
       }
@@ -2867,6 +2897,21 @@ notify pgrst, 'reload schema';</pre>
       el.innerHTML = chipList(sources, activeSourceFilter, 'setSourceFilter', '');
     }
 
+    let factorNotSetOnly = false;
+
+    function setFactorNotSetFilter() {
+      factorNotSetOnly = !factorNotSetOnly;
+      const btn = document.getElementById('factor-not-set-filter');
+      if (btn) btn.classList.toggle('active', factorNotSetOnly);
+      renderTable();
+    }
+
+    function partFactorNotSet(item) {
+      return window.ShelfKit && window.ShelfKit.factorNotSet
+        ? window.ShelfKit.factorNotSet(item && item.sell_factor)
+        : (item == null || item.sell_factor == null || item.sell_factor === '' || Number(item.sell_factor) <= 0);
+    }
+
     function renderCategoryFilters() {
       const cats = ['All', ...new Set(chipSourceRows().map(i => i.category || 'Uncategorized').filter(Boolean))].sort((a,b) => {
         if (a === 'All') return -1;
@@ -2909,7 +2954,8 @@ notify pgrst, 'reload schema';</pre>
         const matchCat = activeCategoryFilter === 'All' || cat === activeCategoryFilter;
         const websiteFilter = typeof window.activeWebsiteFilter === 'function' ? window.activeWebsiteFilter() : 'All';
         const matchWebsite = typeof window.matchesWebsiteFilter !== 'function' || window.matchesWebsiteFilter(i, websiteFilter);
-        return matchSearch && matchSource && matchCat && matchWebsite && matchesHomeAttention(i);
+        const matchFactor = !factorNotSetOnly || partFactorNotSet(i);
+        return matchSearch && matchSource && matchCat && matchWebsite && matchFactor && matchesHomeAttention(i);
       }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
       const tbody = document.getElementById('inventory-body');
       const empty = document.getElementById('empty-msg');
@@ -2922,7 +2968,7 @@ notify pgrst, 'reload schema';</pre>
           empty.textContent = 'Loading…';
         } else if (inventory.length === 0) {
           empty.textContent = 'No parts yet. Import clean JSON or add a part.';
-        } else if (homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || (typeof window.activeWebsiteFilter === 'function' && window.activeWebsiteFilter() !== 'All')) {
+        } else if (homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || factorNotSetOnly || (typeof window.activeWebsiteFilter === 'function' && window.activeWebsiteFilter() !== 'All')) {
           empty.textContent = 'No parts match the current filters.';
         } else {
           empty.textContent = 'No matching parts.';
@@ -2945,6 +2991,7 @@ notify pgrst, 'reload schema';</pre>
         if (used) badges.push(`<span class="badge used">Used ${used}</span>`);
         if (excluded) badges.push(`<span class="badge not-valued">Not valued</span>`);
         if (partIsInactive(i)) badges.push(`<span class="badge inactive">Inactive</span>`);
+        if (partFactorNotSet(i)) badges.push(`<span class="badge">Factor not set</span>`);
         const meta = [];
         if (i.source) meta.push(`<span class="badge source-tag">${escapeHtml(i.source)}</span>`);
         if (i.category) meta.push(`<span class="badge category">${escapeHtml(i.category)}</span>`);
@@ -3401,6 +3448,24 @@ notify pgrst, 'reload schema';</pre>
       return n;
     }
 
+    async function findSavedPartNumberClash(partNumber, exceptId) {
+      const local = (window.ShelfKit && window.ShelfKit.findPartNumberClash)
+        ? window.ShelfKit.findPartNumberClash(inventory, partNumber, exceptId)
+        : inventory.find(row => row && row.id !== exceptId && String(row.part_number || '').trim().toLowerCase() === String(partNumber || '').trim().toLowerCase());
+      if (local) return { row: local };
+      if (!supabaseClient) return { row: null };
+      const like = (window.ShelfKit && window.ShelfKit.escapeLikeExact)
+        ? window.ShelfKit.escapeLikeExact(partNumber)
+        : String(partNumber || '');
+      let query = supabaseClient.from('inventory').select(hasInactiveColumn ? 'id,name,part_number,is_active' : 'id,name,part_number').ilike('part_number', like).limit(8);
+      if (exceptId) query = query.neq('id', exceptId);
+      const { data, error } = await query;
+      if (error) return { error: error };
+      const key = String(partNumber || '').trim().toLowerCase();
+      const row = (data || []).find(item => String(item.part_number || '').trim().toLowerCase() === key) || null;
+      return { row: row };
+    }
+
     async function saveItem() {
       if (!settingsReady) return;
       if (!supabaseClient) { showStatus('Configure Supabase first', 'error'); return; }
@@ -3422,6 +3487,18 @@ notify pgrst, 'reload schema';</pre>
       }
       if (listEl && listEl.validity && listEl.validity.badInput) {
         showItemFormError('List price must be a number, 0 or more.');
+        return;
+      }
+      const factorElSave = document.getElementById('item-sell-factor');
+      if (factorElSave && factorElSave.validity && factorElSave.validity.badInput) {
+        showItemFormError('Sell factor must be a number, 0 or more.');
+        return;
+      }
+      const factorParsed = (window.ShelfKit && window.ShelfKit.parseSellFactor)
+        ? window.ShelfKit.parseSellFactor(factorElSave ? factorElSave.value : '')
+        : { blank: !(factorElSave && String(factorElSave.value || '').trim()), value: factorElSave && String(factorElSave.value || '').trim() !== '' ? Number(factorElSave.value) : null };
+      if (factorParsed.error) {
+        showItemFormError(factorParsed.error);
         return;
       }
       const sell = readFormPrice(sellEl.value);
@@ -3489,7 +3566,7 @@ notify pgrst, 'reload schema';</pre>
         exclude_from_valuation: !!document.getElementById('item-exclude-value')?.checked,
         list_price: parseFloat(document.getElementById('item-list-price')?.value) || null,
         list_currency: currentPricingProfile().code,
-        sell_factor: parseFloat(document.getElementById('item-sell-factor')?.value) || null,
+        sell_factor: factorParsed.blank ? null : factorParsed.value,
         location: (hasAreaColumn && window.ShelfKit && window.ShelfKit.canonicalShelfInArea
           ? window.ShelfKit.canonicalShelfInArea(document.getElementById('item-location').value, inventory, document.getElementById('item-area') ? document.getElementById('item-area').value : '')
           : canonicalComboValue('location', document.getElementById('item-location').value)) || null,
@@ -3558,18 +3635,18 @@ notify pgrst, 'reload schema';</pre>
         delete payload.barcode;
         const openedPn = String(document.getElementById('edit-id').dataset.openPart || '');
         if (part_number !== openedPn) {
-          const clashRes = await supabaseClient.from('inventory')
-            .select('id,name').eq('part_number', part_number).neq('id', id).limit(1);
-          if (clashRes.error) { showItemFormError("Couldn't check the part #. Try again."); return; }
-          if (clashRes.data && clashRes.data.length) {
-            showItemFormError('Part # ' + part_number + ' is already used by ' + (clashRes.data[0].name || '') + '.');
+          const clash = await findSavedPartNumberClash(part_number, id);
+          if (clash.error) { showItemFormError("Couldn't check the part #. Try again."); return; }
+          if (clash.row) {
+            showItemFormError('Part # ' + part_number + ' is already used by ' + (clash.row.name || '') + '.');
             return;
           }
         }
         ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
       } else {
-        const existCols = hasInactiveColumn ? 'id,name,is_active' : 'id,name';
-        const { data: existing } = await supabaseClient.from('inventory').select(existCols).eq('part_number', part_number).maybeSingle();
+        const clash = await findSavedPartNumberClash(part_number, null);
+        if (clash.error) { showItemFormError("Couldn't check the part #. Try again."); return; }
+        const existing = clash.row;
         if (existing && existing.is_active === false) {
           if (confirm(part_number + ' belongs to inactive part ' + (existing.name || '') + '. Reactivate it?')) {
             if (typeof window.setPartsActive === 'function') await window.setPartsActive([existing.id]);
@@ -3804,9 +3881,13 @@ notify pgrst, 'reload schema';</pre>
       const factorEl = document.getElementById('item-sell-factor');
       syncPricingUi();
       if (listEl) listEl.value = item.list_price ?? '';
-      if (factorEl && item.sell_factor != null) factorEl.value = item.sell_factor;
+      if (factorEl) {
+        if (item.sell_factor == null || item.sell_factor === '') factorEl.value = '';
+        else factorEl.value = item.sell_factor;
+      }
       document.getElementById('item-sell-price').value = item.sell_price ?? '';
       if (item.list_price != null && item.sell_factor != null) applySellFromList();
+      refreshFactorNotSetNote();
       const areaEl = document.getElementById('item-area');
       if (areaEl) areaEl.value = item.area || '';
       editEl.dataset.openArea = areaEl ? areaEl.value : '';
@@ -4889,8 +4970,8 @@ notify pgrst, 'reload schema';</pre>
           for (const row of data) {
             if (!row.part_number || !row.name) continue;
             const pn = String(row.part_number).replace(/\s+/g, '');
-            const { data: exists } = await supabaseClient.from('inventory').select('id').eq('part_number', pn).maybeSingle();
-            if (exists) { skipped++; continue; }
+            const clash = await findSavedPartNumberClash(pn, null);
+            if (clash.row) { skipped++; continue; }
             const payload = {
               part_number: pn,
               name: row.name,

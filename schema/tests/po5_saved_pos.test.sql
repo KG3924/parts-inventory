@@ -110,6 +110,24 @@ begin
   end if;
   raise notice 'PASS the same id keeps P-S00001';
 
+  v_res := public.shop_save_po(v_s, 'S',
+    pg_catalog.jsonb_build_object('po_date', '2026-12-08', 'recipient', 'ZZ Smoke Vendor'),
+    pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
+      'inventory_id', v_part, 'part_number', 'ZZ-PART', 'name', 'ZZ widget',
+      'qty', 1, 'unit_price', 1.50, 'vendor_part_number', 'ZZ-V-100')));
+  if v_res ->> 'number' is distinct from 'P-S00001' then
+    raise exception 'FAIL stock vendor resave changed the number: %', v_res;
+  end if;
+  if (select vendor_part_number from public.purchase_order_lines where purchase_order_id = v_s)
+       is distinct from 'ZZ-V-100' then
+    raise exception 'FAIL stock line vendor was not saved';
+  end if;
+  if (select unit_price from public.purchase_order_lines where purchase_order_id = v_s)
+       is distinct from 1.50 then
+    raise exception 'FAIL saved stock line price changed';
+  end if;
+  raise notice 'PASS a stock PO line can keep a vendor part #';
+
   begin
     perform public.shop_save_po(v_s, 'L', v_po, v_line);
     raise exception 'FAIL company change was allowed';
@@ -151,11 +169,11 @@ begin
     perform public.shop_save_po(v_s2, 'S', v_po,
       pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
         'inventory_id', v_part, 'part_number', 'ZZ-PART', 'name', 'ZZ widget',
-        'qty', 1, 'unit_price', 5, 'vendor_part_number', 'ZZ-1')));
-    raise exception 'FAIL vendor number on a stock line was saved';
+        'qty', 1, 'unit_price', 5, 'vendor_part_number', repeat('Z', 61))));
+    raise exception 'FAIL a 61-character vendor number on a stock line was saved';
   exception when others then
-    if sqlerrm is distinct from 'Line 1: vendor part # is only for one-off lines.' then
-      raise exception 'FAIL vendor sentence: %', sqlerrm;
+    if sqlerrm is distinct from 'Line 1: vendor part # must be 60 characters or fewer.' then
+      raise exception 'FAIL vendor length sentence: %', sqlerrm;
     end if;
   end;
   begin

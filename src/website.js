@@ -532,7 +532,7 @@ function injectForm() {
 function injectInventory() {
   const card = document.querySelector("#inventory .card");
   if (!card || document.getElementById("website-filters")) return;
-  const catRow = document.getElementById("category-filters");
+  const catRow = document.getElementById("factor-filters") || document.getElementById("category-filters");
   const filterRow = el("div", { className: "filter-row", id: "website-filter-row" });
   filterRow.appendChild(el("div", { className: "filter-row-label", text: "Website" }));
   const chips = el("div", { id: "website-filters", className: "source-filters" });

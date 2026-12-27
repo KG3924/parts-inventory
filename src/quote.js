@@ -1,4 +1,5 @@
 import { addCalendarDays, centsToDollars, lineCents, oneOffDescriptionProblem, parseUnitPrice, quoteValidDays, wholeQtyProblem } from "./doc-defaults.js";
+import { factorNotSetNote } from "./shelves.js";
 import { lineCardsHtml } from "./line-cards.js";
 import { openPrintSheet } from "./print-sheet.js";
 import { quoteMarkup } from "./quote-markup.js";
@@ -556,11 +557,16 @@ export function installQuote() {
             const shortNote = !oneOff && shelf != null && want > shelf
               ? `<div style="font-size:0.75rem;color:var(--warning);margin-top:0.2rem;">wants ${want} / shelf ${shelf}</div>`
               : '';
+            const stock = oneOff ? null : (shop().inventory || []).find(item => item && (item.id === c.inventory_id || item.id === c.id));
+            const factorNote = stock ? factorNotSetNote(stock) : '';
+            const factorNoteHtml = factorNote
+              ? `<div class="hint" style="margin-top:0.2rem;">${shop().escapeHtml(factorNote)}</div>`
+              : '';
             const code = oneOff
               ? '<span style="font-size:0.75rem;color:var(--muted)">One-off</span>'
               : `<code style="font-size:0.75rem;color:var(--muted)">${shop().escapeHtml(c.part_number)}</code>`;
             return `<tr>
-              <td><strong>${shop().escapeHtml(c.name)}</strong><br>${code}</td>
+              <td><strong>${shop().escapeHtml(c.name)}</strong><br>${code}${factorNoteHtml}</td>
               <td><input type="number" min="1" value="${c.qty}" style="width:70px;margin:0" onchange="updateQuoteLine(${idx},'qty',this.value)">${shortNote}</td>
               <td><input type="number" min="0" step="0.01" value="${priceBox(c.unit_price)}" style="width:90px;margin:0" onchange="updateQuoteLine(${idx},'unit_price',this.value)"></td>
               <td>${shop().money(line)}</td>
