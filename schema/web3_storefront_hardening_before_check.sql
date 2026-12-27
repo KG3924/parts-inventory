@@ -52,3 +52,24 @@ select key, value
 from public.app_settings
 where key in ('web_storefront_categories', 'web_quote_inbox', 'web_quotes_enabled')
 order by key;
+
+-- 6. Anything that depends on the storefront_parts view (web3 drops and recreates it).
+-- Expect 0 rows. A row here means stop and check before running web3.
+select distinct
+  dep.relname as dependent_object,
+  dep.relkind as dependent_kind
+from pg_depend d
+join pg_rewrite rw on rw.oid = d.objid
+join pg_class dep on dep.oid = rw.ev_class
+join pg_class src on src.oid = d.refobjid
+join pg_namespace n on n.oid = src.relnamespace
+where n.nspname = 'public'
+  and src.relname = 'storefront_parts'
+  and dep.oid <> src.oid
+order by dep.relname;
+
+-- 7. Current storefront_parts columns (photo_path is expected here, before web3).
+select ordinal_position, column_name
+from information_schema.columns
+where table_schema = 'public' and table_name = 'storefront_parts'
+order by ordinal_position;

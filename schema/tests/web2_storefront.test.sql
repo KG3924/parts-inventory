@@ -94,7 +94,7 @@ begin
   select array_agg(column_name order by ordinal_position) into cols
   from information_schema.columns
   where table_schema = 'public' and table_name = 'storefront_parts';
-  if cols <> array['part_number','web_description','fits','category','lead_time','stock_band','photo_on_website','photo_path'] then
+  if cols <> array['part_number','web_description','fits','category','lead_time','stock_band','photo_on_website'] then
     raise exception 'FAIL catalog columns were %', cols;
   end if;
   raise notice 'PASS catalog has the explicit public columns only';
@@ -138,15 +138,13 @@ begin
   end if;
   raise notice 'PASS stock shows as a band, never a count';
 
-  select photo_path into photo from public.storefront_parts where part_number = 'ZZ-ARM';
-  if photo <> 'arm/photo.jpg' then
-    raise exception 'FAIL shown photo path was %', photo;
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'storefront_parts' and column_name = 'photo_path'
+  ) then
+    raise exception 'FAIL catalog still exposes photo_path';
   end if;
-  select photo_path into photo from public.storefront_parts where part_number = 'ZZ-BLADE';
-  if photo is not null then
-    raise exception 'FAIL hidden photo path leaked';
-  end if;
-  raise notice 'PASS photo path is present only when Show photo on website is on';
+  raise notice 'PASS catalog does not expose photo_path';
 
   update public.app_settings
     set value = '["Arm","Blade","Motor","Pump"]'
@@ -175,7 +173,7 @@ begin
 end $$;
 
 set role anon;
-select part_number, web_description, fits, category, lead_time, stock_band, photo_on_website, photo_path
+select part_number, web_description, fits, category, lead_time, stock_band, photo_on_website
 from public.storefront_parts
 order by part_number;
 reset role;

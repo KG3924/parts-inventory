@@ -63,3 +63,27 @@ where n.nspname = 'public'
     'shop_make_quote_from_web_request'
   )
 order by p.proname;
+
+-- 6. storefront_parts columns. Expect these 7, in this order, and no photo_path:
+-- part_number, web_description, fits, category, lead_time, stock_band, photo_on_website
+select ordinal_position, column_name
+from information_schema.columns
+where table_schema = 'public' and table_name = 'storefront_parts'
+order by ordinal_position;
+
+-- 7. storefront_parts grants. anon and authenticated: SELECT true, INSERT/UPDATE/DELETE false.
+-- public: all false.
+select
+  r.role_name,
+  has_table_privilege(r.role_name, 'public.storefront_parts', 'SELECT') as can_select,
+  has_table_privilege(r.role_name, 'public.storefront_parts', 'INSERT') as can_insert,
+  has_table_privilege(r.role_name, 'public.storefront_parts', 'UPDATE') as can_update,
+  has_table_privilege(r.role_name, 'public.storefront_parts', 'DELETE') as can_delete
+from (values ('anon'), ('authenticated'), ('public'), ('service_role')) as r(role_name)
+order by r.role_name;
+
+-- 8. View options. Expect security_barrier=true.
+select c.relname, c.reloptions
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public' and c.relname = 'storefront_parts';

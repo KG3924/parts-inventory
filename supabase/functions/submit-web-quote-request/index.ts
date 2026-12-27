@@ -316,8 +316,22 @@ export function emailKey(value: string): string {
   return value.trim().toLowerCase();
 }
 
+// Strict email check. Applied to the trimmed value as the customer typed it,
+// before stripTags, so angle brackets, quotes, commas and newlines are rejected
+// instead of being cleaned away. Max length 254.
+export const EMAIL_MAX_LENGTH = 254;
+const STRICT_EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
 export function looksLikeEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+  const v = value.trim();
+  return v.length > 0 && v.length <= EMAIL_MAX_LENGTH && STRICT_EMAIL_RE.test(v);
+}
+
+// Returns the trimmed email only when it passes the strict check, else null.
+export function validatedEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  return looksLikeEmail(v) ? v : null;
 }
 
 // Trusted client IP extraction for Supabase Edge Functions.
@@ -480,14 +494,17 @@ export async function handleSubmitWebQuoteRequest(
 
   const name = cleanLine(body.name, 120);
   const company = cleanLine(body.company, 160);
-  const email = cleanLine(body.email, 200);
+  // Validate the raw trimmed email. Do not run it through cleanLine first:
+  // that would strip < and > and could turn a bad address into a valid one.
+  const email = validatedEmail(body.email);
+
   const phone = cleanLine(body.phone, 40);
   const vessel = cleanLine(body.vessel_model, 120);
   const serial = cleanLine(body.serial_number, 80);
   const tax = cleanLine(body.tax_exempt_number, 80);
   const notes = cleanNotes(body.notes, 2000);
   if (!name) return json(req, { error: "Type your name." }, 400, allowed);
-  if (!email || !looksLikeEmail(email)) return json(req, { error: "Type a valid email." }, 400, allowed);
+  if (!email) return json(req, { error: "Type a valid email address." }, 400, allowed);
 
   const lines = parseLines(body.lines);
   if (typeof lines === "string") return json(req, { error: lines }, 400, allowed);

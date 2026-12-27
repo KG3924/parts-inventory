@@ -9,6 +9,7 @@
 --   5. app_settings seed: web_quotes_enabled = 'false' (kill switch, OFF until turned on)
 --   5b. web_quote_requests.content_hash (sha256 of normalized email + lines, bound to client_request_id)
 --   5c. web_quote_requests.draft_quote_created_at (set when a draft quote is made; survives quote deletion)
+--   5d. storefront_parts recreated without photo_path; anon and authenticated get SELECT only
 --   6. Service-role-only RPCs:
 --        - web_quote_check_and_record_rate (atomic locked count + insert)
 --        - web_quote_submit_request (atomic request + lines insert + idempotency)
@@ -367,6 +368,61 @@ $$;
 
 revoke all on function public.shop_make_quote_from_web_request(uuid, text, jsonb, jsonb) from public, anon;
 grant execute on function public.shop_make_quote_from_web_request(uuid, text, jsonb, jsonb) to authenticated;
+
+-- 9. storefront_parts: drop photo_path, and make authenticated SELECT-only.
+-- CREATE OR REPLACE VIEW cannot drop a column, so the view is dropped and
+-- recreated in this same transaction. Same definition and option as web2
+-- (security_barrier = true, not security_invoker), minus photo_path.
+-- Dropping the view drops its grants, so every grant is re-applied below.
+-- Nothing in this repo depends on the view except reads of its columns
+-- (the site, and submit-web-quote-request which reads part_number and web_description).
+drop view if exists public.storefront_parts;
+create view public.storefront_parts
+with (security_barrier = true)
+as
+select
+  i.part_number,
+  i.web_description,
+  i.web_fits as fits,
+  i.category,
+  i.web_lead_time as lead_time,
+  case
+    when coalesce(i.qty, 0) > 0 then 'In stock'
+    else 'Call for availability'
+  end as stock_band,
+  (
+    i.show_photo_on_website is true
+    and nullif(btrim(i.web_photo_path), '') is not null
+  ) as photo_on_website
+from public.inventory i
+where i.show_on_website is true
+  and coalesce(i.is_active, true) is true
+  and i.category is not null
+  and btrim(i.category) <> ''
+  and exists (
+    select 1
+    from public.app_settings s
+    cross join lateral jsonb_array_elements_text(
+      case
+        when s.value is null or btrim(s.value) = '' then '[]'::jsonb
+        when left(btrim(s.value), 1) = '[' then
+          case
+            when s.value ~ '^\s*\[' then s.value::jsonb
+            else '[]'::jsonb
+          end
+        else to_jsonb(string_to_array(s.value, ','))
+      end
+    ) as cat(name)
+    where s.key = 'web_storefront_categories'
+      and regexp_replace(lower(btrim(cat.name)), 's$', '')
+        = regexp_replace(lower(btrim(i.category)), 's$', '')
+  );
+
+comment on view public.storefront_parts is
+  'Public spare-parts catalog. Quote only. No prices, no stock counts. Filtered by the web_storefront_categories setting.';
+
+revoke all on table public.storefront_parts from public, anon, authenticated;
+grant select on table public.storefront_parts to anon, authenticated, service_role;
 
 commit;
 notify pgrst, 'reload schema';

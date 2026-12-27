@@ -6,6 +6,8 @@ import {
   handleSubmitWebQuoteRequest,
   isSettingEnabled,
   stripTags,
+  looksLikeEmail,
+  validatedEmail,
   contentHash,
   MAX_BODY_BYTES,
   type SubmitClients,
@@ -544,4 +546,63 @@ Deno.test("content hash ignores email case and part-number case", async () => {
   const c = await contentHash("zz-buyer@example.test", [{ part_number: "ZZ-ARM", qty: 3, is_manual: false }]);
   assertEquals(a, b);
   assertEquals(a === c, false);
+});
+
+Deno.test("strict email check accepts normal addresses and rejects unsafe ones", () => {
+  assertEquals(looksLikeEmail("zz-buyer@example.test"), true);
+  assertEquals(looksLikeEmail("  zz.buyer+parts@example.co.uk  "), true);
+  assertEquals(validatedEmail("  zz-buyer@example.test "), "zz-buyer@example.test");
+  // A newline only at the end is removed by trimming, so the address itself is checked.
+  assertEquals(looksLikeEmail("zz-buyer@example.test\n"), true);
+
+  const rejected = [
+    "a,b@example.com",
+    "x@y.com>",
+    "<x@y.com>",
+    "zz-buyer@example.test\nBcc: zz@example.test",
+    "zz\nbuyer@example.test",
+    '"zz-buyer"@example.test',
+    "zz buyer@example.test",
+    "zz-buyer@example.test;zz@example.test",
+    "zz-buyer@example",
+    "zz-buyer@.com",
+    "a".repeat(250) + "@example.test",
+  ];
+  for (const value of rejected) {
+    assertEquals(looksLikeEmail(value), false, value);
+    assertEquals(validatedEmail(value), null, value);
+  }
+});
+
+Deno.test("invalid emails are refused with 400 and nothing is saved", async () => {
+  await withEnv({ TURNSTILE_SECRET_KEY: SECRET_ON, RESEND_API_KEY: null }, async () => {
+    for (const email of ["a,b@example.com", "x@y.com>", "zz-buyer@example.test\nBcc: zz@example.test", '"zz-buyer"@example.test']) {
+      const { clients, inserted } = stub();
+      const res = await handleSubmitWebQuoteRequest(post({ ...valid, email }), clients, passFetch);
+      assertEquals(res.status, 400, email);
+      const body = await res.json();
+      assertEquals(body.error, "Type a valid email address.");
+      assertEquals(inserted.length, 0);
+    }
+  });
+});
+
+Deno.test("Reply-To uses only the validated, trimmed email", async () => {
+  await withEnv({ TURNSTILE_SECRET_KEY: SECRET_ON, RESEND_API_KEY: "zz-resend-key" }, async () => {
+    const sent: Record<string, unknown>[] = [];
+    const fetcher: typeof fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("challenges.cloudflare.com")) {
+        return Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
+      }
+      sent.push(JSON.parse(String(init?.body ?? "{}")));
+      return Promise.resolve(new Response(JSON.stringify({ id: "email-1" }), { status: 200 }));
+    };
+    const { clients, inserted } = stub();
+    const res = await handleSubmitWebQuoteRequest(post({ ...valid, email: "  zz-buyer@example.test  " }), clients, fetcher);
+    assertEquals(res.status, 200);
+    assertEquals(inserted[0].row.email, "zz-buyer@example.test");
+    assertEquals(sent.length, 1);
+    assertEquals(sent[0].reply_to, "zz-buyer@example.test");
+  });
 });
