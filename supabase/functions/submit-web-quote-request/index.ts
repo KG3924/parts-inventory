@@ -26,7 +26,7 @@ export type QuoteRequestBody = {
   lines?: unknown;
 };
 
-export type StorefrontPart = { part_number: string };
+export type StorefrontPart = { part_number: string; web_description?: string | null };
 
 export type SubmitClients = {
   listStorefrontParts: (partNumbers: string[]) => PromiseLike<{ data: StorefrontPart[] | null; error: { message?: string } | null }>;
@@ -34,7 +34,138 @@ export type SubmitClients = {
   countRecent: (emailKey: string, ipHash: string, sinceIso: string) => PromiseLike<{ emailCount: number; ipCount: number; error: { message?: string } | null }>;
   insertRequest: (row: Record<string, unknown>, lines: Record<string, unknown>[]) => PromiseLike<{ error: { message?: string } | null }>;
   insertRateEvent: (emailKey: string, ipHash: string) => PromiseLike<{ error: { message?: string } | null }>;
+  // Optional. Reads the web_quote_inbox setting. When absent, no email is sent.
+  readInbox?: () => PromiseLike<{ data: string | null; error: { message?: string } | null }>;
 };
+
+export const DEFAULT_WEB_QUOTE_FROM = "In-Mar Spare Parts <quotes@inmarsystems.com>";
+const RESEND_URL = "https://api.resend.com/emails";
+const EMAIL_TIMEOUT_MS = 5000;
+
+export type EmailNotice = {
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  vessel: string;
+  serial: string;
+  tax: string;
+  notes: string;
+  lines: { part_number: string; qty: number; description?: string | null }[];
+  receivedAt: Date;
+};
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function centralTime(date: Date): string {
+  const text = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+  return text;
+}
+
+function lineText(line: { part_number: string; qty: number; description?: string | null }): string {
+  const desc = (line.description || "").trim();
+  return `${line.qty} x ${line.part_number}${desc ? " - " + desc : ""}`;
+}
+
+export function buildQuoteEmail(notice: EmailNotice): { subject: string; text: string; html: string } {
+  const who = notice.company || notice.name;
+  const n = notice.lines.length;
+  const subject = `Website quote request: ${who} (${n} ${n === 1 ? "part" : "parts"})`;
+  const fields: [string, string][] = [
+    ["Name", notice.name],
+    ["Company", notice.company],
+    ["Email", notice.email],
+    ["Phone", notice.phone],
+    ["Tax-exempt #", notice.tax],
+    ["Vessel / model", notice.vessel],
+    ["Serial number", notice.serial],
+    ["Received", centralTime(notice.receivedAt) + " (Central)"],
+  ];
+  const shown = fields.filter(([label, value]) => value || label === "Name" || label === "Email" || label === "Received");
+  const footer = "Open the parts app, go to Home, then Web requests, to make the draft quote.";
+
+  const textParts = shown.map(([label, value]) => `${label}: ${value || "-"}`);
+  textParts.push("", "Parts:");
+  for (const line of notice.lines) textParts.push("  " + lineText(line));
+  if (notice.notes) textParts.push("", "Notes / shipping:", notice.notes);
+  textParts.push("", footer);
+  const text = textParts.join("\n");
+
+  const rows = shown.map(([label, value]) =>
+    `<tr><td style="padding:2px 10px 2px 0"><b>${escapeHtml(label)}</b></td><td>${escapeHtml(value || "-")}</td></tr>`
+  ).join("");
+  const items = notice.lines.map(line => `<li>${escapeHtml(lineText(line))}</li>`).join("");
+  const notesHtml = notice.notes
+    ? `<p><b>Notes / shipping:</b><br>${escapeHtml(notice.notes).replace(/\n/g, "<br>")}</p>`
+    : "";
+  const html = `<div style="font-family:sans-serif;font-size:14px"><p><b>${escapeHtml(subject)}</b></p><table>${rows}</table><p><b>Parts:</b></p><ul>${items}</ul>${notesHtml}<p>${escapeHtml(footer)}</p></div>`;
+  return { subject, text, html };
+}
+
+// Sends one notice email. Never throws: any problem is logged and the request still succeeds.
+export async function sendQuoteNotice(
+  clients: SubmitClients,
+  notice: EmailNotice,
+  fetcher: typeof fetch = fetch,
+): Promise<"sent" | "skipped" | "failed"> {
+  try {
+    const apiKey = (Deno.env.get("RESEND_API_KEY") || "").trim();
+    if (!apiKey) {
+      console.log("web quote email skipped: RESEND_API_KEY is not set");
+      return "skipped";
+    }
+    if (!clients.readInbox) return "skipped";
+    const inboxRes = await clients.readInbox();
+    if (inboxRes.error) {
+      console.error("web quote email skipped: could not read web_quote_inbox", inboxRes.error.message || "");
+      return "failed";
+    }
+    const inbox = (inboxRes.data || "").trim();
+    if (!inbox) {
+      console.log("web quote email skipped: web_quote_inbox is blank");
+      return "skipped";
+    }
+    const from = (Deno.env.get("WEB_QUOTE_FROM") || "").trim() || DEFAULT_WEB_QUOTE_FROM;
+    const mail = buildQuoteEmail(notice);
+    const res = await fetcher(RESEND_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from,
+        to: [inbox],
+        reply_to: notice.email,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      }),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      console.error(`web quote email failed: Resend returned ${res.status} ${detail.slice(0, 300)}`);
+      return "failed";
+    }
+    await res.body?.cancel().catch(() => {});
+    return "sent";
+  } catch (err) {
+    console.error("web quote email failed:", err instanceof Error ? err.message : String(err));
+    return "failed";
+  }
+}
 
 function allowedOrigin(req: Request): string | null {
   const origin = req.headers.get("Origin");
@@ -170,6 +301,10 @@ export async function handleSubmitWebQuoteRequest(req: Request, clients: SubmitC
     return json(req, { error: "Too many requests. Try again later." }, 429);
   }
 
+  const descriptions = new Map(
+    (catalog.data || []).map(row => [String(row.part_number || "").toLowerCase(), row.web_description ?? null]),
+  );
+
   const insert = await clients.insertRequest({
     name,
     company: company || null,
@@ -189,6 +324,21 @@ export async function handleSubmitWebQuoteRequest(req: Request, clients: SubmitC
   if (insert.error) return json(req, { error: "Could not send the request. Try again." }, 503);
 
   await clients.insertRateEvent(key, ipHash);
+  await sendQuoteNotice(clients, {
+    name,
+    company,
+    email,
+    phone,
+    vessel,
+    serial,
+    tax,
+    notes,
+    lines: lines.map(line => ({
+      ...line,
+      description: descriptions.get(line.part_number.toLowerCase()) ?? null,
+    })),
+    receivedAt: new Date(),
+  });
   return json(req, { ok: true }, 200);
 }
 
@@ -198,7 +348,7 @@ function clientsFromEnv(): SubmitClients {
   const service = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
   return {
     async listStorefrontParts(partNumbers) {
-      const { data, error } = await service.from("storefront_parts").select("part_number");
+      const { data, error } = await service.from("storefront_parts").select("part_number,web_description");
       if (error) return { data: null, error };
       const wanted = new Set(partNumbers.map(part => part.toLowerCase()));
       return {
@@ -231,6 +381,11 @@ function clientsFromEnv(): SubmitClients {
       const withId = lines.map(line => ({ ...line, request_id: inserted.data.id }));
       const lineRes = await service.from("web_quote_request_lines").insert(withId);
       return { error: lineRes.error };
+    },
+    async readInbox() {
+      const { data, error } = await service.from("app_settings").select("value").eq("key", "web_quote_inbox").maybeSingle();
+      if (error) return { data: null, error };
+      return { data: data?.value ?? null, error: null };
     },
     async insertRateEvent(email, ipHash) {
       const res = await service.from("web_quote_rate_events").insert({ email_key: email, ip_hash: ipHash });
