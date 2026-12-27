@@ -99,10 +99,14 @@ create table if not exists public.purchase_order_lines (
   unit_price numeric(12,2) not null check (unit_price >= 0),
   vendor_part_number text,
   constraint purchase_order_lines_line_no_unique unique (purchase_order_id, line_no),
-  constraint purchase_order_lines_vendor_only_one_off
-    check (vendor_part_number is null or (inventory_id is null and part_number is null))
+  constraint purchase_order_lines_vendor_len
+    check (vendor_part_number is null or char_length(vendor_part_number) <= 60)
 );
 create index if not exists purchase_order_lines_inventory_id_idx on public.purchase_order_lines (inventory_id);
+alter table public.purchase_order_lines drop constraint if exists purchase_order_lines_vendor_only_one_off;
+alter table public.purchase_order_lines drop constraint if exists purchase_order_lines_vendor_len;
+alter table public.purchase_order_lines add constraint purchase_order_lines_vendor_len
+  check (vendor_part_number is null or char_length(vendor_part_number) <= 60);
 
 -- 3. Read for signed-in users only. All writes go through the two RPCs below.
 --    Supabase grants new tables to anon and authenticated by default; take that back.
@@ -272,8 +276,8 @@ begin
        and not exists (select 1 from public.inventory i where i.id = r.inventory_id) then
       raise exception 'Line %: that part is no longer on the shelf list. The PO was not saved.', r.n;
     end if;
-    if v_vendor is not null and (r.inventory_id is not null or v_part is not null) then
-      raise exception 'Line %: vendor part # is only for one-off lines.', r.n;
+    if v_vendor is not null and pg_catalog.char_length(v_vendor) > 60 then
+      raise exception 'Line %: vendor part # must be 60 characters or fewer.', r.n;
     end if;
   end loop;
 

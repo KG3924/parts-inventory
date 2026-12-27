@@ -97,6 +97,10 @@ created_at (timestamptz)
 - `schema/vd1_void_invoice.sql` — voids an approved invoice and puts its stock back once at the original cost (Kyle runs it once by hand after this build is on Pages and every phone has hard-refreshed)
 - `schema/ql1_lock_quote_lines.sql` — quote lines lock (run SQL only after this page is on the phones; safe to re-run)
 - `schema/sv1_save_quote.sql` — save an existing quote in one step (run SQL only after this page is on the phones; safe to re-run)
+- `schema/po7_stock_line_vendor.sql` — stock PO lines can hold a vendor part # (run once after this build is on Pages and every phone has hard-refreshed; safe to re-run)
+- `schema/pn1_part_number_duplicates_before_check.sql` — read-only list of part # duplicates that differ only by capitals or surrounding spaces
+- `schema/pn1_part_number_unique.sql` — unique index on lower(trim(part_number)); run only after the before-check is empty
+- `schema/sec2_anon_grants_check.sql` — read-only list of what anon and authenticated can access, plus RLS
 
 App probes on load: `hasCategoryColumn`, `hasBarcodeColumn`, `hasAdjustmentsTable`, `hasQuotesTables`, `hasPhase2Tables`, `hasListPriceColumn`, `hasQtyUsedColumn`, `hasPriceHistoryTable`, `hasCostLayersTable`.  
 If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`).
@@ -219,6 +223,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 ### Pricing
 - List currency follows source: **Wynn = £ GBP**, **FFS = € EUR**, **Alu Design = kr NOK**, else **$ USD**
 - **Sell $** = list × sell factor, then **rounded up to the next $5**
+- Sell factor **0** and **blank** both mean not set. Pricing still uses the default factor (Wynn 2.585, USD 1). The part screen, shelf card, and quote builder show `Factor not set - using default` (or `Factor not set` when that source has no default). Inventory has a **Factor not set** filter. A 0 or blank factor never produces a $0 sell price. Existing 0 values are left as stored.
 - **Buy $** = list × **exchange rate** (not sell factor) × 0.70 (minus 30%). Auto-fills for Wynn / FFS / Alu when a rate exists
 - **More → Global sell factors:** Wynn and FFS; Apply updates sell $ only
 - **More → Exchange rates:** GBP, EUR, NOK → USD (USD per 1 foreign unit). **Fetch current rates** calls `api.frankfurter.dev` (not `.app` — that host 301s without CORS, which looks like a GitHub Pages failure but is not). Fallback: `open.er-api.com`. Manual entry always works. Apply buy $ to Wynn / FFS / Alu
@@ -446,7 +451,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `index.html` | App shell: stock, scan, labels, reports, More, sign-in. Empty `#quote` mount |
 | `src/main.js` | Loads the quote and Customers screens |
 | `src/quote.js` | Quote, packing list, invoice, and Find behavior |
-| `src/po.js` | Purchase orders. Save gives the number (P-L or P-S). Print saves first. Recipient, company letterhead, one-off Part # in PART NO. A stock line starts at a sell price above 0, otherwise the price box is blank. Find POs, Open/Closed, one quote and one invoice link. Does not change stock. |
+| `src/po.js` | Purchase orders. Save gives the number (P-L or P-S). Print saves first. Recipient, company letterhead, one-off Part # in PART NO. A stock line starts at a buy price above 0, otherwise the price box is blank. The line shows Buy and Sell in words so staff can type a customer sell price. Stock lines can hold a vendor part #. Labels still never print the vendor #. Find POs, Open/Closed, one quote and one invoice link. Does not change stock. Saved PO prices stay as saved. |
 | `src/phone.css` | Shared phone layout: date inputs, line cards, tab bar, long-name wrapping, search clear button |
 | `src/print-sheet.js` | In-page print sheet (Close, Print, Share PDF on documents). No `window.open` |
 | `src/pdf-share.js` | Share PDF via html2canvas and jsPDF, loaded only when a document sheet opens |

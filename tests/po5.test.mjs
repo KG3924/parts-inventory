@@ -22,12 +22,12 @@ const escape = s => String(s == null ? "" : s)
 
 test("save payload keeps one-off lines null/null and array order", () => {
   const lines = poSaveLines([
-    { inventory_id: "shelf-1", part_number: "ZZ-PART", name: "ZZ widget", qty: 1, unit_price: 4, vendor_part_number: "nope" },
+    { inventory_id: "shelf-1", part_number: "ZZ-PART", name: "ZZ widget", qty: 1, unit_price: 4, vendor_part_number: "ZZ-V-100" },
     { inventory_id: null, part_number: "", name: "ZZ one-off", qty: 2, unit_price: 1, vendor_part_number: "ZZ-1" }
   ]);
   assert.equal(lines[0].inventory_id, "shelf-1");
   assert.equal(lines[0].part_number, "ZZ-PART");
-  assert.equal(lines[0].vendor_part_number, null);
+  assert.equal(lines[0].vendor_part_number, "ZZ-V-100");
   assert.equal(lines[1].inventory_id, null);
   assert.equal(lines[1].part_number, null);
   assert.equal(lines[1].vendor_part_number, "ZZ-1");
@@ -45,18 +45,36 @@ test("a blank price is refused before any save call", () => {
   assert.equal(poSaveProblem([oneOff]), "Line 1: add a price.");
 });
 
-test("stock price starts blank unless sell_price is above 0", () => {
-  assert.equal(poLineFromPart({ id: "s", part_number: "ZZ", name: "ZZ", sell_price: 12.5 }).unit_price, 12.5);
-  for (const sell of [null, undefined, "", "abc", 0]) {
-    const line = poLineFromPart({ id: "s", part_number: "ZZ", name: "ZZ", sell_price: sell });
-    assert.equal(line.unit_price, null, String(sell));
+test("stock price starts blank unless buy_price is above 0, and never copies sell_price", () => {
+  assert.equal(poLineFromPart({ id: "s", part_number: "ZZ", name: "ZZ", buy_price: 4.25, sell_price: 12.5 }).unit_price, 4.25);
+  assert.equal(poLineFromPart({ id: "s", part_number: "ZZ", name: "ZZ", sell_price: 12.5 }).unit_price, null);
+  for (const buy of [null, undefined, "", "abc", 0]) {
+    const line = poLineFromPart({ id: "s", part_number: "ZZ", name: "ZZ", buy_price: buy, sell_price: 12.5 });
+    assert.equal(line.unit_price, null, String(buy));
   }
-  let lines = addPartToPoLines([], { id: "s", part_number: "ZZ", name: "ZZ", sell_price: 0 });
-  lines = addPartToPoLines(lines, { id: "s", part_number: "ZZ", name: "ZZ", sell_price: 0 });
+  let lines = addPartToPoLines([], { id: "s", part_number: "ZZ", name: "ZZ", buy_price: 0, sell_price: 12.5 });
+  lines = addPartToPoLines(lines, { id: "s", part_number: "ZZ", name: "ZZ", buy_price: 0, sell_price: 12.5 });
   assert.equal(lines.length, 1);
   assert.equal(lines[0].qty, 2);
   assert.equal(lines[0].unit_price, null);
   assert.equal(copyPoLine(lines[0], 2).unit_price, null);
+  const kept = copyPoLine({ inventory_id: "s", part_number: "ZZ", name: "ZZ", qty: 1, unit_price: 19.99, vendor_part_number: "ZZ-V" }, 3);
+  assert.equal(kept.unit_price, 19.99);
+  assert.equal(kept.vendor_part_number, "ZZ-V");
+});
+
+test("a stock PO line keeps the vendor part # from the shelf part", () => {
+  const line = poLineFromPart({
+    id: "s",
+    part_number: "ZZ-10",
+    name: "ZZ Blade 10in",
+    buy_price: 4,
+    sell_price: 15,
+    vendor_part_number: "ZZ-V-100"
+  });
+  assert.equal(line.vendor_part_number, "ZZ-V-100");
+  assert.equal(line.part_number, "ZZ-10");
+  assert.equal(line.unit_price, 4);
 });
 
 test("company switch keeps a hand-edited address", () => {

@@ -258,11 +258,51 @@ export function pricingProfile(source) {
   return { code: "USD", symbol: "$", label: "List price ($ USD)", factorLabel: "USD sell factor (optional)", defaultFactor: 1, usesFx: false };
 }
 
+export function factorNotSet(value) {
+  if (value == null || value === "") return true;
+  const n = Number(value);
+  return !isFinite(n) || n <= 0;
+}
+
 export function cardSellFactor(item) {
   const saved = Number(item && item.sell_factor);
   if (isFinite(saved) && saved > 0) return saved;
   const profile = pricingProfile(item && item.source);
   return profile.defaultFactor != null ? profile.defaultFactor : null;
+}
+
+export function factorNotSetNote(item) {
+  if (!factorNotSet(item && item.sell_factor)) return "";
+  const profile = pricingProfile(item && item.source);
+  return profile.defaultFactor != null ? "Factor not set - using default" : "Factor not set";
+}
+
+export function parseSellFactor(raw) {
+  const t = String(raw == null ? "" : raw).trim();
+  if (t === "") return { blank: true, value: null, notSet: true };
+  if (!/^\d+(\.\d+)?$|^\.\d+$/.test(t)) {
+    if (/^-\d/.test(t) || t === "-") {
+      return { error: "Sell factor can't be negative. Use 0 or leave it blank if it is not set yet." };
+    }
+    return { error: "Sell factor must be a number, 0 or more." };
+  }
+  const n = Number(t);
+  if (!isFinite(n)) return { error: "Sell factor must be a number, 0 or more." };
+  return { blank: false, value: n, notSet: n <= 0 };
+}
+
+export function partNumberKey(value) {
+  return String(value == null ? "" : value).trim().toLowerCase();
+}
+
+export function findPartNumberClash(rows, partNumber, exceptId) {
+  const key = partNumberKey(partNumber);
+  if (!key) return null;
+  return (rows || []).find(row => row && row.id !== exceptId && partNumberKey(row.part_number) === key) || null;
+}
+
+export function escapeLikeExact(value) {
+  return String(value == null ? "" : value).replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
 }
 
 export function parseShelfPrice(raw, kind) {
@@ -1516,6 +1556,8 @@ function shelfCard(item, code) {
     line.textContent = "Sell = list × " + factor + ", up to $5.";
     card.appendChild(line);
   }
+  const factorNote = factorNotSetNote(item);
+  if (factorNote) card.appendChild(el("p", { className: "hint shelf-factor-note", text: factorNote }));
   card.appendChild(field("Count", "count", draft.count, { inputmode: "numeric" }));
   const notesLab = el("label", { text: "Notes" });
   const notes = el("textarea", { "data-f": "notes", rows: "2" });
@@ -1755,10 +1797,16 @@ async function saveShelfCard(card, item) {
   }
 
   if (part !== String(shown.part || "").trim().replace(/\s+/g, "")) {
-    const clash = await client.from("inventory").select("id,name").eq("part_number", part).neq("id", item.id).limit(1);
+    const localClash = findPartNumberClash(inventoryRows(), part, item.id);
+    if (localClash) {
+      cardError(card, "Part # " + part + " is already used by " + (localClash.name || "") + ".");
+      return;
+    }
+    const clash = await client.from("inventory").select("id,name,part_number").ilike("part_number", escapeLikeExact(part)).neq("id", item.id).limit(8);
     if (clash.error) { cardError(card, "Couldn't check the part #. Try again."); return; }
-    if (clash.data && clash.data.length) {
-      cardError(card, "Part # " + part + " is already used by " + (clash.data[0].name || "") + ".");
+    const remoteClash = findPartNumberClash(clash.data || [], part, item.id);
+    if (remoteClash) {
+      cardError(card, "Part # " + part + " is already used by " + (remoteClash.name || "") + ".");
       return;
     }
   }

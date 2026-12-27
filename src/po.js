@@ -142,9 +142,12 @@ export function linkPickerHtml(sections, escape) {
 export function poLineCardHtml(line, index, escape, amountText, locked) {
   const esc = typeof escape === "function" ? escape : (s => String(s == null ? "" : s));
   const off = locked ? " disabled" : "";
-  const vendor = !line || (!line.inventory_id && !String(line.part_number || "").trim())
+  const oneOff = !line || (!line.inventory_id && !String(line.part_number || "").trim());
+  const vendor = oneOff
     ? `<label class="po-vendor-lab">Part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Part #" data-vendor="${index}" value="${esc(line && line.vendor_part_number || "")}"${off}></label>`
-    : `<div class="po-pn item-meta">${esc(line.part_number || "")}</div>`;
+    : `<div class="po-pn item-meta">${esc(line.part_number || "")}</div>
+      <label class="po-vendor-lab">Vendor part #<input type="text" class="po-vendor" maxlength="60" autocomplete="off" aria-label="Vendor part #" data-vendor="${index}" value="${esc(line && line.vendor_part_number || "")}"${off}></label>
+      ${poStockPriceHint(line, esc)}`;
   const priceValue = !line || line.unit_price == null || line.unit_price === "" || !Number.isFinite(Number(line.unit_price))
     ? ""
     : Number(line.unit_price).toFixed(2);
@@ -223,8 +226,8 @@ export function poLineFromPart(item) {
   if (src.unit_price != null && src.unit_price !== "") {
     unitPrice = roundedUnitPrice(src.unit_price);
   } else if (stock) {
-    const sell = roundedUnitPrice(src.sell_price);
-    unitPrice = sell != null && sell > 0 ? sell : null;
+    const buy = roundedUnitPrice(src.buy_price);
+    unitPrice = buy != null && buy > 0 ? buy : null;
   }
   return {
     inventory_id: inventoryId,
@@ -232,8 +235,22 @@ export function poLineFromPart(item) {
     name: String(src.name || ""),
     qty: 1,
     unit_price: unitPrice,
-    vendor_part_number: stock ? "" : String(src.vendor_part_number || "").trim()
+    vendor_part_number: String(src.vendor_part_number || "").trim(),
+    buy_price: src.buy_price == null || src.buy_price === "" ? null : roundedUnitPrice(src.buy_price),
+    sell_price: src.sell_price == null || src.sell_price === "" ? null : roundedUnitPrice(src.sell_price)
   };
+}
+
+function poMoneyHint(value) {
+  const n = roundedUnitPrice(value);
+  if (n == null) return "—";
+  return "$" + n.toFixed(2);
+}
+
+function poStockPriceHint(line, esc) {
+  if (!line || (!line.inventory_id && !stockPart(line))) return "";
+  if (line.buy_price == null && line.sell_price == null) return "";
+  return `<p class="hint po-price-hint">Buy ${esc(poMoneyHint(line.buy_price))} · Sell ${esc(poMoneyHint(line.sell_price))}. This line starts at the buy price.</p>`;
 }
 
 export function copyPoLine(line, qty) {
@@ -440,7 +457,11 @@ function formatPoMoney(dollars) {
 }
 
 function poPartCell(line) {
-  if (stockPart(line)) return line.part_number;
+  if (stockPart(line)) {
+    const part = line.part_number || "";
+    const vendor = String((line && line.vendor_part_number) || "").trim();
+    return vendor ? part + " · Vendor part #: " + vendor : part;
+  }
   return (line && line.vendor_part_number) || "";
 }
 
@@ -463,7 +484,7 @@ export function poSaveProblem(lines) {
 export function poSaveLines(lines) {
   return (lines || []).map(line => {
     const oneOff = !line || (!line.inventory_id && !String(line.part_number || "").trim());
-    const vendor = oneOff ? String((line && line.vendor_part_number) || "").trim() : "";
+    const vendor = String((line && line.vendor_part_number) || "").trim();
     return {
       inventory_id: line && line.inventory_id ? line.inventory_id : null,
       part_number: oneOff ? null : (String((line && line.part_number) || "").trim() || null),
@@ -589,7 +610,9 @@ function keptPoLine(line, qty) {
     name: String((line && line.name) || ""),
     qty,
     unit_price: line && line.unit_price != null && line.unit_price !== "" ? line.unit_price : null,
-    vendor_part_number: stockPart(line) ? "" : String((line && line.vendor_part_number) || "")
+    vendor_part_number: String((line && line.vendor_part_number) || ""),
+    buy_price: line && line.buy_price != null ? line.buy_price : null,
+    sell_price: line && line.sell_price != null ? line.sell_price : null
   };
 }
 
@@ -882,7 +905,9 @@ export function installPo() {
       });
       if (error || !data) {
         if (poRpcMissing(error)) shop().showStatus("Saving POs needs the PO5 SQL step. Nothing was saved or printed.", "error");
-        else shop().showStatus(shop().plainDbError(error || { message: "Couldn't save — try again" }, "save"), "error");
+        else if (/vendor part # is only for one-off lines/i.test(String(error && error.message || ""))) {
+          shop().showStatus("Saving a vendor part # on a stock PO line needs the PO stock vendor SQL step. Nothing was saved or printed.", "error");
+        } else shop().showStatus(shop().plainDbError(error || { message: "Couldn't save — try again" }, "save"), "error");
         return false;
       }
       let saved = data;
@@ -940,14 +965,21 @@ export function installPo() {
       notes: row.notes || ""
     });
     $("po-number").readOnly = true;
-    lines = (poLines || []).map(line => ({
-      inventory_id: line.inventory_id || null,
-      part_number: line.part_number || "",
-      name: line.name || "",
-      qty: Number(line.qty) || 1,
-      unit_price: line.unit_price == null || line.unit_price === "" ? null : Number(line.unit_price),
-      vendor_part_number: line.vendor_part_number || ""
-    }));
+    lines = (poLines || []).map(line => {
+      const stock = line.inventory_id
+        ? (shop().inventory || []).find(item => item && item.id === line.inventory_id)
+        : null;
+      return {
+        inventory_id: line.inventory_id || null,
+        part_number: line.part_number || "",
+        name: line.name || "",
+        qty: Number(line.qty) || 1,
+        unit_price: line.unit_price == null || line.unit_price === "" ? null : Number(line.unit_price),
+        vendor_part_number: line.vendor_part_number || "",
+        buy_price: stock && stock.buy_price != null && stock.buy_price !== "" ? Number(stock.buy_price) : null,
+        sell_price: stock && stock.sell_price != null && stock.sell_price !== "" ? Number(stock.sell_price) : null
+      };
+    });
     $("po-search").value = "";
     hidePicker();
     renderMatches();
@@ -1011,7 +1043,7 @@ export function installPo() {
     if (vendorInput) {
       const i = Number(vendorInput.getAttribute("data-vendor"));
       const line = lines[i];
-      if (!line || !isOneOffLine(line)) return;
+      if (!line) return;
       const problem = vendorPartProblem(vendorInput.value);
       if (problem) {
         shop().showStatus(problem, "error");
