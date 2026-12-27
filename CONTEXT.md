@@ -101,6 +101,9 @@ created_at (timestamptz)
 - `schema/ql1_lock_quote_lines.sql` — quote lines lock (run SQL only after this page is on the phones; safe to re-run)
 - `schema/sv1_save_quote.sql` — save an existing quote in one step (run SQL only after this page is on the phones; safe to re-run)
 - `schema/web1_show_on_website.sql` — Show on website tick, Show photo on website tick, web description, fits, lead time, and a private part-photos bucket (run once after this page is on Pages and every phone has hard-refreshed; safe to re-run). Does not grant anon.
+- `schema/web2_storefront_pilot.sql` — storefront catalog view, website quote-request tables, website category setting, and inbox setting. Grants nothing to anon. Safe to re-run.
+- `schema/web2_anon_storefront_check.sql` — read-only check that the public role cannot read shop tables.
+- `schema/web2_DO_NOT_RUN_until_website_launch.sql` — DO NOT RUN until website launch. Grants anon SELECT on `storefront_parts` only.
 - `schema/po7_stock_line_vendor.sql` — stock PO lines can hold a vendor part # (run once after this build is on Pages and every phone has hard-refreshed; safe to re-run)
 - `schema/pn1_part_number_duplicates_before_check.sql` — read-only list of part # duplicates that differ only by capitals or surrounding spaces
 - `schema/pn1_part_number_unique.sql` — unique index on lower(trim(part_number)); run only after the before-check is empty
@@ -175,6 +178,7 @@ SEC1 signs in by name. The `staff-sign-in` Edge Function looks the login email u
 - Stats row: **Parts**, **Units**, **Low**, **Open Orders**. Until the parts list loads, these tiles and the value cards show —. They then fill from that list and do not wait for settings. Parts, Low, and Open Orders open Inventory on that list. Parts opens the full list. Units is a count only. A failed parts list says `Couldn't load — try again.` The connection line says `Couldn't load — try again`. It does not stay on `Loading…`.
 - **Find Quotes** and **Find Invoices** are two tiles side by side under that row and above the value cards. Each opens its own Find area, fresh every time. **Back** returns one screen, to wherever Find was opened from. They are not inside the stats grid, not on the front row, not in More, and not on the Quote row.
 - Value cards: **Inventory at Cost**, **At Sell Price**, **Potential Margin**, **Needs Delivery Date**. Needs Delivery Date opens Inventory on that list. They show — until the parts list loads.
+- **Web requests** sits under the tiles. Staff see website quote requests as New / Quoted / Closed, can make an In-Mar Systems draft quote, and can tick which categories appear on the website. The request inbox is a setting. Nothing is emailed from this screen.
 - **More** sits under the tiles
 
 ### Find & reprint
@@ -457,6 +461,7 @@ The login app is on `main`. `schema/auth_lock_after_merge.sql` is already applie
 | `index.html` | App shell: stock, scan, labels, reports, More, sign-in. Empty `#quote` mount |
 | `src/main.js` | Loads the quote and Customers screens |
 | `src/quote.js` | Quote, packing list, invoice, and Find behavior |
+| `src/web-requests.js` | Staff Web requests list, website category checklist, inbox setting, and Make draft quote |
 | `src/po.js` | Purchase orders. Save gives the number (P-L or P-S). Print saves first. Recipient, company letterhead, one-off Part # in PART NO. A stock line starts at a buy price above 0, otherwise the price box is blank. The line shows Buy and Sell in words so staff can type a customer sell price. Stock lines can hold a vendor part #. Labels still never print the vendor #. Find POs, Open/Closed, one quote and one invoice link. Does not change stock. Saved PO prices stay as saved. |
 | `src/phone.css` | Shared phone layout: date inputs, line cards, tab bar, long-name wrapping, search clear button |
 | `src/print-sheet.js` | In-page print sheet (Close, Print, Share PDF on documents). No `window.open` |

@@ -44,6 +44,8 @@ import { installValuationReport } from "./valuation-report.js";
 import { installAboutNumbers } from "./about-numbers.js";
 import { installWebsite } from "./website.js";
 import "./website.css";
+import { installWebRequests } from "./web-requests.js";
+import "./web-requests.css";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
@@ -90,3 +92,4 @@ installVersionStamp();
 installValuationReport();
 installAboutNumbers();
 installWebsite();
+installWebRequests();
