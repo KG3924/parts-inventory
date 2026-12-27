@@ -35,6 +35,8 @@ import { installPrintSheetCss } from "./print-sheet.js";
 import { installVersionStamp } from "./version-stamp.js";
 import { installValuationReport } from "./valuation-report.js";
 import { installAboutNumbers } from "./about-numbers.js";
+import { installWebsite } from "./website.js";
+import "./website.css";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
@@ -73,3 +75,4 @@ installInactive();
 installVersionStamp();
 installValuationReport();
 installAboutNumbers();
+installWebsite();
