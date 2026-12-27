@@ -7,6 +7,7 @@ import {
   addOneOffToPoLines,
   addPartToPoLines,
   poIsPristine,
+  poLineCardHtml,
   poPrintHtml,
   poPrintProblem,
   poStartValues
@@ -87,6 +88,24 @@ test("one-off PO lines never merge, and stock lines do", () => {
   assert.equal(lines[0].vendor_part_number, "");
 });
 
+test("a stock PO line card shows the In-Mar part # and an editable vendor part #", () => {
+  const html = poLineCardHtml({
+    inventory_id: "shelf-1",
+    part_number: "ZZ-PART",
+    name: "ZZ widget",
+    qty: 1,
+    unit_price: 4,
+    vendor_part_number: "ZZ-V-100",
+    buy_price: 4,
+    sell_price: 12.5
+  }, 0, escape, "$4.00", false);
+  assert.equal(html.includes("ZZ-PART"), true);
+  assert.equal(html.includes("ZZ-V-100"), true);
+  assert.equal(html.includes("Vendor part #"), true);
+  assert.equal(html.includes("Buy $4.00"), true);
+  assert.equal(html.includes("Sell $12.50"), true);
+});
+
 test("print no longer needs a typed PO number and still needs a line", () => {
   assert.equal(poPrintProblem("", []), "Add at least one part to the PO first.");
   assert.equal(poPrintProblem("typed", []), "Add at least one part to the PO first.");
@@ -125,8 +144,22 @@ test("PO print shows price columns only when a line has a price, and escapes typ
   assert.equal(stockHtml.includes("PO TOTAL"), true);
   assert.equal(stockHtml.includes("for In-Mar Systems:"), true);
   assert.equal(stockHtml.includes("ZZ-PART"), true);
-  assert.equal(stockHtml.includes("nope"), false);
+  assert.equal(stockHtml.includes("nope"), true);
+  assert.equal(stockHtml.includes("&lt;b&gt;nope&lt;/b&gt;"), true);
   assert.equal(stockHtml.includes("<b>"), false);
+
+  const stockWithVendor = {
+    inventory_id: "shelf-1",
+    part_number: "ZZ-PART",
+    name: "ZZ widget",
+    qty: 1,
+    unit_price: 4,
+    vendor_part_number: "ZZ-V-100"
+  };
+  const vendorHtml = poPrintHtml({ number: "", ref: "" }, [stockWithVendor], "", escape, "In-Mar Systems");
+  assert.equal(vendorHtml.includes("ZZ-PART"), true);
+  assert.equal(vendorHtml.includes("ZZ-V-100"), true);
+  assert.equal(vendorHtml.includes("Vendor part #"), true);
   assert.match(stockHtml, /Customer PO #:/);
   assert.match(stockHtml, /Recipient:/);
   assert.equal(stockHtml.includes(">To:</td>"), false);
@@ -155,41 +188,45 @@ test("PO print shows price columns only when a line has a price, and escapes typ
   assert.match(noVendor, /<td><\/td>\s*<td>ZZ one-off<\/td>/);
 });
 
-test("a stock line takes sell_price, and a stock line plus a one-off line total in cents", () => {
+test("a stock line takes buy_price, and a stock line plus a one-off line total in cents", () => {
   let lines = addPartToPoLines([], {
     id: "shelf-1",
     part_number: "ZZ-PART",
     name: "ZZ widget",
-    sell_price: 19.99
+    buy_price: 8.5,
+    sell_price: 19.99,
+    vendor_part_number: "ZZ-V-STOCK"
   });
   assert.equal(lines.length, 1);
-  assert.equal(lines[0].unit_price, 19.99);
+  assert.equal(lines[0].unit_price, 8.5);
   assert.equal(lines[0].inventory_id, "shelf-1");
-  assert.equal(lines[0].vendor_part_number, "");
+  assert.equal(lines[0].vendor_part_number, "ZZ-V-STOCK");
   const mixed = addOneOffToPoLines(lines, "ZZ one-off", "3", "0.10", "ZZ-V");
   assert.equal(mixed.problem, "");
   assert.equal(mixed.lines.length, 2);
   assert.equal(mixed.lines[1].unit_price, 0.1);
   const html = poPrintHtml({ to: "ZZ Buyer" }, mixed.lines, "", escape);
   assert.equal(html.includes("UNIT PRICE"), true);
-  assert.equal(html.includes("$19.99"), true);
+  assert.equal(html.includes("$8.50"), true);
   assert.equal(html.includes("$0.10"), true);
   assert.equal(html.includes("$0.30"), true);
-  assert.equal(html.includes("$20.29"), true);
+  assert.equal(html.includes("$8.80"), true);
   assert.equal(html.includes("ZZ-PART"), true);
   assert.equal(html.includes("ZZ-V"), true);
+  assert.equal(html.includes("ZZ-V-STOCK"), true);
   assert.match(html, /Recipient:/);
   lines = addPartToPoLines(mixed.lines, {
     id: "shelf-1",
     part_number: "ZZ-PART",
     name: "ZZ widget",
-    sell_price: 99
+    buy_price: 99,
+    sell_price: 120
   });
   assert.equal(lines.length, 2);
   assert.equal(lines[0].qty, 2);
-  assert.equal(lines[0].unit_price, 19.99);
+  assert.equal(lines[0].unit_price, 8.5);
   const bare = addPartToPoLines([], { id: "shelf-2", part_number: "ZZ-BARE", name: "ZZ bare" });
   assert.equal(bare[0].unit_price, null);
-  const zero = addPartToPoLines([], { id: "shelf-3", part_number: "ZZ-ZERO", name: "ZZ zero", sell_price: 0 });
+  const zero = addPartToPoLines([], { id: "shelf-3", part_number: "ZZ-ZERO", name: "ZZ zero", buy_price: 0, sell_price: 19.99 });
   assert.equal(zero[0].unit_price, null);
 });

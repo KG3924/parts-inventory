@@ -6,6 +6,11 @@ import {
   canonicalShelf,
   cardSellFactor,
   clearTicks,
+  factorNotSet,
+  factorNotSetNote,
+  findPartNumberClash,
+  parseSellFactor,
+  partNumberKey,
   generateTickIds,
   groupShelves,
   hiddenTickCount,
@@ -117,6 +122,60 @@ test("card factor ignores a browser-stored factor", () => {
   assert.equal(cardSellFactor({ source: "Wynn" }), 2.585);
   assert.equal(cardSellFactor({ source: "FFS" }), null);
   assert.equal(cardSellFactor({ source: "Alu Design" }), null);
+});
+
+test("0 and blank sell factors are not set and still use the default factor", () => {
+  assert.equal(factorNotSet(0), true);
+  assert.equal(factorNotSet("0"), true);
+  assert.equal(factorNotSet(""), true);
+  assert.equal(factorNotSet(null), true);
+  assert.equal(factorNotSet(undefined), true);
+  assert.equal(factorNotSet(2.585), false);
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: 0 }), 2.585);
+  assert.equal(cardSellFactor({ source: "Wynn", sell_factor: null }), 2.585);
+  assert.equal(cardSellFactor({ source: "ZZ", sell_factor: 0 }), 1);
+  assert.equal(cardSellFactor({ source: "ZZ" }), 1);
+  assert.equal(cardSellFactor({ source: "FFS", sell_factor: 0 }), null);
+  assert.equal(sellFromListFactor(10, 0), null);
+  assert.equal(sellFromListFactor(10, cardSellFactor({ source: "ZZ", sell_factor: 0 })), 10);
+  assert.equal(factorNotSetNote({ source: "Wynn", sell_factor: 0 }), "Factor not set - using default");
+  assert.equal(factorNotSetNote({ source: "ZZ", sell_factor: null }), "Factor not set - using default");
+  assert.equal(factorNotSetNote({ source: "FFS", sell_factor: 0 }), "Factor not set");
+  assert.equal(factorNotSetNote({ source: "Wynn", sell_factor: 2.585 }), "");
+});
+
+test("sell factor parse keeps 0 and blank as not set and never turns them into a price of 0", () => {
+  assert.deepEqual(parseSellFactor(""), { blank: true, value: null, notSet: true });
+  assert.deepEqual(parseSellFactor("  "), { blank: true, value: null, notSet: true });
+  assert.deepEqual(parseSellFactor(null), { blank: true, value: null, notSet: true });
+  assert.deepEqual(parseSellFactor("0"), { blank: false, value: 0, notSet: true });
+  assert.deepEqual(parseSellFactor("0.0"), { blank: false, value: 0, notSet: true });
+  assert.equal(parseSellFactor("-1").error, "Sell factor can't be negative. Use 0 or leave it blank if it is not set yet.");
+  assert.equal(parseSellFactor("abc").error, "Sell factor must be a number, 0 or more.");
+  assert.deepEqual(parseSellFactor("2.585"), { blank: false, value: 2.585, notSet: false });
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.equal(html.includes("parseFloat(document.getElementById('item-sell-factor')?.value) || null"), false);
+  assert.equal(html.includes("Factor not set - using default"), true);
+  assert.equal(html.includes("Factor not set"), true);
+  const quote = readFileSync(new URL("../src/quote.js", import.meta.url), "utf8");
+  assert.equal(quote.includes("factorNotSetNote"), true);
+});
+
+test("part numbers clash when only capitals or surrounding spaces differ", () => {
+  assert.equal(partNumberKey("  zz-10  "), "zz-10");
+  assert.equal(partNumberKey("ZZ-10"), "zz-10");
+  const rows = [
+    { id: "a", name: "ZZ Blade 10in", part_number: "ZZ-10" },
+    { id: "b", name: "ZZ Motor 24V", part_number: "ZZ-M" }
+  ];
+  assert.equal(findPartNumberClash(rows, "zz-10").name, "ZZ Blade 10in");
+  assert.equal(findPartNumberClash(rows, " ZZ-10 ").name, "ZZ Blade 10in");
+  assert.equal(findPartNumberClash(rows, "ZZ-10", "a"), null);
+  assert.equal(findPartNumberClash(rows, "ZZ-NEW"), null);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.equal(html.includes(".eq('part_number', part_number)"), false);
+  const shelf = readFileSync(new URL("../src/shelves.js", import.meta.url), "utf8");
+  assert.equal(shelf.includes('.eq("part_number", part)'), false);
 });
 
 test("list price label follows the part source", () => {
