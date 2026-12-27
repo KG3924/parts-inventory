@@ -6,12 +6,12 @@ select table_name, column_name, data_type, is_nullable, column_default
 from information_schema.columns
 where table_schema = 'public'
   and (
-    (table_name = 'web_quote_requests' and column_name in ('client_request_id', 'email_status', 'email_error', 'email_attempted_at'))
+    (table_name = 'web_quote_requests' and column_name in ('client_request_id', 'content_hash', 'draft_quote_created_at', 'email_status', 'email_error', 'email_attempted_at'))
     or (table_name = 'web_quote_request_lines' and column_name in ('is_manual'))
   )
 order by table_name, column_name;
 
--- 2. Kill switch setting exists.
+-- 2. Kill switch setting. web_quotes_enabled must be 'false' after web3 (unless staff already changed it on purpose).
 select key, value
 from public.app_settings
 where key in ('web_quotes_enabled', 'web_quote_inbox', 'web_storefront_categories')

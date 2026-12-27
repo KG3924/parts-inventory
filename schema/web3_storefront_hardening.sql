@@ -6,14 +6,17 @@
 --   2. web_quote_requests.client_request_id (unique partial index for idempotent retries)
 --   3. web_quote_requests email tracking: email_status, email_error, email_attempted_at
 --   4. Unique partial index on web_quote_requests(quote_id) where quote_id is not null
---   5. app_settings seed: web_quotes_enabled = 'true' (kill switch)
+--   5. app_settings seed: web_quotes_enabled = 'false' (kill switch, OFF until turned on)
+--   5b. web_quote_requests.content_hash (sha256 of normalized email + lines, bound to client_request_id)
+--   5c. web_quote_requests.draft_quote_created_at (set when a draft quote is made; survives quote deletion)
 --   6. Service-role-only RPCs:
 --        - web_quote_check_and_record_rate (atomic locked count + insert)
 --        - web_quote_submit_request (atomic request + lines insert + idempotency)
 --        - web_quote_record_email_result (records sent / skipped / failed + error)
 --   7. Staff-only RPC:
---        - shop_make_quote_from_web_request (locks request, refuses if already linked,
---          reuses shop_save_new_quote numbering, and links quote_id in one transaction)
+--        - shop_make_quote_from_web_request (locks request, refuses if already linked
+--          or if a draft was already made, reuses shop_save_new_quote numbering,
+--          and links quote_id in one transaction)
 --
 -- Grants: anon and public get NOTHING. RLS stays enabled on all tables.
 -- Run once after this build is on Pages and every phone has hard-refreshed.
@@ -42,6 +45,23 @@ alter table public.web_quote_requests
 alter table public.web_quote_requests
   add column if not exists email_attempted_at timestamptz;
 
+-- Content fingerprint for idempotent retries. Same client_request_id with a
+-- different fingerprint is refused (conflict) instead of returning the old request.
+alter table public.web_quote_requests
+  add column if not exists content_hash text;
+
+-- Set when shop_make_quote_from_web_request creates a draft. quote_id is
+-- "on delete set null", so deleting the quote clears quote_id but not this marker.
+alter table public.web_quote_requests
+  add column if not exists draft_quote_created_at timestamptz;
+
+-- Requests that already have a linked quote, or that were marked quoted, count
+-- as having had a draft. Only fills rows where the marker is still empty.
+update public.web_quote_requests
+set draft_quote_created_at = coalesce(updated_at, created_at, now())
+where draft_quote_created_at is null
+  and (quote_id is not null or status = 'quoted');
+
 alter table public.web_quote_requests
   drop constraint if exists web_quote_requests_email_status_known;
 alter table public.web_quote_requests
@@ -57,12 +77,11 @@ create unique index if not exists web_quote_requests_quote_id_uidx
   on public.web_quote_requests (quote_id)
   where quote_id is not null;
 
--- 4. Kill switch setting. On by default; set to 'false' to pause web quote submissions.
+-- 4. Kill switch setting. Seeded OFF ('false'). An existing value is left as it is.
+-- Only an explicit 'true' turns submissions on; blank or unknown is treated as OFF.
 insert into public.app_settings (key, value, updated_at)
-select 'web_quotes_enabled', 'true', now()
-where not exists (
-  select 1 from public.app_settings where key = 'web_quotes_enabled'
-);
+values ('web_quotes_enabled', 'false', now())
+on conflict (key) do nothing;
 
 -- Keep anon locked out of all request and rate tables.
 revoke all on table public.web_quote_requests from public, anon;
@@ -149,6 +168,8 @@ set search_path = ''
 as $$
 declare
   v_existing_id uuid;
+  v_existing_hash text;
+  v_content_hash text;
   v_id uuid;
   v_name text;
   v_email text;
@@ -167,13 +188,22 @@ begin
 
   if p_client_request_id is not null then
     perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('web-quote-req:' || p_client_request_id::text));
-    select id into v_existing_id
+    select id, content_hash into v_existing_id, v_existing_hash
     from public.web_quote_requests
     where client_request_id = p_client_request_id;
     if found then
-      return pg_catalog.jsonb_build_object('id', v_existing_id, 'duplicate', true);
+      v_content_hash := nullif(pg_catalog.btrim(p_request->>'content_hash'), '');
+      -- A stored hash that differs from the incoming one means the same id was
+      -- reused for different content. Rows saved before content_hash existed
+      -- have a null hash and are treated as an exact replay.
+      if v_existing_hash is not null and v_existing_hash is distinct from v_content_hash then
+        return pg_catalog.jsonb_build_object('id', v_existing_id, 'duplicate', false, 'conflict', true);
+      end if;
+      return pg_catalog.jsonb_build_object('id', v_existing_id, 'duplicate', true, 'conflict', false);
     end if;
   end if;
+
+  v_content_hash := nullif(pg_catalog.btrim(p_request->>'content_hash'), '');
 
   v_name := nullif(pg_catalog.btrim(p_request->>'name'), '');
   v_email := nullif(pg_catalog.btrim(p_request->>'email'), '');
@@ -205,11 +235,12 @@ begin
   end loop;
 
   insert into public.web_quote_requests (
-    client_request_id, name, company, email, phone,
+    client_request_id, content_hash, name, company, email, phone,
     vessel_model, serial_number, tax_exempt_number, notes, status
   )
   values (
     p_client_request_id,
+    v_content_hash,
     v_name,
     nullif(pg_catalog.btrim(p_request->>'company'), ''),
     v_email,
@@ -236,7 +267,7 @@ begin
     as (inventory_id uuid, part_number text, qty numeric, is_manual boolean))
     with ordinality as l(inventory_id, part_number, qty, is_manual, ord);
 
-  return pg_catalog.jsonb_build_object('id', v_id, 'duplicate', false);
+  return pg_catalog.jsonb_build_object('id', v_id, 'duplicate', false, 'conflict', false);
 end;
 $$;
 
@@ -275,7 +306,8 @@ revoke all on function public.web_quote_record_email_result(uuid, text, text) fr
 grant execute on function public.web_quote_record_email_result(uuid, text, text) to service_role;
 
 -- 8. Staff-only atomic draft quote creation from a web request.
--- Locks the request row, refuses if quote_id is already set, reuses
+-- Locks the request row, refuses if quote_id is already set or a draft was
+-- already made (draft_quote_created_at set, or status 'quoted'), reuses
 -- shop_save_new_quote for numbering and validation, and links quote_id in one transaction.
 create or replace function public.shop_make_quote_from_web_request(
   p_request_id uuid,
@@ -310,6 +342,11 @@ begin
   if v_req.quote_id is not null then
     raise exception 'A draft quote is already linked to this request.';
   end if;
+  -- quote_id is cleared if the linked quote is deleted, but the marker and the
+  -- 'quoted' status stay, so a deleted quote cannot lead to a second draft.
+  if v_req.draft_quote_created_at is not null or v_req.status = 'quoted' then
+    raise exception 'A draft quote was already made for this request.';
+  end if;
 
   v_saved := public.shop_save_new_quote(p_company, p_quote, p_lines);
   v_quote_id := nullif(v_saved->>'id', '')::uuid;
@@ -320,6 +357,7 @@ begin
   update public.web_quote_requests
   set quote_id = v_quote_id,
       status = 'quoted',
+      draft_quote_created_at = now(),
       updated_at = now()
   where id = p_request_id;
 

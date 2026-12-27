@@ -44,9 +44,11 @@ export type QuoteRequestBody = {
 export type ParsedLine = { part_number: string; qty: number; is_manual: boolean };
 export type StorefrontPart = { part_number: string; web_description?: string | null };
 
+export type ExistingRequest = { id: string | null; contentHash: string | null; error: { message?: string } | null };
+
 export type SubmitClients = {
   isEnabled: () => PromiseLike<{ enabled: boolean; error: { message?: string } | null }>;
-  findExistingRequest?: (clientRequestId: string) => PromiseLike<{ id: string | null; error: { message?: string } | null }>;
+  findExistingRequest?: (clientRequestId: string) => PromiseLike<ExistingRequest>;
   listStorefrontParts: (partNumbers: string[]) => PromiseLike<{ data: StorefrontPart[] | null; error: { message?: string } | null }>;
   findInventoryIds: (partNumbers: string[]) => PromiseLike<{ data: { id: string; part_number: string }[] | null; error: { message?: string } | null }>;
   checkAndRecordRate: (
@@ -60,7 +62,7 @@ export type SubmitClients = {
     clientRequestId: string | null,
     row: Record<string, unknown>,
     lines: Record<string, unknown>[],
-  ) => PromiseLike<{ id: string | null; duplicate: boolean; error: { message?: string } | null }>;
+  ) => PromiseLike<{ id: string | null; duplicate: boolean; conflict: boolean; error: { message?: string } | null }>;
   recordEmailResult?: (
     requestId: string,
     status: "sent" | "skipped" | "failed",
@@ -253,10 +255,9 @@ export async function sendQuoteNotice(
 }
 
 // Verifies Cloudflare Turnstile token against siteverify.
-// Before TURNSTILE_SECRET_KEY is configured in Supabase secrets, verification is
-// skipped (fail-open with a warning log) so the live pilot form keeps working
-// until Kyle finishes Turnstile setup. Once TURNSTILE_SECRET_KEY is set, every
-// submission must pass Turnstile verification.
+// Fails closed: if TURNSTILE_SECRET_KEY is missing or empty, new submissions are
+// refused with 503 { paused: true }, which makes the site show its email/phone
+// fallback. Once the secret is set, every new submission must pass Turnstile.
 export async function verifyTurnstile(
   token: string,
   remoteIp: string,
@@ -264,8 +265,8 @@ export async function verifyTurnstile(
 ): Promise<{ ok: boolean; status: number; error?: string }> {
   const secret = (Deno.env.get("TURNSTILE_SECRET_KEY") || "").trim();
   if (!secret) {
-    console.warn("web quote turnstile skipped: TURNSTILE_SECRET_KEY is not set");
-    return { ok: true, status: 200 };
+    console.error("web quote refused: TURNSTILE_SECRET_KEY is not set");
+    return { ok: false, status: 503, error: "Website quote requests are temporarily paused." };
   }
   if (!token) {
     return { ok: false, status: 400, error: "Please complete the verification check and try again." };
@@ -295,8 +296,10 @@ export async function verifyTurnstile(
   }
 }
 
+// Removes only the < and > characters. Text between them is kept, so
+// "Bolt <M8 x 20>" is stored as "Bolt M8 x 20", not "Bolt".
 export function stripTags(value: string): string {
-  return value.replace(/<[^>]*>/g, " ").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+  return value.replace(/[<>]/g, "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
 }
 
 export function cleanLine(value: unknown, max: number): string {
@@ -357,10 +360,77 @@ export function parseLines(raw: unknown): ParsedLine[] | string {
   return lines;
 }
 
+// Kill switch. Only an explicit "true" turns submissions on. A missing row,
+// blank value, or anything else is treated as OFF.
 export function isSettingEnabled(value: string | null | undefined): boolean {
-  const v = (value ?? "").trim().toLowerCase();
-  if (!v) return true;
-  return !["false", "0", "off", "no"].includes(v);
+  return (value ?? "").trim().toLowerCase() === "true";
+}
+
+// Largest request body accepted, in bytes. Checked before the JSON is parsed.
+export const MAX_BODY_BYTES = 32 * 1024;
+
+// Reads the body with a hard cap, so a missing, false, or chunked
+// Content-Length cannot get a larger body past the limit.
+export async function readBodyCapped(
+  req: Request,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<{ ok: true; text: string } | { ok: false; tooLarge: boolean }> {
+  const declared = req.headers.get("content-length");
+  if (declared !== null && /^\d+$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+    await req.body?.cancel().catch(() => {});
+    return { ok: false, tooLarge: true };
+  }
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, tooLarge: true };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, tooLarge: false };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(bytes) };
+}
+
+// Content fingerprint stored with the request: sha256 of the normalized email
+// plus the normalized lines (part number, quantity, manual flag, in order).
+// A retry with the same client_request_id must carry the same fingerprint.
+export async function contentHash(email: string, lines: ParsedLine[]): Promise<string> {
+  const normalized = {
+    email: emailKey(email),
+    lines: lines.map(line => [line.part_number.trim().toLowerCase(), line.qty, line.is_manual === true]),
+  };
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(normalized)));
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function replayResponse(
+  req: Request,
+  allowed: Set<string>,
+  storedHash: string | null,
+  incomingHash: string,
+): Response {
+  // Rows saved before the fingerprint column existed have no hash; treat them as an exact replay.
+  if (storedHash && storedHash !== incomingHash) {
+    return json(req, { error: "This request id was already used for a different request. Please send it again." }, 409, allowed);
+  }
+  return json(req, { ok: true, duplicate: true }, 200, allowed);
 }
 
 export async function handleSubmitWebQuoteRequest(
@@ -383,9 +453,14 @@ export async function handleSubmitWebQuoteRequest(
     return json(req, { error: "Website quote requests are temporarily paused.", paused: true }, 503, allowed);
   }
 
+  const raw = await readBodyCapped(req);
+  if (!raw.ok) {
+    if (raw.tooLarge) return json(req, { error: "The request is too large." }, 413, allowed);
+    return json(req, { error: "Could not read the request." }, 400, allowed);
+  }
   let body: QuoteRequestBody;
   try {
-    body = await req.json();
+    body = JSON.parse(raw.text);
   } catch {
     return json(req, { error: "Could not read the request." }, 400, allowed);
   }
@@ -417,15 +492,27 @@ export async function handleSubmitWebQuoteRequest(
   const lines = parseLines(body.lines);
   if (typeof lines === "string") return json(req, { error: lines }, 400, allowed);
 
-  // If this client_request_id was already saved, return success without
-  // re-verifying Turnstile, burning rate limit, inserting again, or emailing again.
+  // Order of checks:
+  //  1. Origin allowlist (403) and POST only.
+  //  2. Kill switch (503 paused).
+  //  3. Body size cap (413), JSON parse, honeypot, field and line validation.
+  //  4. Duplicate lookup by client_request_id. An exact replay (same content
+  //     fingerprint) returns the saved request; the same id with different
+  //     content returns 409. A replay creates nothing, so it skips Turnstile
+  //     and the rate limit and does not use up either.
+  //  5. Turnstile. A missing secret refuses new submissions (503 paused).
+  //  6. Catalogue check for non-manual lines.
+  //  7. Rate limit (429).
+  //  8. Save. web_quote_submit_request re-checks the id and fingerprint under a
+  //     lock, so two requests racing with the same id still get one row.
+  const hash = await contentHash(email, lines);
   if (clientRequestId && clients.findExistingRequest) {
     const existing = await clients.findExistingRequest(clientRequestId);
     if (existing.error) {
       return json(req, { error: "Could not send the request. Try again." }, 503, allowed);
     }
     if (existing.id) {
-      return json(req, { ok: true, duplicate: true }, 200, allowed);
+      return replayResponse(req, allowed, existing.contentHash, hash);
     }
   }
 
@@ -433,6 +520,9 @@ export async function handleSubmitWebQuoteRequest(
   const turnstileToken = typeof body.turnstile_token === "string" ? body.turnstile_token.trim() : "";
   const turnstile = await verifyTurnstile(turnstileToken, ip, fetcher);
   if (!turnstile.ok) {
+    if (turnstile.status === 503 && !(Deno.env.get("TURNSTILE_SECRET_KEY") || "").trim()) {
+      return json(req, { error: turnstile.error, paused: true }, 503, allowed);
+    }
     return json(req, { error: turnstile.error || "Verification check failed." }, turnstile.status, allowed);
   }
 
@@ -481,6 +571,7 @@ export async function handleSubmitWebQuoteRequest(
       serial_number: serial || null,
       tax_exempt_number: tax || null,
       notes: notes || null,
+      content_hash: hash,
     },
     lines.map(line => ({
       inventory_id: line.is_manual ? null : (idByPart.get(line.part_number.toLowerCase()) || null),
@@ -491,6 +582,9 @@ export async function handleSubmitWebQuoteRequest(
   );
   if (saved.error || !saved.id) {
     return json(req, { error: "Could not send the request. Try again." }, 503, allowed);
+  }
+  if (saved.conflict) {
+    return json(req, { error: "This request id was already used for a different request. Please send it again." }, 409, allowed);
   }
   if (saved.duplicate) {
     return json(req, { ok: true, duplicate: true }, 200, allowed);
@@ -531,12 +625,13 @@ function clientsFromEnv(): SubmitClients {
     async isEnabled() {
       const { data, error } = await service.from("app_settings").select("value").eq("key", "web_quotes_enabled").maybeSingle();
       if (error) return { enabled: true, error };
+      // No row means the switch was never set: OFF.
       return { enabled: isSettingEnabled(data?.value), error: null };
     },
     async findExistingRequest(clientRequestId) {
-      const { data, error } = await service.from("web_quote_requests").select("id").eq("client_request_id", clientRequestId).maybeSingle();
-      if (error) return { id: null, error };
-      return { id: data?.id ?? null, error: null };
+      const { data, error } = await service.from("web_quote_requests").select("id,content_hash").eq("client_request_id", clientRequestId).maybeSingle();
+      if (error) return { id: null, contentHash: null, error };
+      return { id: data?.id ?? null, contentHash: data?.content_hash ?? null, error: null };
     },
     async listStorefrontParts(partNumbers) {
       const { data, error } = await service.from("storefront_parts").select("part_number,web_description");
@@ -574,11 +669,12 @@ function clientsFromEnv(): SubmitClients {
         p_request: row,
         p_lines: lines,
       });
-      if (error) return { id: null, duplicate: false, error };
+      if (error) return { id: null, duplicate: false, conflict: false, error };
       const out = typeof data === "string" ? JSON.parse(data) : data;
       return {
         id: out?.id ?? null,
         duplicate: Boolean(out && out.duplicate === true),
+        conflict: Boolean(out && out.conflict === true),
         error: null,
       };
     },

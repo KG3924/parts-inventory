@@ -27,7 +27,9 @@ test("email status labels and kill switch setting parse cleanly", () => {
   assert.equal(emailStatusLabel(null), "Not recorded");
 
   assert.equal(isEnabledSetting("true"), true);
-  assert.equal(isEnabledSetting(""), true);
+  assert.equal(isEnabledSetting(""), false);
+  assert.equal(isEnabledSetting(null), false);
+  assert.equal(isEnabledSetting("yes"), false);
   assert.equal(isEnabledSetting("false"), false);
   assert.equal(isEnabledSetting("0"), false);
   assert.equal(isEnabledSetting("off"), false);

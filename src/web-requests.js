@@ -31,10 +31,9 @@ export function emailStatusLabel(status) {
   return "Not recorded";
 }
 
+// Matches the submit function: only an explicit "true" means submissions are on.
 export function isEnabledSetting(raw) {
-  const v = trimText(raw).toLowerCase();
-  if (!v) return true;
-  return !["false", "0", "off", "no"].includes(v);
+  return trimText(raw).toLowerCase() === "true";
 }
 
 export function parseCategorySetting(raw) {
@@ -206,7 +205,7 @@ export function installWebRequests() {
       <p class="hint">Website quote requests. A person reviews every one. Nothing is sent automatically.</p>
       <p class="hint" id="web-sql-hint" hidden>${WEB_REQUESTS_HINT}</p>
       <label class="web-cat-row" for="web-enabled" style="margin-bottom:0.65rem;">
-        <input type="checkbox" id="web-enabled" checked> Accept website quote requests (uncheck to pause submissions)
+        <input type="checkbox" id="web-enabled"> Accept website quote requests (uncheck to pause submissions)
       </label>
       <button type="button" class="secondary tap" id="web-enabled-save" style="margin-bottom:0.85rem;">Save submission status</button>
       <label for="web-inbox">Request inbox</label>
