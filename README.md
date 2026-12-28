@@ -199,7 +199,7 @@ A database error keeps a known sale sentence exactly (`Q-… is cancelled…`, `
 
 - **Wynn** list is £ GBP. **FFS** list is € EUR. **Alu Design** list is kr NOK. Everything else is $ USD.
 - **Sell $** = list × sell factor, then **rounded up to the next $5**.
-- **Buy $** = list × **exchange rate** × 0.70 (minus 30%). Not the sell factor.
+- **Buy $** = list × **exchange rate**, rounded to cents. Wynn and Alu then take minus 30% (× 0.70). FFS = € list × EUR rate, with no discount. Not the sell factor.
 - **More → Global sell factors** apply sell $. **Exchange rates** (GBP / EUR / NOK) apply buy $. Fetch uses `api.frankfurter.dev` (the old `.app` URL 301s without CORS). You can still type rates.
 - Same part # can have **new** qty (valued) and **used/salvage** qty (not valued). Scan asks which one to issue. Home **+/−** changes new qty only.
 
