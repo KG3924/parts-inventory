@@ -111,9 +111,9 @@ export const ABOUT_SECTIONS = [
       },
       {
         where: "Add / Edit · Buy price from list",
-        formula: "Buy dollars = list price times the exchange rate, then times 0.70 (30% off), rounded to cents. This runs for Wynn, FFS, and Alu Design when a rate is saved.",
-        math: "Buy = round to cents of (list × exchange rate × 0.70)",
-        inputs: "List price, exchange rate for that source, and the 30% discount.",
+        formula: "Buy dollars = list price times the exchange rate, rounded to cents. Wynn and Alu Design then take 30% off (times 0.70). FFS has no discount. This runs for Wynn, FFS, and Alu Design when a rate is saved.",
+        math: "Wynn and Alu: Buy = round to cents of (list × exchange rate × 0.70). FFS: Buy = round to cents of (list × exchange rate)",
+        inputs: "List price, exchange rate for that source, and the 30% discount for Wynn and Alu only.",
         purpose: "Fills Buy $ from the foreign list price. The sell factor is not used for buy."
       },
       {
@@ -145,8 +145,8 @@ export const ABOUT_SECTIONS = [
       },
       {
         where: "More · Apply buy $",
-        formula: "For each active Wynn, FFS, or Alu Design part with a list price, Buy = list × that currency’s exchange rate × 0.70, rounded to cents. Inactive parts are skipped.",
-        math: "Buy = round to cents of (list × exchange rate × 0.70)",
+        formula: "For each active Wynn, FFS, or Alu Design part with a list price, Buy = list × that currency’s exchange rate, rounded to cents. Wynn and Alu Design then take 30% off (times 0.70). FFS has no discount. Inactive parts are skipped.",
+        math: "Wynn and Alu: Buy = round to cents of (list × exchange rate × 0.70). FFS: Buy = round to cents of (list × exchange rate)",
         inputs: "List price, GBP / EUR / NOK exchange rate, source, active mark.",
         purpose: "Updates buy prices after exchange rates change."
       },

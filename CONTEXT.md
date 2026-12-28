@@ -234,7 +234,7 @@ Known sale sentences stay exact, including `Q-… is cancelled…`, `I-L… is a
 - List currency follows source: **Wynn = £ GBP**, **FFS = € EUR**, **Alu Design = kr NOK**, else **$ USD**
 - **Sell $** = list × sell factor, then **rounded up to the next $5**
 - Sell factor **0** and **blank** both mean not set. Pricing still uses the default factor (Wynn 2.585, USD 1). The part screen, shelf card, and quote builder show `Factor not set - using default` (or `Factor not set` when that source has no default). Inventory has a **Factor not set** filter. A 0 or blank factor never produces a $0 sell price. Existing 0 values are left as stored.
-- **Buy $** = list × **exchange rate** (not sell factor) × 0.70 (minus 30%). Auto-fills for Wynn / FFS / Alu when a rate exists
+- **Buy $** = list × **exchange rate** (not sell factor), rounded to cents. Wynn and Alu then take minus 30% (× 0.70). FFS = € list × EUR rate, with no discount. Auto-fills for Wynn / FFS / Alu when a rate exists
 - **More → Global sell factors:** Wynn and FFS; Apply updates sell $ only
 - **More → Exchange rates:** GBP, EUR, NOK → USD (USD per 1 foreign unit). **Fetch current rates** calls `api.frankfurter.dev` (not `.app` — that host 301s without CORS, which looks like a GitHub Pages failure but is not). Fallback: `open.er-api.com`. Manual entry always works. Apply buy $ to Wynn / FFS / Alu
 

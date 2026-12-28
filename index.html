@@ -879,7 +879,7 @@
             <input type="number" id="item-sell-price" step="0.01" min="0" placeholder="0.00">
           </div>
         </div>
-        <p class="hint">Buy = list × exchange rate − 30%. Sell uses the sell factor.</p>
+        <p class="hint">Wynn and Alu buy = list × exchange rate − 30%. FFS buy = € list × EUR rate, no discount. Sell uses the sell factor.</p>
         <label style="display:flex;align-items:flex-start;gap:0.5rem;margin:0.15rem 0 0.75rem;">
           <input type="checkbox" id="item-exclude-value" style="width:auto;margin:0.2rem 0 0;">
           <span><strong>Exclude from inventory valuation</strong><br>
@@ -1168,7 +1168,7 @@
         <p class="hint" id="global-factor-status"></p>
         <hr style="border-color:var(--border); margin:1.25rem 0;">
         <h2 style="font-size:0.95rem;">Exchange rates (to USD)</h2>
-        <p class="hint">Buy = list × rate − 30%. Wynn £, FFS €, Alu kr.</p>
+        <p class="hint">Wynn and Alu buy = list × rate − 30%. FFS buy = € list × EUR rate, no discount. Wynn £, FFS €, Alu kr.</p>
         <div class="row">
           <div>
             <label>£ GBP</label>
@@ -1777,13 +1777,12 @@ notify pgrst, 'reload schema';</pre>
       return window.ShelfKit.ceilTo5(n);
     }
 
-    function buyFromListFx(list, fx) {
-      const usd = Number(list) * Number(fx);
-      if (!isFinite(usd) || usd <= 0) return null;
-      return Math.round(usd * 0.70 * 100) / 100;
+    // Wynn and Alu: list × rate × 0.70. FFS: list × rate, no discount. source is the part source or GBP / EUR / NOK.
+    function buyFromListFx(list, fx, source) {
+      return window.ShelfKit.buyFromListFx(list, fx, source);
     }
     function wynnBuyFromList(listGbp, factor) {
-      return buyFromListFx(listGbp, factor);
+      return buyFromListFx(listGbp, factor, 'GBP');
     }
 
     function storedFx(code) {
@@ -2029,7 +2028,7 @@ notify pgrst, 'reload schema';</pre>
         showStatus('Enter or fetch at least one rate', 'error');
         return;
       }
-      if (!confirm('Recalculate buy $ on Wynn / FFS / Alu parts that have a list price?\n\nBuy = list × exchange rate − 30%.')) return;
+      if (!confirm('Recalculate buy $ on Wynn / FFS / Alu parts that have a list price?\n\nWynn and Alu: buy = list × exchange rate − 30%. FFS: buy = € list × EUR rate, no discount.')) return;
       let updated = 0, skipped = 0, failed = 0;
       for (const item of inventory) {
         if (partIsInactive(item)) { skipped++; continue; }
@@ -2040,7 +2039,7 @@ notify pgrst, 'reload schema';</pre>
         else if (isAluSource(item.source)) fx = nok;
         else { skipped++; continue; }
         const list = Number(item.list_price);
-        const buy = buyFromListFx(list, fx);
+        const buy = buyFromListFx(list, fx, item.source);
         if (buy == null) { skipped++; continue; }
         const payload = { buy_price: buy, updated_by: currentUser(), updated_at: new Date().toISOString() };
         const { error } = await supabaseClient.from('inventory').update(payload).eq('id', item.id);
@@ -2131,14 +2130,16 @@ notify pgrst, 'reload schema';</pre>
       const fx = p.usesFx ? currentFxRate(p.code) : null;
       let buyTxt = '';
       if (p.usesFx && isFinite(list) && list > 0 && fx && buyEl) {
-        const buy = buyFromListFx(list, fx);
+        const buy = buyFromListFx(list, fx, p.code);
         if (buy != null && (forceBuy || buyEl.value === '')) buyEl.value = buy.toFixed(2);
-        if (buy != null) buyTxt = ` Buy <strong>${money(buy)}</strong> (rate ${fx} − 30%).`;
+        if (buy != null) buyTxt = p.code === 'EUR'
+          ? ` Buy <strong>${money(buy)}</strong> (rate ${fx}, no discount).`
+          : ` Buy <strong>${money(buy)}</strong> (rate ${fx} − 30%).`;
       }
       if (hint) {
         if (sellTxt || buyTxt) hint.innerHTML = (sellTxt || '') + buyTxt;
         else if (p.code === 'GBP') hint.innerHTML = `Wynn: £ × factor → sell. Buy = £ × GBP rate − 30%.`;
-        else if (p.code === 'EUR') hint.innerHTML = `FFS: € × factor → sell. Buy = € × EUR rate − 30%.`;
+        else if (p.code === 'EUR') hint.innerHTML = `FFS: € × factor → sell. Buy = € × EUR rate, no discount.`;
         else if (p.code === 'NOK') hint.innerHTML = `Alu: kr × factor → sell. Buy = kr × NOK rate − 30%.`;
         else hint.innerHTML = `USD: factor 1 copies list to sell (up to $5).`;
       }
