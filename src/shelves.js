@@ -103,6 +103,45 @@ export function shelfFindMatch(item, query) {
   return !!(compact && (compactFind(part).includes(compact) || compactFind(name).includes(compact)));
 }
 
+export const NO_CATEGORY_LABEL = "No category";
+
+function countCategoryText(item) {
+  return String(item && item.category != null ? item.category : "").trim();
+}
+
+// Groups count sheet parts by category (A-Z, ignoring case). Blank or null
+// categories go in one last group. Within each group, parts follow the shelf
+// Sort choice (part # or name). Inactive parts are left out, as before.
+export function groupCountSheetByCategory(parts, sortKey) {
+  const groups = new Map();
+  (parts || []).forEach(item => {
+    if (!item || item.is_active === false) return;
+    const text = countCategoryText(item);
+    const key = text.toLowerCase();
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, label: text || NO_CATEGORY_LABEL, spellings: new Map(), parts: [] };
+      groups.set(key, group);
+    }
+    if (text) group.spellings.set(text, (group.spellings.get(text) || 0) + 1);
+    group.parts.push(item);
+  });
+  const list = [...groups.values()];
+  list.forEach(group => {
+    // Mixed spellings of one category: show the most common one, then the first A-Z.
+    const spellings = [...group.spellings.entries()].sort((a, b) => (b[1] - a[1]) || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    if (spellings.length) group.label = spellings[0][0];
+    group.parts = sortShelfParts(group.parts, sortKey);
+    delete group.spellings;
+  });
+  list.sort((a, b) => {
+    if (!a.key !== !b.key) return a.key ? -1 : 1;
+    return a.key.localeCompare(b.key, undefined, { numeric: true, sensitivity: "base" })
+      || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+  });
+  return list;
+}
+
 function escapeShelfHtml(value) {
   return String(value == null ? "" : value)
     .replace(/&/g, "&amp;")
@@ -127,19 +166,26 @@ export function shelfCountSheetHtml(opts) {
   const area = areaText(options.area) || "No area";
   const shelf = shelfText(options.shelf) || "No shelf";
   const printed = chicagoPrintDate(options.printedAt);
-  const parts = (options.parts || []).filter(item => item && item.is_active !== false);
-  const rows = parts.map((item, index) => {
-    const part = item.part_number || "";
-    return `<tr data-part="${escapeShelfHtml(part)}">`
-      + `<td class="count-num">${index + 1}</td>`
-      + `<td class="count-part">${escapeShelfHtml(part)}</td>`
-      + `<td class="count-name">${escapeShelfHtml(item.name || "")}</td>`
-      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty))}</td>`
-      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty_used))}</td>`
-      + `<td class="count-write"></td>`
-      + `<td class="count-write"></td>`
-      + `<td class="count-notes"></td>`
-      + `</tr>`;
+  const groups = groupCountSheetByCategory(options.parts, options.sortKey);
+  const parts = groups.flatMap(group => group.parts);
+  let index = 0;
+  const rows = groups.map(group => {
+    const header = `<tr class="count-category" data-category="${escapeShelfHtml(group.label)}"><th colspan="8">${escapeShelfHtml(group.label)} (${group.parts.length})</th></tr>`;
+    return header + group.parts.map(item => {
+      const part = item.part_number || "";
+      const row = `<tr data-part="${escapeShelfHtml(part)}">`
+        + `<td class="count-num">${index + 1}</td>`
+        + `<td class="count-part">${escapeShelfHtml(part)}</td>`
+        + `<td class="count-name">${escapeShelfHtml(item.name || "")}</td>`
+        + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty))}</td>`
+        + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty_used))}</td>`
+        + `<td class="count-write"></td>`
+        + `<td class="count-write"></td>`
+        + `<td class="count-notes"></td>`
+        + `</tr>`;
+      index++;
+      return row;
+    }).join("");
   }).join("");
   const empty = parts.length ? "" : `<tr><td colspan="8">No active parts on this shelf.</td></tr>`;
   return `<style>
@@ -156,6 +202,7 @@ export function shelfCountSheetHtml(opts) {
     table.shelf-count-table .count-num, table.shelf-count-table .count-qty { width: 3.2rem; text-align: center; }
     table.shelf-count-table .count-write, table.shelf-count-table .count-notes { height: 2.1rem; min-width: 4.5rem; }
     table.shelf-count-table .count-notes { min-width: 7rem; }
+    table.shelf-count-table tr.count-category th { background: #e6e6e6; font-size: 12px; font-weight: 700; padding: 6px; break-after: avoid; page-break-after: avoid; }
     @media print { table.shelf-count-table { min-width: 0; } }
   </style>
   <div class="shelf-count-sheet">
@@ -1938,7 +1985,8 @@ function printCountSheet(code, areaName) {
     area: hasArea() ? areaName : "",
     shelf: state.noneView ? "" : code,
     printedAt: new Date().toISOString(),
-    parts
+    parts,
+    sortKey: state.sortKey || readShelfSort()
   });
   if (typeof window.openPrintSheet === "function") {
     window.openPrintSheet("Shelf count sheet", html, {
