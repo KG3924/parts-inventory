@@ -35,6 +35,7 @@ import {
   shelfUpdatedToday,
   shelfUpdatedMark
 } from "./shelves.js";
+import { buyFromListFx } from "./buy-price.js";
 import { installInactive } from "./inactive.js";
 import { splitLabelCss } from "./label-css.js";
 import { prepareLabelSheet, fitPreviewLabels } from "./label-fit.js";
@@ -56,6 +57,7 @@ installCustomers();
 installPo();
 installSearchBoxes(document);
 window.ShelfKit = {
+  buyFromListFx,
   pricingProfile,
   ceilTo5,
   sellFromListFactor,

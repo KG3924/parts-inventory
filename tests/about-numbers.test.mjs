@@ -52,7 +52,7 @@ test("about notes stay in shop language and match the live formulas", () => {
     assert.equal(page.includes(name), false, "code name in about notes: " + name);
   });
   assert.match(page, /Sell = round up to next \$5 of \(list × factor\)/);
-  assert.match(page, /Buy = round to cents of \(list × exchange rate × 0\.70\)/);
+  assert.match(page, /Wynn and Alu: Buy = round to cents of \(list × exchange rate × 0\.70\)\. FFS: Buy = round to cents of \(list × exchange rate\)/);
   assert.match(page, /Cost = sum of \(new qty × buy price\)/);
   assert.match(page, /Margin = sell value − cost/);
   assert.match(page, /Card fee = 3\.5% of that goods total/);
