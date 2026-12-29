@@ -153,6 +153,7 @@ Use **More → Import JSON**.
 - Existing part numbers are **skipped**.
 - Optional `barcode`; if omitted and the column exists, the app generates one.
 - Optional `qty_used` (used/salvage on the same part #). Reorder defaults to **0** if omitted.
+- Optional `bin` (**Bin / Box**). The app trims it and saves blank as null. If the database doesn't have `bin` yet, the import restores the rest of each part without it.
 - No spaces in part numbers.
 - Placeholders: include `PLACEHOLDER` in the part number (e.g. `WYNN-PLACEHOLDER-001`).
 - Wipe and restart: **More → Clear all inventory…** (type `DELETE ALL`). Export a backup first. Once schema/b038_part_delete_guard.sql has been run, Clear all is refused as a whole while any part is on an open quote, nothing is deleted, and the message lists every blocking quote.

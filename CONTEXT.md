@@ -305,7 +305,7 @@ The Reports screen opens with a **Report** dropdown and no rows. Pick a report t
 7. About these numbers — after that report is picked, lists every counted number in the shop: where it shows, the formula in plain words, the math, the inputs, and what it is used for. The notes do not change any calculation.
 
 ### More
-- Export/Import JSON (import generates barcode if column exists)
+- Export/Import JSON (import generates barcode if column exists). Import keeps `bin` when the backup has it; if the column is missing, it drops only `bin`.
 - **Global sell factors** (Wynn / FFS) + apply sell $
 - **Exchange rates** GBP / EUR / NOK + fetch + apply buy $
 - **Costing method** FIFO or LIFO

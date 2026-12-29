@@ -5032,6 +5032,18 @@ notify pgrst, 'reload schema';</pre>
           if (!Array.isArray(data)) throw new Error('Invalid format');
           if (!confirm(`Import ${data.length} items as ${currentUser()}?\n\nExisting part numbers will be skipped.`)) return;
           let added = 0, skipped = 0, failed = 0;
+          let importBinMissing = false;
+          // Drop only bin if the database does not have that column, and restore the rest of the part.
+          const insertImportedPart = async payload => {
+            const res = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            if (res.error && Object.prototype.hasOwnProperty.call(payload, 'bin') && window.BinKit && window.BinKit.missingBinColumn(res.error)) {
+              importBinMissing = true;
+              window.shopMarkBinMissing();
+              delete payload.bin;
+              return await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            }
+            return res;
+          };
           for (const row of data) {
             if (!row.part_number || !row.name) continue;
             const pn = String(row.part_number).replace(/\s+/g, '');
@@ -5085,13 +5097,17 @@ notify pgrst, 'reload schema';</pre>
                 payload.area = row.area || null;
               }
             }
-            let { data: inserted, error } = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+            // Old backups have no bin field; leave their payload exactly as before.
+            if (Object.prototype.hasOwnProperty.call(row, 'bin') && window.BinKit && !importBinMissing) {
+              payload.bin = window.BinKit.normalizeBin(row.bin);
+            }
+            let { data: inserted, error } = await insertImportedPart(payload);
             if (error && window.missingInactiveColumn && window.missingInactiveColumn(error) && (payload.is_active !== undefined || payload.inactive_at !== undefined || payload.inactive_by !== undefined)) {
               hasInactiveColumn = false;
               delete payload.is_active;
               delete payload.inactive_at;
               delete payload.inactive_by;
-              const retryInactive = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+              const retryInactive = await insertImportedPart(payload);
               inserted = retryInactive.data;
               error = retryInactive.error;
             }
@@ -5099,7 +5115,7 @@ notify pgrst, 'reload schema';</pre>
               hasAreaColumn = false;
               syncAreaUi();
               delete payload.area;
-              const retryArea = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+              const retryArea = await insertImportedPart(payload);
               inserted = retryArea.data;
               error = retryArea.error;
             }
@@ -5115,7 +5131,7 @@ notify pgrst, 'reload schema';</pre>
                 delete payload.barcode;
               }
               if (!hasCategoryColumn || !hasBarcodeColumn) {
-                const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+                const retry = await insertImportedPart(payload);
                 if (!retry.error) {
                   added++;
                   failed--;
