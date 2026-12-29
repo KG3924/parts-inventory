@@ -1,3 +1,4 @@
+import { appendBinBulkButtons, removeChangedTicks } from "./bins.js";
 // Staff website prep. Nothing here is public. A part is on the website only when
 // show_on_website === true. Missing columns leave every part off.
 
@@ -561,6 +562,7 @@ function injectInventory() {
   const photoOffBtn = el("button", { type: "button", className: "secondary tap", id: "website-bulk-photo-off", text: "Hide photo from website" });
   photoOffBtn.addEventListener("click", () => bulkSetPhoto(false));
   tools.appendChild(photoOffBtn);
+  appendBinBulkButtons(tools, "website", () => [...ui.ticks], changed => removeChangedTicks(ui.ticks, changed));
   const count = el("span", { id: "website-tick-count", className: "hint", text: "0 selected" });
   tools.appendChild(count);
   const hint = el("p", { className: "hint", id: "website-list-hint", text: WEBSITE_HINT });
@@ -620,6 +622,11 @@ function paintBulkBar() {
   });
   const count = document.getElementById("website-tick-count");
   if (count) count.textContent = ui.ticks.size + " selected";
+  const binBar = document.getElementById("website-bin-bar");
+  if (binBar) {
+    binBar.setAttribute("data-bin-hidden", ui.selecting ? "0" : "1");
+    binBar.hidden = !ui.selecting || shop().hasBinColumn !== true;
+  }
 }
 
 function decorateRows() {

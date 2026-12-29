@@ -65,6 +65,7 @@ buy_price, sell_price
 list_price, list_currency, sell_factor
 exclude_from_valuation  -- whole SKU (consignment). Used qty is already excluded.
 source, category, location, notes
+bin (text, nullable)     -- optional Bin / Box within the shelf; schema/bin1_inventory_bin.sql
 open_order, date_ordered, estimated_delivery, ordered_qty
 updated_by, created_at, updated_at
 show_on_website          -- staff tick, default false; nothing public yet
@@ -105,6 +106,7 @@ created_at (timestamptz)
 - `schema/web2_anon_storefront_check.sql` — read-only check that the public role cannot read shop tables.
 - `schema/web2_DO_NOT_RUN_until_website_launch.sql` — DO NOT RUN until website launch. Grants anon SELECT on `storefront_parts` only.
 - `schema/po7_stock_line_vendor.sql` — stock PO lines can hold a vendor part # (run once after this build is on Pages and every phone has hard-refreshed; safe to re-run)
+- `schema/bin1_inventory_bin.sql` — optional inventory.bin (run once after this build is on Pages and every phone has hard-refreshed; safe to re-run)
 - `schema/pn1_part_number_duplicates_before_check.sql` — read-only list of part # duplicates that differ only by capitals or surrounding spaces
 - `schema/pn1_part_number_unique.sql` — unique index on lower(trim(part_number)); run only after the before-check is empty
 - `schema/sec2_anon_grants_check.sql` — read-only list of what anon and authenticated can access, plus RLS
@@ -172,7 +174,8 @@ SEC1 signs in by name. The `staff-sign-in` Edge Function looks the login email u
 - Add to Home Screen uses `public/manifest.webmanifest`. The name is In-Mar Systems Parts. The short name is Parts. The icons are the Systems marks `icon-180.png`, `icon-192.png`, and `icon-512.png`. The Apple touch icon is `icon-180.png` and the Apple title is Parts.
 - **+ Add part** is at the top of Inventory. Add is not a tab.
 - **More** is a link on Home, not the front row. Schema/SQL, sell factors, exchange rates, export/import, costing, Passwords, and **Reports** are there.
-- **Shelves** is a link on Home. An open shelf lists parts by internal part # (natural order, so 2 before 10) unless that device chose **Name**. The sort choice is `inv_shelf_sort` in localStorage. **Find on this shelf** filters by part # or name. A save keeps each card in the same place until Sort changes or the shelf is opened again. An open shelf card shows **Updated today** or **Not updated today** from `updated_at` on the Chicago calendar day, and a last-saved line such as `Saved today 7:42 AM · Glynn Grantham`. **Not updated today** filters that shelf and combines with Find. A successful save leaves the card clean. Price text `18.50` and `18.5` count as the same saved value. **Print count sheet** prints the active parts on that Area and Shelf in the same order as the screen, with write-in boxes. It does not bring back the retired count tool.
+- **Shelves** is a link on Home. An open shelf lists parts by internal part # (natural order, so 2 before 10) unless that device chose **Name**. The sort choice is `inv_shelf_sort` in localStorage. **Find on this shelf** filters by part # or name. A save keeps each card in the same place until Sort changes or the shelf is opened again. An open shelf card shows **Updated today** or **Not updated today** from `updated_at` on the Chicago calendar day, and a last-saved line such as `Saved today 7:42 AM · Glynn Grantham`. **Not updated today** filters that shelf and combines with Find. A successful save leaves the card clean. Price text `18.50` and `18.5` count as the same saved value. **Print count sheet** prints the active parts on that Area and Shelf, with write-in boxes. Parts with no Bin / Box print first, grouped by category A–Z (**No category** last), then each box; see Bin / Box. It does not bring back the retired count tool.
+- **Bin / Box:** `src/bins.js`. Optional free text on a part; trimmed on save, blank saves as null. The app reads it with `select('*')` on `public.inventory`. If the column is missing, bin controls stay hidden. Box names that differ only by case or surrounding spaces are one box. On an open shelf, parts with no box keep their usual order, then boxes follow A–Z ignoring case. Parts inside each box follow the chosen sort. Printed sheets put every box in its own table with the heading **Box: <name> (<n> items)**, counting active parts only. Up to 10 items, the box avoids page breaks; longer boxes can span pages and repeat the heading from `thead`. The **Count sheet Box** filter prints All (default), one box, or No box. Set bin and Clear bin write only `bin`, `updated_by`, and `updated_at` for the ticked parts. The valuation report column is off by default. The public `storefront_parts` view does not include bin. See [README Bin / Box](README.md#bin--box).
 
 ### Home
 - Stats row: **Parts**, **Units**, **Low**, **Open Orders**. Until the parts list loads, these tiles and the value cards show —. They then fill from that list and do not wait for settings. Parts, Low, and Open Orders open Inventory on that list. Parts opens the full list. Units is a count only. A failed parts list says `Couldn't load — try again.` The connection line says `Couldn't load — try again`. It does not stay on `Loading…`.
@@ -302,7 +305,7 @@ The Reports screen opens with a **Report** dropdown and no rows. Pick a report t
 7. About these numbers — after that report is picked, lists every counted number in the shop: where it shows, the formula in plain words, the math, the inputs, and what it is used for. The notes do not change any calculation.
 
 ### More
-- Export/Import JSON (import generates barcode if column exists)
+- Export/Import JSON (import generates barcode if column exists). Import keeps `bin` when the backup has it; if the column is missing, it drops only `bin`.
 - **Global sell factors** (Wynn / FFS) + apply sell $
 - **Exchange rates** GBP / EUR / NOK + fetch + apply buy $
 - **Costing method** FIFO or LIFO

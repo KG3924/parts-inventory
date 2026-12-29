@@ -46,6 +46,7 @@ import { installAboutNumbers } from "./about-numbers.js";
 import { installWebsite } from "./website.js";
 import "./website.css";
 import { installWebRequests } from "./web-requests.js";
+import { installBins } from "./bins.js";
 import "./web-requests.css";
 
 installPrintSheetCss();
@@ -95,3 +96,10 @@ installValuationReport();
 installAboutNumbers();
 installWebsite();
 installWebRequests();
+installBins();
+window.BinKit.appendBinBulkButtons(
+  document.getElementById("labels-bin-host"),
+  "labels",
+  () => (typeof window.shopLabelTickIds === "function" ? window.shopLabelTickIds() : []),
+  changed => { if (typeof window.shopLabelsBinChanged === "function") window.shopLabelsBinChanged(changed); }
+);

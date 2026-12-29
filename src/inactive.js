@@ -1,3 +1,4 @@
+import { appendBinBulkButtons, removeChangedTicks } from "./bins.js";
 // Inactive parts. A row is inactive only when is_active === false.
 // Missing column: every part stays active. This file never writes qty.
 
@@ -786,6 +787,10 @@ function renderReview() {
   action.textContent = review.state === "inactive" ? ("Reactivate (" + ticked.length + ")") : ("Mark inactive (" + ticked.length + ")");
   action.addEventListener("click", () => runReviewAction(shown));
   tools.appendChild(action);
+  appendBinBulkButtons(tools, "inactive-review", () => [...review.ticks], changed => {
+    removeChangedTicks(review.ticks, changed);
+    renderReview();
+  });
   const undoHost = el("div", { id: "inactive-review-undo" });
   tools.appendChild(undoHost);
   root.appendChild(tools);
@@ -926,6 +931,10 @@ function renderInactiveList() {
   const bulk = el("button", { type: "button", className: "tap", id: "inactive-bulk-on", text: "Turn on (" + listState.ticks.size + ")" });
   bulk.addEventListener("click", bulkTurnOn);
   card.appendChild(bulk);
+  appendBinBulkButtons(card, "inactive-list", () => [...listState.ticks], changed => {
+    removeChangedTicks(listState.ticks, changed);
+    renderInactiveList();
+  });
   const undoHost = el("div", { id: "inactive-list-undo" });
   card.appendChild(undoHost);
   root.appendChild(card);

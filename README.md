@@ -30,7 +30,7 @@ Phone-friendly inventory tracker for **In-Mar Systems** with live remote access,
 | **Reports** | Inside **More**. Pick a report from the dropdown, set its options, then Generate. Opening Reports shows no rows. The chosen report stays in the address (`?view=reports&report=…`). Valuation (new qty only); **total inventory valuation** (one line per part, column picker, print); adjustment log; **price history**; **LIFO/FIFO ending inventory**; needs-attention |
 | **Labels** | **QR deep-link** labels (stable ID in URL) → phone Camera opens app to that part; Brother DK-1201 or letter paper (8/sheet) |
 | **More** | Link on Home. Export/Import JSON; sell factors; **GBP/EUR/NOK exchange rates** (fetch or type); FIFO/LIFO; setup SQL; Passwords; Reports; clear all. The bottom line is the running build: short commit SHA and the Pages build time in US Central. After a merge, wait until that SHA matches the merged commit. If a newer build is already on Pages, More shows **Newer version ready. Reload.** |
-| **Shelves** | Home → Shelves. Open a shelf to edit parts in place. The list stays in a set order: **Part #** by default (2 before 10), or **Name**. That choice stays on that phone or computer. **Find on this shelf** narrows the list as you type. Saving a part does not move it. Each card shows **Updated today** or **Not updated today**, plus **Saved today 7:42 AM** (or **Saved Dec 19, 3:10 PM**) in US Central, and who saved it when that stamp exists. **Not updated today** filters the shelf and works with Find. After a successful save the card is clean: no Unsaved tag, and leaving does not ask to discard work. **Print count sheet** opens a letter sheet for that Area and Shelf: active parts only, same order as the screen, app New and Used qtys, and blank boxes for Counted New, Counted Used, and Notes. Count on paper, then update the numbers on this shelf page. |
+| **Shelves** | Home → Shelves. Open a shelf to edit parts in place. The list stays in a set order: **Part #** by default (2 before 10), or **Name**. That choice stays on that phone or computer. Parts with no **Bin / Box** come first in that order, then boxes A–Z ignoring case ([Bin / Box](#bin--box)). **Find on this shelf** narrows the list as you type. Saving a part does not move it. Each card shows **Updated today** or **Not updated today**, plus **Saved today 7:42 AM** (or **Saved Dec 19, 3:10 PM**) in US Central, and who saved it when that stamp exists. **Not updated today** filters the shelf and works with Find. After a successful save the card is clean: no Unsaved tag, and leaving does not ask to discard work. **Print count sheet** opens a letter sheet for that Area and Shelf: active parts only, first the parts with no Bin / Box grouped by category A–Z (**No category** last), then each box A–Z ignoring case; inside each group the chosen **Part #** or **Name** sort applies, app New and Used qtys, and blank boxes for Counted New, Counted Used, and Notes. Count on paper, then update the numbers on this shelf page. |
 | **Physical count** | Shelved. [`count.html`](count.html) only redirects to the shop home (`?view=dashboard`). It cannot read or write stock. [`COUNT.md`](COUNT.md) keeps the old how-to as history. |
 
 Inventory, Labels, Price history, Scan, the quote builder's **Add a part**, and the PO **Add a part** share the punctuation-blind part match, so dashes, spaces, and capitals in a part number do not matter. The count tool is shelved and does not search. On Edit, **Find quotes with this part** and **Find invoices with this part** open that Find screen with the part number filled in and the search already run. That match needs no SQL.
@@ -114,6 +114,24 @@ Stock changes and document numbers already go through `schema/a1_stock_doc_refer
 
 ---
 
+## Bin / Box
+
+**Bin / Box** is an optional free-text sub-location within a shelf, stored in `inventory.bin`. It does not change part names, part numbers, prices, or quantities. On Add / Edit, the field suggests boxes already used on that part's shelf. The app trims the value and saves a blank as null.
+
+**Set bin** and **Clear bin** work on ticked parts in Inventory, Labels, the inactive lists, the shelf and area **Add parts** search lists, and **Select parts for Bin / Box** on a shelf. Both confirm the number of parts first.
+
+- **Shelf page:** parts with no box keep their usual order. Boxes follow, A–Z ignoring case, each under **Box: <name>**. Parts inside a box use the chosen sort. The shelf cards, Inventory list, and Scan show the box.
+- **Printed count sheet:** parts with no box print first, grouped by category A–Z with **No category** last. Then each box prints as its own table under a heading such as **Box: O-rings (12 items)**. Boxes are A–Z ignoring case, and a box is not split by category. Counts include active parts only.
+- **Page breaks:** a box with up to 10 items is kept on one page and moves to the next page if it doesn't fit. A box with more than 10 items can span pages, and its heading repeats on each continuation page.
+- **Count sheet Box filter:** beside **Print count sheet**. Choose **All** (default), one box on that shelf, or **No box**. The filter resets to **All** when you open another shelf.
+- **Valuation report:** **Bin / Box** is an optional column, off by default.
+
+The SQL is `schema/bin1_inventory_bin.sql`. Run it after this build is on Pages and every phone has hard-refreshed. Safe to re-run. Until then, the app works as before and hides the Bin / Box controls. Reload after running the SQL to show them.
+
+![Count sheet with all parts and two boxes, using ZZ test data](docs/bin-sublocation/bin-groups.png)
+
+![Count sheet printed for a single box, using ZZ test data](docs/bin-sublocation/bin-single.png)
+
 ## 2. Importing spreadsheet data
 
 Use **More → Import JSON**.
@@ -135,6 +153,7 @@ Use **More → Import JSON**.
 - Existing part numbers are **skipped**.
 - Optional `barcode`; if omitted and the column exists, the app generates one.
 - Optional `qty_used` (used/salvage on the same part #). Reorder defaults to **0** if omitted.
+- Optional `bin` (**Bin / Box**). The app trims it and saves blank as null. If the database doesn't have `bin` yet, the import restores the rest of each part without it.
 - No spaces in part numbers.
 - Placeholders: include `PLACEHOLDER` in the part number (e.g. `WYNN-PLACEHOLDER-001`).
 - Wipe and restart: **More → Clear all inventory…** (type `DELETE ALL`). Export a backup first. Once schema/b038_part_delete_guard.sql has been run, Clear all is refused as a whole while any part is on an open quote, nothing is deleted, and the message lists every blocking quote.
