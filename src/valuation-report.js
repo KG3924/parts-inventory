@@ -16,6 +16,7 @@ export const VALUATION_COLUMNS = [
   { id: "category", label: "Category" },
   { id: "area", label: "Area" },
   { id: "shelf", label: "Shelf" },
+  { id: "bin", label: "Bin / Box", defaultOff: true },
   { id: "qty", label: "New qty" },
   { id: "qty_used", label: "Used qty" },
   { id: "list_price", label: "List price" },
@@ -38,7 +39,7 @@ const ui = {
 };
 
 export function defaultColumnIds() {
-  return COLUMN_IDS.slice();
+  return VALUATION_COLUMNS.filter(col => !col.defaultOff).map(col => col.id);
 }
 
 function columnOn(value) {
@@ -71,7 +72,7 @@ export function parseColumnPrefs(raw) {
   if (parsed && typeof parsed === "object") {
     const map = {};
     COLUMN_IDS.forEach(id => {
-      map[id] = Object.prototype.hasOwnProperty.call(parsed, id) ? parsed[id] : true;
+      map[id] = Object.prototype.hasOwnProperty.call(parsed, id) ? parsed[id] : !VALUATION_COLUMNS.find(col => col.id === id).defaultOff;
     });
     return idsFromColumnMap(map);
   }
@@ -251,6 +252,7 @@ function rowFromItem(item) {
     category: item.category || "",
     area: areaText(item.area) || "",
     shelf: shelfText(item.location) || "",
+    bin: String(item.bin == null ? "" : item.bin).trim(),
     qty: newQtyOf(item),
     qty_used: usedQtyOf(item),
     list_price: item.list_price,
@@ -336,6 +338,7 @@ function cellValue(row, columnId) {
   if (columnId === "category") return dash(row.category);
   if (columnId === "area") return row.area ? escapeHtml(row.area) : "No area";
   if (columnId === "shelf") return row.shelf ? escapeHtml(row.shelf) : "No shelf";
+  if (columnId === "bin") return dash(row.bin);
   if (columnId === "qty") return String(row.qty);
   if (columnId === "qty_used") return String(row.qty_used);
   if (columnId === "list_price") return listPriceText(row);
@@ -436,7 +439,8 @@ export function valuationScreenHtml(report, options) {
   const opts = options || {};
   const generated = opts.generated !== false;
   const cols = report.columns || defaultColumnIds();
-  const checks = VALUATION_COLUMNS.map(col => {
+  const binAvailable = !!(typeof window !== "undefined" && window.InmarShop && window.InmarShop.hasBinColumn === true);
+  const checks = VALUATION_COLUMNS.filter(col => col.id !== "bin" || binAvailable).map(col => {
     const on = cols.includes(col.id);
     return `<label class="val-col"><input type="checkbox" data-val-col="${col.id}"${on ? " checked" : ""}> ${escapeHtml(col.label)}</label>`;
   }).join("");
@@ -545,8 +549,9 @@ function saveColumns(ids) {
 
 function currentReport() {
   if (!ui.columns) ui.columns = readSavedColumns();
+  const binAvailable = !!(window.InmarShop && window.InmarShop.hasBinColumn === true);
   return buildValuationReport(shopInventory(), {
-    columns: ui.columns,
+    columns: binAvailable ? ui.columns : ui.columns.filter(id => id !== "bin"),
     status: ui.status,
     source: ui.source,
     area: ui.area,
@@ -589,6 +594,8 @@ function bindRoot(root) {
       root.querySelectorAll("[data-val-col]").forEach(box => {
         if (box.checked) next.push(box.getAttribute("data-val-col"));
       });
+      // Keep a saved Bin preference while the column is unavailable and its toggle is hidden.
+      if (!(window.InmarShop && window.InmarShop.hasBinColumn === true) && ui.columns && ui.columns.includes("bin")) next.push("bin");
       saveColumns(next);
     } else return;
     renderValuationReport();

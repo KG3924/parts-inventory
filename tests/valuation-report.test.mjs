@@ -123,7 +123,7 @@ function existingInventoryAtCost(items) {
 
 test("default columns include every requested field", () => {
   const ids = defaultColumnIds();
-  assert.deepEqual(ids, VALUATION_COLUMNS.map(c => c.id));
+  assert.deepEqual(ids, VALUATION_COLUMNS.filter(c => !c.defaultOff).map(c => c.id));
   assert.deepEqual(ids, [
     "name",
     "part_number",

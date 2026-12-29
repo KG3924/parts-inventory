@@ -1,6 +1,19 @@
 // Shelf grouping, shelf-card checks, and the Shelves screen.
 // Stock changes go through shop_commit_qty. This file never writes qty.
 
+import {
+  BIN_ALL,
+  BIN_NONE,
+  appendBinBulkButtons,
+  binFilterValue,
+  binHeading,
+  binsOn,
+  filterPartsByBin,
+  normalizeBin,
+  removeChangedTicks,
+  splitByBin
+} from "./bins.js";
+
 export const DEFAULT_GBP_SELL_FACTOR = 2.585;
 export const SHELF_TZ = "America/Chicago";
 export const SHELF_CODE_MAX = 40;
@@ -161,33 +174,88 @@ function qtyText(value) {
   return isFinite(n) ? String(n) : "0";
 }
 
+// Unboxed parts keep the category grouping. Boxes follow, one list per box.
+export function countSheetGroups(parts, sortKey, binFilter) {
+  const list = filterPartsByBin(parts || [], binFilter);
+  const unboxed = list.filter(item => !normalizeBin(item && item.bin));
+  const boxed = list.filter(item => item && item.is_active !== false && normalizeBin(item.bin));
+  const boxes = splitByBin(boxed).boxes.map(box => ({ ...box, parts: sortShelfParts(box.parts, sortKey) }));
+  return { categories: groupCountSheetByCategory(unboxed, sortKey), boxes };
+}
+
+// Shelf screen: unboxed parts keep their existing (possibly held) order.
+export function orderShelfPartsByBin(ordered, sortKey) {
+  const split = splitByBin(ordered);
+  if (!split.boxes.length) return ordered;
+  return split.unboxed.concat(...split.boxes.map(box => sortShelfParts(box.parts, sortKey)));
+}
+
 export function shelfCountSheetHtml(opts) {
   const options = opts || {};
   const area = areaText(options.area) || "No area";
   const shelf = shelfText(options.shelf) || "No shelf";
   const printed = chicagoPrintDate(options.printedAt);
-  const groups = groupCountSheetByCategory(options.parts, options.sortKey);
-  const parts = groups.flatMap(group => group.parts);
+  const grouped = countSheetGroups(options.parts, options.sortKey, options.binFilter);
+  const groups = grouped.categories;
+  const boxes = grouped.boxes;
+  const parts = groups.flatMap(group => group.parts).concat(boxes.flatMap(box => box.parts));
   let index = 0;
+  const partRow = item => {
+    const part = item.part_number || "";
+    const row = `<tr data-part="${escapeShelfHtml(part)}">`
+      + `<td class="count-num">${index + 1}</td>`
+      + `<td class="count-part">${escapeShelfHtml(part)}</td>`
+      + `<td class="count-name">${escapeShelfHtml(item.name || "")}</td>`
+      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty))}</td>`
+      + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty_used))}</td>`
+      + `<td class="count-write"></td>`
+      + `<td class="count-write"></td>`
+      + `<td class="count-notes"></td>`
+      + `</tr>`;
+    index++;
+    return row;
+  };
   const rows = groups.map(group => {
     const header = `<tr class="count-category" data-category="${escapeShelfHtml(group.label)}"><th colspan="8">${escapeShelfHtml(group.label)} (${group.parts.length})</th></tr>`;
-    return header + group.parts.map(item => {
-      const part = item.part_number || "";
-      const row = `<tr data-part="${escapeShelfHtml(part)}">`
-        + `<td class="count-num">${index + 1}</td>`
-        + `<td class="count-part">${escapeShelfHtml(part)}</td>`
-        + `<td class="count-name">${escapeShelfHtml(item.name || "")}</td>`
-        + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty))}</td>`
-        + `<td class="count-qty">${escapeShelfHtml(qtyText(item.qty_used))}</td>`
-        + `<td class="count-write"></td>`
-        + `<td class="count-write"></td>`
-        + `<td class="count-notes"></td>`
-        + `</tr>`;
-      index++;
-      return row;
-    }).join("");
+    return header + group.parts.map(partRow).join("");
   }).join("");
-  const empty = parts.length ? "" : `<tr><td colspan="8">No active parts on this shelf.</td></tr>`;
+  const filtered = !!(options.binFilter && options.binFilter !== BIN_ALL);
+  const emptyText = filtered ? "No active parts match this Box filter." : "No active parts on this shelf.";
+  const empty = parts.length ? "" : `<tr><td colspan="8">${emptyText}</td></tr>`;
+  const columnHead = `<tr>
+          <th>#</th>
+          <th>Part #</th>
+          <th>Name</th>
+          <th>New qty</th>
+          <th>Used qty</th>
+          <th>Counted New</th>
+          <th>Counted Used</th>
+          <th>Notes</th>
+        </tr>`;
+  const fixedCols = `<colgroup><col style="width:5%"><col style="width:17%"><col style="width:25%"><col style="width:8%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:17%"></colgroup>`;
+  const separated = boxes.length > 0;
+  const mainTable = !separated || groups.length ? `<table class="shelf-count-table${separated ? " count-fixed" : ""}">
+      ${separated ? fixedCols : ""}<thead>
+        ${columnHead}
+      </thead>
+      <tbody>${rows || empty}</tbody>
+    </table>` : "";
+  const boxTables = boxes.map(box => {
+    // Long boxes must split across pages. Their thead repeats the box heading.
+    const long = box.parts.length > 10;
+    return `<table class="shelf-count-table count-fixed count-box-table${long ? " count-box-long" : ""}" data-box="${escapeShelfHtml(box.label)}">
+      ${fixedCols}<thead>
+        <tr class="count-box"><th colspan="8">${escapeShelfHtml(binHeading(box))}</th></tr>
+        ${columnHead}
+      </thead>
+      <tbody>${box.parts.map(partRow).join("")}</tbody>
+    </table>`;
+  }).join("\n    ");
+  let filterLine = "";
+  if (filtered) {
+    const label = options.binFilter === BIN_NONE ? "No box" : "Box: " + (boxes.length ? boxes[0].label : String(options.binFilter).replace(/^box:/, ""));
+    filterLine = `<p class="shelf-count-meta"><strong>Printed:</strong> ${escapeShelfHtml(label)}</p>`;
+  }
   return `<style>
     .shelf-count-sheet { font-family: system-ui, sans-serif; color: #111; font-size: 12px; }
     .shelf-count-sheet h1 { font-size: 18px; margin: 0 0 8px; }
@@ -203,6 +271,13 @@ export function shelfCountSheetHtml(opts) {
     table.shelf-count-table .count-write, table.shelf-count-table .count-notes { height: 2.1rem; min-width: 4.5rem; }
     table.shelf-count-table .count-notes { min-width: 7rem; }
     table.shelf-count-table tr.count-category th { background: #e6e6e6; font-size: 12px; font-weight: 700; padding: 6px; break-after: avoid; page-break-after: avoid; }
+    table.shelf-count-table.count-fixed { table-layout: fixed; }
+    table.shelf-count-table.count-fixed .count-num, table.shelf-count-table.count-fixed .count-qty { width: auto; }
+    table.shelf-count-table.count-fixed .count-write, table.shelf-count-table.count-fixed .count-notes { min-width: 0; }
+    table.shelf-count-table.count-fixed th, table.shelf-count-table.count-fixed td { overflow-wrap: anywhere; }
+    table.shelf-count-table.count-box-table { margin-top: 14px; break-inside: avoid; page-break-inside: avoid; }
+    table.shelf-count-table.count-box-long { break-inside: auto; page-break-inside: auto; }
+    table.shelf-count-table tr.count-box th { background: #d9d9d9; border-top: 2px solid #111; font-size: 14px; font-weight: 700; break-after: avoid; page-break-after: avoid; }
     @media print { table.shelf-count-table { min-width: 0; } }
   </style>
   <div class="shelf-count-sheet">
@@ -211,23 +286,11 @@ export function shelfCountSheetHtml(opts) {
     <p class="shelf-count-meta"><strong>Shelf:</strong> ${escapeShelfHtml(shelf)}</p>
     <p class="shelf-count-meta"><strong>Date printed:</strong> ${escapeShelfHtml(printed)}</p>
     <p class="shelf-count-meta"><strong>Item count:</strong> ${parts.length}</p>
+    ${filterLine}
     <p class="shelf-count-writein"><strong>Counted by:</strong> <span></span></p>
     <p class="shelf-count-writein"><strong>Date counted:</strong> <span></span></p>
-    <table class="shelf-count-table">
-      <thead>
-        <tr>
-          <th>#</th>
-          <th>Part #</th>
-          <th>Name</th>
-          <th>New qty</th>
-          <th>Used qty</th>
-          <th>Counted New</th>
-          <th>Counted Used</th>
-          <th>Notes</th>
-        </tr>
-      </thead>
-      <tbody>${rows || empty}</tbody>
-    </table>
+    ${mainTable}
+    ${boxTables}
   </div>`;
 }
 
@@ -752,7 +815,12 @@ const state = {
   sortKey: SHELF_SORT_PART,
   heldIds: [],
   listScroll: 0,
-  findFocus: false
+  findFocus: false,
+  printBox: "all",
+  printBoxPlace: "",
+  binSelecting: false,
+  binTicksPlace: "",
+  binTicks: new Set()
 };
 
 export function shelfScreenDirty() {
@@ -1145,6 +1213,10 @@ function addToAreaBlock(areaName) {
   wrap.appendChild(input);
   wrap.appendChild(results);
   wrap.appendChild(addBtn);
+  appendBinBulkButtons(wrap, "area-add", () => selectedAreaAddIds(areaName), changed => {
+    removeChangedTicks(state.addTicks, changed);
+    renderShelves({ preserve: true });
+  });
   paintAreaAddResults(results, areaName, addBtn);
   return wrap;
 }
@@ -1161,9 +1233,37 @@ function renderShelfDetail(root) {
   if (!hasVendor()) card.appendChild(el("p", { className: "hint", text: "Vendor part # needs the sg1_vendor_part_number SQL step." }));
   const printable = parts.filter(item => !partOff(item));
   const countBtn = el("button", { type: "button", className: "tap", id: "shelf-count-print-btn" });
-  countBtn.textContent = "Print count sheet (" + printable.length + ")";
+  const printFilter = currentPrintBox(printable);
+  const printCount = filterPartsByBin(printable, printFilter).length;
+  countBtn.textContent = "Print count sheet (" + printCount + ")";
   countBtn.addEventListener("click", () => printCountSheet(code, areaName));
-  card.appendChild(countBtn);
+  if (binsOn()) {
+    const wrap = el("div", { className: "shelf-print-box", id: "shelf-print-box-wrap" });
+    wrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;margin:0.5rem 0;";
+    wrap.appendChild(el("label", { for: "shelf-print-box", text: "Count sheet Box" }));
+    const pick = el("select", { id: "shelf-print-box" });
+    pick.style.cssText = "width:auto;max-width:100%;min-height:44px;";
+    const split = splitByBin(printable);
+    const choices = [[BIN_ALL, "All (" + printable.length + ")"]];
+    split.boxes.forEach(box => choices.push([binFilterValue(box), "Box: " + box.label + " (" + box.parts.length + ")"]));
+    choices.push([BIN_NONE, "No box (" + split.unboxed.length + ")"]);
+    choices.forEach(pair => {
+      const opt = el("option", { value: pair[0], text: pair[1] });
+      if (pair[0] === printFilter) opt.selected = true;
+      pick.appendChild(opt);
+    });
+    pick.addEventListener("change", () => {
+      state.printBox = pick.value;
+      state.printBoxPlace = shelfPlaceMark();
+      countBtn.textContent = "Print count sheet (" + filterPartsByBin(printable, pick.value).length + ")";
+    });
+    pick.value = printFilter;
+    wrap.appendChild(pick);
+    wrap.appendChild(countBtn);
+    card.appendChild(wrap);
+  } else {
+    card.appendChild(countBtn);
+  }
   if (!state.noneView) {
     const printBtn = el("button", { type: "button", className: "tap", id: "shelf-print-btn" });
     printBtn.textContent = "Print labels for this shelf (" + printable.length + ")";
@@ -1243,6 +1343,35 @@ function renderShelfDetail(root) {
     card.appendChild(addPartsBlock(code, areaName, true));
   }
   appendShelfShow(card);
+  const selectingBins = binsOn() && state.binSelecting && state.binTicksPlace === shelfPlaceMark();
+  if (!selectingBins) {
+    state.binSelecting = false;
+    state.binTicks = new Set();
+  }
+  if (binsOn() && parts.length) {
+    const bar = el("div", { className: "shelf-bin-select" });
+    bar.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;margin-top:0.5rem;";
+    const toggle = el("button", { type: "button", className: "secondary tap", id: "shelf-bin-select", text: selectingBins ? "Done selecting for Bin / Box" : "Select parts for Bin / Box" });
+    toggle.addEventListener("click", () => {
+      state.binSelecting = !state.binSelecting;
+      state.binTicksPlace = shelfPlaceMark();
+      state.binTicks = new Set();
+      renderShelves({ preserve: true });
+    });
+    bar.appendChild(toggle);
+    if (selectingBins) {
+      const count = el("span", { className: "hint", id: "shelf-bin-count", text: state.binTicks.size + " selected" });
+      appendBinBulkButtons(bar, "shelf", () => {
+        const here = new Set(partsHere().map(item => String(item.id)));
+        return [...state.binTicks].filter(id => here.has(String(id)));
+      }, changed => {
+        removeChangedTicks(state.binTicks, changed);
+        renderShelves({ preserve: true });
+      });
+      bar.appendChild(count);
+    }
+    card.appendChild(bar);
+  }
   root.appendChild(card);
   const ordered = orderedShelfParts(parts);
   let visible = state.notUpdatedOnly
@@ -1256,8 +1385,35 @@ function renderShelfDetail(root) {
   if (String(state.findQuery || "").trim()) {
     visible = visible.filter(item => shelfFindMatch(item, state.findQuery));
   }
+  const boxLabels = new Map(splitByBin(ordered).boxes.map(box => [box.key, box.label]));
+  let lastBox = "";
   visible.forEach(item => {
-    root.appendChild(shelfCard(item, code));
+    const name = binsOn() ? normalizeBin(item.bin) : null;
+    if (name && name.toLowerCase() !== lastBox) {
+      lastBox = name.toLowerCase();
+      const h = el("h3", { className: "shelf-box-heading", "data-box": lastBox, text: "Box: " + (boxLabels.get(lastBox) || name) });
+      h.style.cssText = "font-size:0.95rem;font-weight:700;margin:1rem 0 0.4rem;overflow-wrap:anywhere;";
+      root.appendChild(h);
+    }
+    const partCard = shelfCard(item, code);
+    if (selectingBins) {
+      const lab = el("label", { className: "shelf-bin-tick" });
+      lab.style.cssText = "display:flex;align-items:center;gap:0.5rem;min-height:44px;";
+      const tick = el("input", { type: "checkbox" });
+      tick.style.width = "auto";
+      tick.checked = state.binTicks.has(item.id);
+      tick.setAttribute("aria-label", "Select " + (item.name || "part"));
+      tick.addEventListener("change", () => {
+        if (tick.checked) state.binTicks.add(item.id);
+        else state.binTicks.delete(item.id);
+        const count = document.getElementById("shelf-bin-count");
+        if (count) count.textContent = state.binTicks.size + " selected";
+      });
+      lab.appendChild(tick);
+      lab.appendChild(document.createTextNode("Select"));
+      partCard.insertBefore(lab, partCard.firstChild);
+    }
+    root.appendChild(partCard);
   });
   if (!parts.length) root.appendChild(el("p", { className: "hint", text: state.noneView ? (hasArea() ? "No parts with no shelf in this area." : "Every part has a shelf.") : "No parts on this shelf yet." }));
   else if (!visible.length && String(state.findQuery || "").trim()) root.appendChild(el("p", { className: "hint", id: "shelf-find-empty", text: "No parts on this shelf match." }));
@@ -1291,6 +1447,15 @@ function applyShelfFindVisibility() {
     card.hidden = !visible;
     if (visible) shown++;
   });
+  let heading = null;
+  document.querySelectorAll("#shelves-root > .shelf-box-heading, #shelves-root > .shelf-card").forEach(node => {
+    if (node.classList.contains("shelf-box-heading")) {
+      heading = node;
+      heading.hidden = true;
+    } else if (heading && !node.hidden) {
+      heading.hidden = false;
+    }
+  });
   const root = document.getElementById("shelves-root");
   let empty = document.getElementById("shelf-find-empty");
   if (q && shown === 0) {
@@ -1306,8 +1471,27 @@ function orderedShelfParts(parts) {
   const ordered = state.heldIds && state.heldIds.length
     ? stableShelfOrder(parts, state.heldIds, sortKey)
     : sortShelfParts(parts, sortKey);
-  state.heldIds = ordered.map(item => item.id);
-  return ordered;
+  const withBins = orderShelfPartsByBin(ordered, sortKey);
+  state.heldIds = withBins.map(item => item.id);
+  return withBins;
+}
+
+function shelfPlaceMark() {
+  return JSON.stringify([state.open, state.openArea, state.noneView]);
+}
+
+function currentPrintBox(printable) {
+  if (!binsOn()) return BIN_ALL;
+  if (state.printBoxPlace !== shelfPlaceMark()) {
+    state.printBox = BIN_ALL;
+    state.printBoxPlace = shelfPlaceMark();
+  }
+  const value = state.printBox || BIN_ALL;
+  if (value.startsWith("box:") && !splitByBin(printable).boxes.some(box => binFilterValue(box) === value)) {
+    state.printBox = BIN_ALL;
+    return BIN_ALL;
+  }
+  return value;
 }
 
 function restoreShelfView() {
@@ -1345,6 +1529,10 @@ function addPartsBlock(code, areaName, noneTarget) {
   wrap.appendChild(input);
   wrap.appendChild(results);
   wrap.appendChild(addBtn);
+  appendBinBulkButtons(wrap, "shelf-add", () => selectedAddIds(code, areaName, noneTarget), changed => {
+    removeChangedTicks(state.addTicks, changed);
+    renderShelves({ preserve: true });
+  });
   paintAddResults(results, code, addBtn, areaName, noneTarget);
   return wrap;
 }
@@ -1593,6 +1781,10 @@ function shelfCard(item, code) {
     place.textContent = placeText(item.area, item.location);
     card.appendChild(place);
     card.appendChild(areaComboField(draft.area));
+  }
+
+  if (binsOn() && normalizeBin(item.bin)) {
+    card.appendChild(el("p", { className: "shelf-box hint", text: "Bin / Box: " + normalizeBin(item.bin) }));
   }
 
   card.appendChild(field("Name", "name", draft.name, { maxlength: "120" }));
@@ -1981,7 +2173,9 @@ function printThisShelf(code, parts, areaName) {
 
 function printCountSheet(code, areaName) {
   const parts = orderedShelfParts(partsHere()).filter(item => !partOff(item));
+  const binFilter = currentPrintBox(parts);
   const html = shelfCountSheetHtml({
+    binFilter,
     area: hasArea() ? areaName : "",
     shelf: state.noneView ? "" : code,
     printedAt: new Date().toISOString(),

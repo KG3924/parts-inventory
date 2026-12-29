@@ -899,6 +899,11 @@
           <button type="button" class="combo-caret" tabindex="-1" onclick="toggleCombo('location')">▾</button>
           <div class="combo-menu" id="combo-location"></div>
         </div>
+        <div id="item-bin-wrap" hidden>
+          <label for="item-bin">Bin / Box</label>
+          <input type="text" id="item-bin" list="item-bin-list" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Pick or type">
+          <datalist id="item-bin-list"></datalist>
+        </div>
         <label>Notes</label>
         <textarea id="item-notes" rows="2" placeholder="Optional notes"></textarea>
 
@@ -1086,6 +1091,7 @@
             <button class="secondary" onclick="selectAllLabels(true)">Select All Visible</button>
             <button class="secondary" onclick="selectAllLabels(false)">Clear</button>
           </div>
+          <div id="labels-bin-host"></div>
         </div>
 
         <div id="label-checklist" style="max-height:280px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:0.5rem; margin-bottom:1rem; background:var(--bg);"></div>
@@ -1394,6 +1400,7 @@ notify pgrst, 'reload schema';</pre>
     let hasQtyUsedColumn = false;
     let hasLocationColumn = true;
     let hasVendorPartColumn = true;
+    let hasBinColumn = false;
     let hasAreaColumn = false;
     let hasInactiveColumn = false;
     let hasPriceHistoryTable = false;
@@ -1611,7 +1618,7 @@ notify pgrst, 'reload schema';</pre>
       else showPanel('dashboard');
     }
 
-    const PART_FORM_FIELDS = ['item-name','item-barcode','item-vendor-part','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-area','item-location','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
+    const PART_FORM_FIELDS = ['item-name','item-barcode','item-vendor-part','item-qty','item-qty-used','item-reorder','item-list-price','item-sell-factor','item-buy-price','item-sell-price','item-source','item-category','item-area','item-location','item-bin','item-notes','item-date-ordered','item-est-delivery','item-ordered-qty'];
     const PART_FORM_CHECKS = ['item-exclude-value','item-open-order'];
     function partFormSnapshot() {
       const vals = PART_FORM_FIELDS.map(id => {
@@ -2540,6 +2547,13 @@ notify pgrst, 'reload schema';</pre>
     function syncInactiveUi() {
       if (typeof window.refreshInactiveUi === 'function') window.refreshInactiveUi();
     }
+    function syncBinUi() {
+      if (window.BinKit) window.BinKit.syncBinForm();
+    }
+    window.shopMarkBinMissing = function () {
+      hasBinColumn = false;
+      syncBinUi();
+    };
     window.shopMarkInactiveMissing = function () {
       hasInactiveColumn = false;
       syncInactiveUi();
@@ -2572,9 +2586,17 @@ notify pgrst, 'reload schema';</pre>
         hasAreaColumn = Object.prototype.hasOwnProperty.call(row0, 'area');
         hasInactiveColumn = Object.prototype.hasOwnProperty.call(row0, 'is_active');
       }
+      if (inventory.length > 0) {
+        hasBinColumn = inventory.some(row => row && Object.prototype.hasOwnProperty.call(row, 'bin'));
+      } else if (window.BinKit) {
+        hasBinColumn = await window.BinKit.detectBinColumn(supabaseClient, []);
+      } else {
+        hasBinColumn = false;
+      }
       syncVendorPartUi();
       syncAreaUi();
       syncInactiveUi();
+      syncBinUi();
       inventoryLoaded = true;
       inventoryLoadFailed = false;
       renderAll();
@@ -3014,6 +3036,7 @@ notify pgrst, 'reload schema';</pre>
             ${hasVendorPartColumn && i.vendor_part_number ? `<div class="item-meta">${escapeHtml(i.vendor_part_number)}</div>` : ''}
             ${meta.length ? `<div class="meta-line">${meta.join('')}</div>` : ''}
             ${placeLineHtml(i)}
+            ${hasBinColumn && i.bin && String(i.bin).trim() ? `<div class="item-meta">Bin / Box: ${escapeHtml(String(i.bin).trim())}</div>` : ''}
           </td>
           <td class="qty ${qtyClass}" data-label="Qty">${i.qty || 0}${used ? `<br><small style="color:var(--muted);font-weight:400">used ${used}</small>` : ''}</td>
           <td class="inv-value" data-label="Value" style="font-size:0.8rem;">
@@ -3601,6 +3624,13 @@ notify pgrst, 'reload schema';</pre>
         const vendorOpened = document.getElementById('edit-id').dataset.openVendor;
         if (!id || vendorOpened == null || String(vendorTyped) !== String(vendorOpened)) payload.vendor_part_number = vendorNow;
       }
+      if (hasBinColumn && window.BinKit) {
+        const binEl = document.getElementById('item-bin');
+        if (binEl) {
+          const binOpened = id ? document.getElementById('edit-id').dataset.openBin : undefined;
+          window.BinKit.binFormPayload(payload, binEl.value, true, binOpened);
+        }
+      }
       if (typeof window.applyWebsitePayload === 'function') {
         const websiteProblem = window.applyWebsitePayload(payload);
         if (websiteProblem) { showItemFormError(websiteProblem); return; }
@@ -3675,6 +3705,20 @@ notify pgrst, 'reload schema';</pre>
           const retry = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
           error = retry.error;
           insertedId = retry.data?.id;
+        }
+      }
+      if (error && window.BinKit && window.BinKit.missingBinColumn(error) && Object.prototype.hasOwnProperty.call(payload, 'bin')) {
+        window.shopMarkBinMissing();
+        if (payload.bin) {
+          showItemFormError('Bin / Box needs the bin1_inventory_bin SQL step. Nothing was saved. Clear Bin / Box to save the other changes.');
+          return;
+        }
+        delete payload.bin;
+        if (id) ({ error } = await supabaseClient.from('inventory').update(payload).eq('id', id));
+        else {
+          const retryBin = await supabaseClient.from('inventory').insert(payload).select('id').maybeSingle();
+          error = retryBin.error;
+          insertedId = retryBin.data?.id;
         }
       }
       if (error && window.missingInactiveColumn && window.missingInactiveColumn(error)) {
@@ -3828,6 +3872,7 @@ notify pgrst, 'reload schema';</pre>
       hideItemFormError();
       document.getElementById('edit-id').value = '';
       document.getElementById('form-title').textContent = 'Add Part';
+      if (window.BinKit) window.BinKit.fillBinForm(null);
       const activeWrap = document.getElementById('item-active-wrap');
       if (activeWrap) activeWrap.hidden = true;
       const delZone = document.getElementById('item-delete-zone');
@@ -3905,6 +3950,7 @@ notify pgrst, 'reload schema';</pre>
       editEl.dataset.openArea = areaEl ? areaEl.value : '';
       document.getElementById('item-location').value = item.location || '';
       editEl.dataset.openLocation = document.getElementById('item-location').value;
+      if (window.BinKit) window.BinKit.fillBinForm(item);
       document.getElementById('item-notes').value = item.notes || '';
       document.getElementById('item-open-order').checked = !!item.open_order;
       document.getElementById('item-date-ordered').value = item.date_ordered || '';
@@ -4054,6 +4100,7 @@ notify pgrst, 'reload schema';</pre>
           ${partIsInactive(item) && ((q + qtyUsedOf(item)) > 0) ? `<p class="hint">Inactive but has stock</p>` : ''}
           ${partIsInactive(item) ? `<button type="button" class="tap" onclick="reactivatePart('${item.id}')">Reactivate</button>` : ''}
           ${scanPlaceHtml(item)}
+          ${hasBinColumn && item.bin && String(item.bin).trim() ? `<div style="font-size:0.8rem;color:var(--muted);margin-top:0.25rem;overflow-wrap:anywhere;">Bin / Box: ${escapeHtml(String(item.bin).trim())}</div>` : ''}
           <div style="margin:0.85rem 0 0.5rem;font-size:1rem;">
             New: <strong style="font-size:1.25rem;">${q}</strong>
             ${qtyUsedOf(item) ? ` · Used: <strong>${qtyUsedOf(item)}</strong>` : ''}
@@ -4272,7 +4319,7 @@ notify pgrst, 'reload schema';</pre>
             ${matches.slice(0, 40).map(i => `
               <button type="button" class="scan-match-row" onclick="pickScanMatch('${i.id}')">
                 <span class="mn">${escapeHtml(i.name)}${partIsInactive(i) ? ' <span class="badge inactive">Inactive</span>' : ''}</span>
-                <span class="mp">${escapeHtml(i.part_number || '')}${i.source ? ' · ' + escapeHtml(i.source) : ''} · qty ${i.qty || 0}</span>
+                <span class="mp">${escapeHtml(i.part_number || '')}${i.source ? ' · ' + escapeHtml(i.source) : ''} · qty ${i.qty || 0}${hasBinColumn && i.bin && String(i.bin).trim() ? ' · Box: ' + escapeHtml(String(i.bin).trim()) : ''}</span>
               </button>`).join('')}
           </div>
           ${matches.length > 40 ? `<p class="hint" style="margin:0.5rem 0 0;">Showing first 40 — type more to narrow.</p>` : ''}
@@ -4517,6 +4564,12 @@ notify pgrst, 'reload schema';</pre>
         });
       });
     }
+
+    window.shopLabelTickIds = () => printableTickIds();
+    window.shopLabelsBinChanged = changed => {
+      if (window.BinKit) window.BinKit.removeChangedTicks(labelTickIds, changed);
+      populateLabelList();
+    };
 
     // keep old name so existing calls still work
     function populateLabelSelect() { populateLabelList(); }
@@ -5234,7 +5287,8 @@ notify pgrst, 'reload schema';</pre>
       get hasLocationColumn() { return hasLocationColumn; },
       get hasVendorPartColumn() { return hasVendorPartColumn; },
       get hasAreaColumn() { return hasAreaColumn; },
-      get hasInactiveColumn() { return hasInactiveColumn; }
+      get hasInactiveColumn() { return hasInactiveColumn; },
+      get hasBinColumn() { return hasBinColumn; }
     };
     window.shopLoadInventory = loadInventory;
     window.shopCommitQty = commitQtyOnServer;
