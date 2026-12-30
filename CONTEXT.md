@@ -558,3 +558,10 @@ Do **not** add these unless the user asks. Do **not** alter `inmarinventory/`.
 ---
 
 *Last updated: 2026-11-20 — #41–#46. Older notes are in git log.*
+
+## Vessels V2 — Base import (schema/ves2_import.sql)
+
+- Adds idempotent staging-to-live import SQL (`schema/ves2_import.sql`, rollback `schema/ves2_import_rollback.sql`) and zero-dependency CLI loader (`scripts/vessels-v2-load.mjs`).
+- `vessels` remains unexposed on PostgREST; loader generates transactional batched SQL files (plus a `psql` `\copy` driver) outside the repo, supports `--dry-run`, validates headers/counts/keys, strips email/phone-like contacts, maps dropped `non-vessel` -> `non_vessel`, marks Outlook-only emails `doc_kind = 'outlook_only'`, and keeps staff-owned rows untouched on reload.
+- Local tests: `schema/tests/ves2_import.test.sql` (requires `ves.local_test=yes`, throwaway PG only) and `tests/vessels-v2-loader.mjs`.
+- Merge does not run SQL or load CSVs. Run `schema/ves2_import.sql` once, then stage and apply a batch.
