@@ -9,7 +9,7 @@
 --   - Relies on V1-V4 RLS (staff read-only via public.profiles) AND checks
 --     staff membership explicitly so authenticated non-staff get 0 rows
 --     (not even a no_match row).
---   - EXECUTE revoked from PUBLIC and anon; granted only to authenticated.
+--   - EXECUTE revoked from PUBLIC, anon, and service_role; granted only to authenticated.
 --
 -- Match tiers:
 --   1. 'exact'          : part_index full, exact vessel name/alias/hull,
@@ -71,6 +71,8 @@ declare
   v_is_code_like boolean := false;
   v_is_unidentified_nums boolean := false;
   v_tsq tsquery := null;
+  v_tsq_prefix tsquery := null;
+  v_platform_downgrade uuid[] := array[]::uuid[];
   v_m text[];
   v_plat_code text := null;
   v_hull_lo integer := null;
@@ -114,9 +116,32 @@ begin
     return;
   end if;
 
+  -- Reject oversized input instead of searching a truncated query, which
+  -- could return results for something different from what the user typed.
+  if length(coalesce(p_q, '')) > 100 then
+    return query select
+      null::uuid, null::text, null::text, null::text, null::boolean,
+      null::text, null::text, null::date,
+      'no_match'::text, 'no_match'::text,
+      'Search text is too long; use 100 characters or fewer'::text,
+      null::text,
+      0::numeric,
+      false;
+    return;
+  end if;
+
   -- -------------------------------------------------------------------------
   -- 1. Handle empty, whitespace-only, punctuation-only, or 1-char input
   -- -------------------------------------------------------------------------
+  -- Fold common Latin accents in typed input; no additional extension needed.
+  -- Stored values are not rewritten, so an accent stored in the data itself
+  -- is still not folded.
+  v_raw := regexp_replace(translate(
+    v_raw,
+    'ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿĀāĂăĄąĆćĈĉĊċČčĎďĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĨĩĪīĬĭĮįİĴĵĶķĹĺĻļĽľŃńŅņŇňŌōŎŏŐőŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžØøŁłĐđ',
+    'AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyyAaAaAaCcCcCcCcDdEeEeEeEeEeGgGgGgGgHhIiIiIiIiIJjKkLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtUuUuUuUuUuUuWwYyYZzZzZzOoLlDd'
+  ), '[' || chr(768) || '-' || chr(879) || ']', '', 'g');
+
   v_norm_dash := translate(
     v_raw,
     chr(8208) || chr(8209) || chr(8210) || chr(8211) || chr(8212) || chr(8213) ||
@@ -257,6 +282,31 @@ begin
     into v_tsq
     from unnest(v_words) w
     where length(regexp_replace(w, '[^a-z0-9]', '', 'g')) >= 2;
+  end if;
+
+  -- Prefix keyword suggestions: a word needs at least 3 letters to be a prefix.
+  if v_tsq is not null and length(v_clean) >= 3 and not v_is_unidentified_nums
+     and exists (select 1 from unnest(v_words) w where w ~ '^[a-z]{3,}$') then
+    select to_tsquery('simple', string_agg(
+      w || case when w ~ '^[a-z]{3,}$' then ':*' else '' end,
+      ' & '
+    ))
+    into v_tsq_prefix
+    from unnest(v_words) w
+    where length(w) >= 2;
+  end if;
+
+  -- A bare platform code must not present its member rows as exact matches.
+  if v_plat_code is not null and v_hull_lo is null then
+    select coalesce(array_agg(distinct pm.vessel_id), array[]::uuid[])
+      into v_platform_downgrade
+    from vessels.platform_map pm
+    where pm.platform_code = v_plat_code
+      and not exists (
+        select 1 from vessels.platform_map root
+        where root.platform_code = v_plat_code
+          and root.platform_id = pm.vessel_id
+      );
   end if;
 
   -- -------------------------------------------------------------------------
@@ -494,6 +544,31 @@ begin
         and st.term_tsv @@ v_tsq
     ),
 
+    -- TIER 3: Keyword prefix suggestions via search_term GIN
+    c_keyword_prefix as (
+      select
+        st.vessel_id,
+        'did_you_mean'::text as match_tier,
+        'keyword'::text as match_kind,
+        'Did you mean — ' || st.term_kind || ' keyword prefix: ' || st.term_text as matched_on,
+        st.term_text as original_value,
+        (case st.term_kind
+          when 'name' then 490
+          when 'class' then 485
+          when 'program' then 485
+          when 'project' then 480
+          when 'organization' then 475
+          else 470
+        end)::numeric as base_score,
+        true as is_suggestion
+      from vessels.search_term st
+      where v_tsq_prefix is not null
+        and not v_is_unidentified_nums
+        and v_hull_lo is null
+        and st.term_tsv @@ v_tsq_prefix
+        and not (st.term_tsv @@ v_tsq)
+    ),
+
     -- TIER 3: Alias prefix
     c_prefix as (
       select
@@ -553,8 +628,33 @@ begin
       union all select * from c_part
       union all select * from c_platform
       union all select * from c_keyword
+      union all select * from c_keyword_prefix
       union all select * from c_prefix
       union all select * from c_org
+    ),
+
+    -- Adjust platform members before choosing the best candidate per vessel.
+    tiered_cands as (
+      select
+        c.vessel_id,
+        case when c.downgrade then 'did_you_mean' else c.match_tier end as match_tier,
+        case when c.downgrade then 'platform' else c.match_kind end as match_kind,
+        case when c.downgrade
+             then 'Did you mean — ' || v_plat_code || ' platform member; ' || regexp_replace(c.matched_on, '^Matched on ', '')
+             else c.matched_on end as matched_on,
+        c.original_value,
+        case when c.downgrade then 500 else c.base_score end::numeric as base_score,
+        case when c.downgrade then true else c.is_suggestion end as is_suggestion
+      from (
+        select
+          a.*,
+          (
+            a.match_tier = 'exact'
+            and a.match_kind in ('keyword', 'name_exact', 'alias_exact', 'derived_alias')
+            and a.vessel_id = any(v_platform_downgrade)
+          ) as downgrade
+        from all_cands a
+      ) c
     ),
 
     ranked_per_vessel as (
@@ -574,7 +674,7 @@ begin
           when 'same_base_part' then 2
           else 3
         end as tier_ord
-      from all_cands ac
+      from tiered_cands ac
       left join cust_boost cb on cb.vessel_id = ac.vessel_id
       order by ac.vessel_id,
         case ac.match_tier when 'exact' then 1 when 'same_base_part' then 2 else 3 end,
@@ -814,7 +914,7 @@ begin
 end;
 $$;
 
-revoke execute on function public.vessel_search(text, integer) from public, anon;
+revoke execute on function public.vessel_search(text, integer) from public, anon, service_role;
 grant execute on function public.vessel_search(text, integer) to authenticated;
 
 notify pgrst, 'reload schema';

@@ -35,6 +35,7 @@ begin
   end if;
   if has_function_privilege('public', v_oid, 'execute')
      or has_function_privilege('anon', v_oid, 'execute')
+     or has_function_privilege('service_role', v_oid, 'execute')
      or not has_function_privilege('authenticated', v_oid, 'execute') then
     raise exception 'FAIL public.vessel_search ACLs wrong (must revoke PUBLIC/anon, grant authenticated)';
   end if;
@@ -114,7 +115,9 @@ begin
   -- Search terms
   insert into vessels.search_term (vessel_id, term_kind, term_text, batch_id) values
     (v_kramer, 'name', 'ZZ Edward V Kramer', b_seed),
-    (v_sea, 'name', 'ZZ Sea Venture', b_seed);
+    (v_sea, 'name', 'ZZ Sea Venture', b_seed),
+    (v_frc_101, 'name', 'ZZ FRC 101', b_seed),
+    (v_frc_cls, 'class', 'FRC', b_seed);
 
   -- Equipment + part_index covering full (exact), no_prefix (same_base_part), base_stem & segment (did_you_mean)
   insert into vessels.equipment (vessel_id, brand_manufacturer, model_or_part_no, part_key, row_hash, batch_id)
@@ -141,6 +144,29 @@ begin
   insert into vessels.platform_map (platform_code, platform_id, vessel_id, relation, confidence, batch_id) values
     ('FRC', v_frc_cls, v_frc_101, 'class', 'medium', b_seed),
     ('FRC', v_frc_cls, v_non_ves, 'part_code', 'medium', b_seed);
+end $$;
+
+-- Additional DDG platform fixtures
+do $$
+declare
+  b_seed uuid := '77777777-0000-4000-8000-000000000001';
+  v_cls uuid;
+  v_mem uuid;
+  v_alias_mem uuid;
+begin
+  insert into vessels.vessel (vessel_key, name, level, class_type, batch_id)
+  values ('ZZ-V5-DDG-CLS', 'DDG', 'class', 'DDG', b_seed) returning id into v_cls;
+  insert into vessels.vessel (vessel_key, name, level, hull_no, class_type, batch_id)
+  values ('ZZ-V5-DDG-86', 'DDG 86', 'vessel', '86', 'DDG', b_seed) returning id into v_mem;
+  insert into vessels.vessel (vessel_key, name, level, hull_no, class_type, batch_id)
+  values ('ZZ-V5-DDG-87', 'ZZ Destroyer Alias', 'vessel', '87', 'DDG', b_seed) returning id into v_alias_mem;
+  insert into vessels.vessel_alias (vessel_id, alias, alias_norm, alias_kind, batch_id)
+  values (v_alias_mem, 'DDG', 'ddg', 'name', b_seed);
+  insert into vessels.search_term (vessel_id, term_kind, term_text, batch_id)
+  values (v_cls, 'class', 'DDG', b_seed), (v_mem, 'name', 'DDG 86', b_seed);
+  insert into vessels.platform_map (platform_code, platform_id, vessel_id, relation, confidence, batch_id)
+  values ('DDG', v_cls, v_mem, 'class', 'high', b_seed),
+         ('DDG', v_cls, v_alias_mem, 'class', 'high', b_seed);
 end $$;
 
 -- 2a. anon is refused
@@ -232,7 +258,63 @@ begin
   if exists (select 1 from public.vessel_search('FRC', 20) where vessel_key = 'ZZ-V5-FRC-101' and match_tier = 'exact') then
     raise exception 'FAIL platform_map member link was presented as exact';
   end if;
+  if exists (
+    select 1
+    from (values ('DDG'), ('FRC')) q(code)
+    cross join lateral public.vessel_search(q.code, 100) r
+    join vessels.platform_map pm
+      on pm.platform_code = q.code and pm.vessel_id = r.vessel_id
+    where (r.match_tier = 'exact' or not r.is_suggestion)
+      and not exists (
+        select 1 from vessels.platform_map root
+        where root.platform_code = q.code and root.platform_id = r.vessel_id
+      )
+  ) then
+    raise exception 'FAIL DDG or FRC returned a platform member as an exact match';
+  end if;
+  if not exists (select 1 from public.vessel_search('FRC', 100) where vessel_key = 'ZZ-V5-FRC-101' and match_tier = 'did_you_mean' and is_suggestion)
+     or not exists (select 1 from public.vessel_search('DDG', 100) where vessel_key = 'ZZ-V5-DDG-86' and match_tier = 'did_you_mean' and is_suggestion)
+     or not exists (select 1 from public.vessel_search('DDG', 100) where vessel_key = 'ZZ-V5-DDG-CLS' and match_tier = 'exact' and not is_suggestion) then
+    raise exception 'FAIL platform class or member results missing';
+  end if;
+  if not exists (select 1 from public.vessel_search('DDG 86', 100) where vessel_key = 'ZZ-V5-DDG-86' and match_tier = 'exact' and match_kind = 'name_exact')
+     or not exists (select 1 from public.vessel_search('DDG-86', 100) where vessel_key = 'ZZ-V5-DDG-86' and match_tier = 'exact' and match_kind = 'name_exact') then
+    raise exception 'FAIL specific platform hull number lost its exact name match';
+  end if;
   raise notice 'PASS platform_map caveats respected';
+
+  -- Input length cap: reject rather than truncate
+  if not exists (
+    select 1 from public.vessel_search('Kramer ' || repeat('x', 9993), 10)
+    where match_tier = 'no_match' and vessel_id is null
+      and matched_on = 'Search text is too long; use 100 characters or fewer'
+  ) or exists (
+    select 1 from public.vessel_search('Kramer' || repeat('.', 94), 10)
+    where matched_on = 'Search text is too long; use 100 characters or fewer'
+  ) then
+    raise exception 'FAIL 100-character input limit wrong';
+  end if;
+  raise notice 'PASS input over 100 characters is rejected';
+
+  -- Keyword prefixes are suggestions only; accented input folds to plain Latin
+  if not exists (
+    select 1 from public.vessel_search('kram', 10)
+    where vessel_key = 'ZZ-V5-KRAMER' and match_tier = 'did_you_mean'
+      and match_kind = 'keyword' and is_suggestion
+  ) or exists (
+    select 1 from public.vessel_search('kram', 10) where match_tier = 'exact'
+  ) or exists (
+    select 1 from public.vessel_search('kr', 10) where match_kind = 'keyword'
+  ) then
+    raise exception 'FAIL keyword prefix matching or minimum length wrong';
+  end if;
+  if not exists (
+    select 1 from public.vessel_search('Krámér', 10)
+    where vessel_key = 'ZZ-V5-KRAMER' and match_tier = 'exact' and match_kind = 'keyword'
+  ) then
+    raise exception 'FAIL accented input was not folded';
+  end if;
+  raise notice 'PASS keyword prefixes are suggestions and accented input is folded';
 
   -- LIKE escaping & edge-case inputs (empty, whitespace, 1-char, punctuation, wildcards, bare number pairs)
   if exists (select 1 from public.vessel_search('%%%', 10) where vessel_id is not null)
