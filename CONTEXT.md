@@ -202,6 +202,7 @@ SEC1 signs in by name. The `staff-sign-in` Edge Function looks the login email u
 
 ### Inventory
 - Search includes barcode (label ID is not shown). Inventory, Labels, Price history, Scan, the quote builder's **Add a part**, and the PO **Add a part** share Scan's punctuation-blind part match. Dashes, spaces, and capitals in a part number do not matter. Two numbers that differ only by a hyphen both stay listed. The count tool is shelved and does not search. That match needs no SQL.
+- Inventory's **No shelf** tick box is off by default. When ticked, Inventory shows only parts whose `location` is null, empty, or whitespace; `area` does not matter. It combines with search and the other Inventory filters. The adjacent count is the number of parts with no shelf among those matching the other filters.
 - The parts list paints as soon as the parts load. It does not wait for settings. Stock buttons stay dim until settings are ready.
 - A second tap on **Commit change** does nothing until that one stock change finishes. The button is disabled while it runs. **Back** to Scan redraws the found card from the current parts list. If that part is gone, the card is cleared.
 - If Edit changes the qty, Save reads the live row first. When the shelf moved it says `Stock changed since you opened this part. Reopen it.` and writes nothing. If that check fails it says `Couldn't check stock. Try again.` A successful Save replaces the Add step in Back's history with Inventory.

@@ -1,0 +1,98 @@
+{
+  "default": {
+    "rows": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      10,
+      11
+    ],
+    "count": 10,
+    "htmlSha256": "3546aab10230de496b0c70aeefc3e96414f3bb4b44031cc8fb5788e5fcde6338",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "inactive": {
+    "rows": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      10,
+      11,
+      6,
+      9
+    ],
+    "count": 12,
+    "htmlSha256": "c3080b6598e23ea065153ff7ab48c0a94031cc0ead8fd55f0d91b2813aed92ab",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "search": {
+    "rows": [
+      8
+    ],
+    "count": 1,
+    "htmlSha256": "ecd415bfac14cb324d647bdc2b1924429b93bc04d9933a91fbe777f69cd46d10",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "area search": {
+    "rows": [
+      5
+    ],
+    "count": 1,
+    "htmlSha256": "b82beea6ca008a2899cc14bdf72ad4c1595110f8da2a4d1e753285e897ad712f",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "source and category": {
+    "rows": [
+      8
+    ],
+    "count": 1,
+    "htmlSha256": "ecd415bfac14cb324d647bdc2b1924429b93bc04d9933a91fbe777f69cd46d10",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "inactive and search": {
+    "rows": [
+      6
+    ],
+    "count": 1,
+    "htmlSha256": "18a672493e420107ba3f6bcfb301349129aac9f15611fed199f1690108f203f1",
+    "empty": "",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "no matches": {
+    "rows": [],
+    "count": 0,
+    "htmlSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "empty": "No matching parts.",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  },
+  "factor": {
+    "rows": [],
+    "count": 0,
+    "htmlSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "empty": "No parts match the current filters.",
+    "stats": "\n        \n          10Parts\n          2 inactive\n        \n        \n          48Units\n        \n        \n          0Low\n        \n        \n          0Open Orders\n        \n      ",
+    "inactive": "2 inactive parts"
+  }
+}
