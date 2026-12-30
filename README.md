@@ -134,7 +134,7 @@ The SQL is `schema/bin1_inventory_bin.sql`. Run it after this build is on Pages 
 
 ## Vessels data (V1, schema only)
 
-`schema/ves1_vessels.sql` creates the `vessels` schema: vessels, aliases, reference numbers, equipment, documents, organizations, contacts, possible duplicates, old-key redirects, import batches, and empty staging tables. Outlook-only emails are document rows with no path. Signed-in staff can read; nobody using the app can write. It is planned as a manual search box where staff type whatever they have. There is no Vessels screen yet. Run it only after QA passes and Kyle approves. Safe to re-run. To undo it, `schema/ves1_vessels_rollback.sql` drops the `vessels` schema.
+`schema/ves1_vessels.sql` creates the `vessels` schema: vessels, aliases, reference numbers, equipment, documents, organizations, contacts, possible duplicates, old-key redirects, import batches, and empty staging tables. Outlook-only emails are document rows with no path. Signed-in staff can read; nobody using the app can write. It is planned as a manual search box where staff type whatever they have. There is no Vessels screen yet. Run it only after QA passes and Kyle approves. Safe to re-run. To undo it, `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows unless `vessels.allow_drop` is set to `yes` in the same session after exporting the data.
 
 ## 2. Importing spreadsheet data
 

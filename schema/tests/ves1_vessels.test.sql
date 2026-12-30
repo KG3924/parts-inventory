@@ -1,5 +1,13 @@
--- VES1 local tests. Throwaway Postgres only. No live Supabase. ZZ names only.
+-- VES1 local tests. Throwaway local Postgres only. Do not run on Supabase.
+-- The first statement refuses to run unless ves.local_test is 'yes'.
 --
+-- How to run (throwaway local Postgres only), from the repo root:
+--   PGOPTIONS='-c ves.local_test=yes' psql -v ON_ERROR_STOP=1 -f schema/tests/ves1_vessels.test.sql -d <db>
+-- or:
+--   psql -v ON_ERROR_STOP=1 -c "set ves.local_test='yes'" -f schema/tests/ves1_vessels.test.sql -d <db>
+-- A separate psql -c "set ..." command does not carry over to a later connection;
+-- the setting and the file must run in the same session.
+
 -- Load order (from the repo root, psql -v ON_ERROR_STOP=1 -f each file):
 --   1. this file once, with ves1_run_tests unset (stubs only; tests skipped)
 --   2. schema/quotes_phase1.sql
@@ -13,6 +21,8 @@
 --  10. this file again with -v ves1_run_tests=1
 -- The rollback check runs schema/ves1_vessels_rollback.sql itself.
 
+\set ON_ERROR_STOP on
+do $$ begin if current_setting('ves.local_test', true) is distinct from 'yes' then raise exception 'Throwaway local Postgres only. Do not run on Supabase.'; end if; end $$;
 do $$
 begin
   if not exists (select 1 from pg_catalog.pg_roles where rolname = 'anon') then
@@ -226,7 +236,7 @@ begin
   select string_agg(c.relname, ', ') into bad
   from pg_class c join pg_namespace s on s.oid = c.relnamespace
   where s.nspname = 'vessels' and c.relkind = 'r'
-    and (not has_table_privilege('authenticated', c.oid, 'SELECT')
+    and (has_table_privilege('authenticated', c.oid, 'SELECT') <> (left(c.relname, 4) <> 'stg_')
       or has_table_privilege('authenticated', c.oid, 'INSERT')
       or has_table_privilege('authenticated', c.oid, 'UPDATE')
       or has_table_privilege('authenticated', c.oid, 'DELETE')
@@ -242,7 +252,7 @@ begin
   ) then
     raise exception 'FAIL PUBLIC has a table grant in vessels';
   end if;
-  raise notice 'PASS anon and PUBLIC have nothing; authenticated can select only';
+  raise notice 'PASS anon and PUBLIC have nothing; authenticated can select only, and cannot read staging tables';
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -617,6 +627,47 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- 10b. Staging tables: no grants for authenticated; service_role keeps access
+-- ---------------------------------------------------------------------------
+do $$
+declare t text; n integer; denied integer := 0;
+begin
+  perform set_config('request.jwt.claim.sub', 'aaaaaaaa-0000-4000-8000-000000000001', true);
+  foreach t in array array[
+    'stg_vessels_summary','stg_dropped_entries','stg_equipment','stg_drawings',
+    'stg_emails','stg_possible_duplicates','stg_cleanup_log','stg_reference_extract'
+  ]
+  loop
+    if has_table_privilege('authenticated', 'vessels.' || t, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       or has_any_column_privilege('authenticated', 'vessels.' || t, 'SELECT,INSERT,UPDATE,REFERENCES')
+       or has_table_privilege('anon', 'vessels.' || t, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') then
+      raise exception 'FAIL vessels.% has an authenticated or anon grant', t;
+    end if;
+    if not has_table_privilege('service_role', 'vessels.' || t, 'SELECT')
+       or not has_table_privilege('service_role', 'vessels.' || t, 'INSERT')
+       or not has_table_privilege('service_role', 'vessels.' || t, 'UPDATE')
+       or not has_table_privilege('service_role', 'vessels.' || t, 'DELETE') then
+      raise exception 'FAIL service_role lacks access to vessels.%', t;
+    end if;
+
+    begin
+      set local role authenticated;
+      execute format('select count(*) from vessels.%I', t) into n;
+      reset role;
+      raise exception 'FAIL staff read vessels.%', t;
+    exception when insufficient_privilege then
+      reset role;
+      denied := denied + 1;
+    end;
+
+    set local role service_role;
+    execute format('select count(*) from vessels.%I', t) into n;
+    reset role;
+  end loop;
+  raise notice 'PASS staff cannot read any of the % staging tables; service_role keeps access', denied;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- 11. Rollback removes everything and leaves existing tables untouched
 -- ---------------------------------------------------------------------------
 create temp table ves1_before as
@@ -631,6 +682,52 @@ select (select count(*) from public.customers) as customers,
        (select count(*) from public.web_quote_requests) as requests,
        (select count(*) from public.inventory) as inventory;
 
+-- A schema with vessel rows refuses to drop, and keeps its rows.
+select set_config('vessels.allow_drop', 'no', false);
+select count(*) as vessels_before from vessels.vessel \gset
+\set ON_ERROR_STOP 0
+\i schema/ves1_vessels_rollback.sql
+rollback;
+\set ON_ERROR_STOP 1
+do $$
+begin
+  if to_regclass('vessels.vessel') is null or not exists (select 1 from vessels.vessel) then
+    raise exception 'FAIL rollback dropped a schema whose vessels.vessel had rows';
+  end if;
+end $$;
+select (select count(*) from vessels.vessel) = :vessels_before as rollback_kept_rows \gset
+\if :rollback_kept_rows
+\else
+do $$ begin raise exception 'FAIL refused rollback changed vessel rows'; end $$;
+\endif
+do $$ begin raise notice 'PASS rollback refuses when vessels.vessel has rows'; end $$;
+
+-- With the override, a schema with rows drops.
+select set_config('vessels.allow_drop', 'yes', false);
+\i schema/ves1_vessels_rollback.sql
+select set_config('vessels.allow_drop', 'no', false);
+do $$
+begin
+  if exists (select 1 from pg_namespace where nspname = 'vessels') then
+    raise exception 'FAIL rollback with vessels.allow_drop did not drop the schema';
+  end if;
+  raise notice 'PASS rollback with vessels.allow_drop = yes drops a schema with rows';
+end $$;
+
+-- An empty schema drops without the override.
+\o /dev/null
+\i schema/ves1_vessels.sql
+\o
+\i schema/ves1_vessels_rollback.sql
+do $$
+begin
+  if exists (select 1 from pg_namespace where nspname = 'vessels') then
+    raise exception 'FAIL rollback did not drop an empty schema';
+  end if;
+  raise notice 'PASS rollback drops an empty schema without the override';
+end $$;
+
+-- Run the default rollback once more; the remaining checks confirm nothing is left.
 \i schema/ves1_vessels_rollback.sql
 
 do $$

@@ -116,7 +116,7 @@ If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`
 
 ### Vessels data model (V1, schema only)
 
-`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. Local tests: `schema/tests/ves1_vessels.test.sql`.
+`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
 
 - `import_batch`: one row per manual import.
 - `vessel`: uuid `id` plus unique `vessel_key` from the source data. `level` is vessel, class, program, customer, or non_vessel. Dropped labels stay as rows with `is_dropped`, so their documents remain findable and are shown as not a vessel. `merged_into` points at the vessel a later rebuild merged it into.
@@ -129,7 +129,7 @@ If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`
 - `vessel_contact`: names and companies only. Checks run on the NFKC form, so full-width digits and a full-width @ count. They refuse an @, a plus followed by a digit, a parenthesized area code followed by a digit, 7 or more digits written in groups separated by spaces, dots or dashes, a standalone 7-digit number, any unbroken run of 10 or more digits, and the original 3-3-4 digit phone pattern. `Inmar 2000 Ltd` and `Hull 12345678` still pass.
 - `possible_duplicate`: pairs for review, stored once with the smaller id first.
 - `vessel_key_redirect`: old vessel keys point at the current vessel.
-- `stg_*`: eight empty staging tables for the later import.
+- `stg_*`: eight empty staging tables for the later import. Authenticated users have no grants on these tables; only the service role and the owner can use them.
 
 Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`. Every function added to `vessels` later must carry its own `REVOKE EXECUTE ... FROM PUBLIC`. Later add-only migrations add more reference types and prefix indexes (V3) and normalized parts, derived aliases and a platform map (V4).
 

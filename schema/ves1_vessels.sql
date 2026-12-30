@@ -28,6 +28,8 @@
 --
 -- Who may read: a signed-in staff member (a row in public.profiles), read only.
 -- No insert/update/delete policy and no write grant for authenticated or anon.
+-- The eight stg_* tables give authenticated no access at all; only the service role
+-- and the owner can use them.
 -- Imports run as the SQL editor role or the service role.
 -- The "vessels" schema is NOT added to the API's exposed schemas. Later PRs
 -- reach it only through public functions.
@@ -532,10 +534,21 @@ grant select on all tables in schema vessels to authenticated;
 grant usage on schema extensions to authenticated;
 grant select, insert, update, delete on all tables in schema vessels to service_role;
 
+-- Staging tables: only service_role (and the owner) has access.
+revoke all on table
+  vessels.stg_vessels_summary,
+  vessels.stg_dropped_entries,
+  vessels.stg_equipment,
+  vessels.stg_drawings,
+  vessels.stg_emails,
+  vessels.stg_possible_duplicates,
+  vessels.stg_cleanup_log,
+  vessels.stg_reference_extract
+from public, anon, authenticated;
+
 -- Future tables in this schema start locked the same way.
 alter default privileges in schema vessels revoke all on tables from public, anon;
 alter default privileges in schema vessels revoke insert, update, delete, truncate, references, trigger on tables from authenticated;
-alter default privileges in schema vessels revoke execute on functions from public;
 
 do $$
 declare t text;
@@ -561,7 +574,8 @@ commit;
 
 -- Read-only after-check. Expect one row per vessels table (19), each with
 -- rls_on = true, staff_read_policies = 1, write_policies = 0,
--- anon_select = false, authenticated_select = true,
+-- anon_select = false, authenticated_select = true for the 11 non-staging tables,
+-- authenticated_select = false for the 8 stg_* tables,
 -- authenticated_insert / update / delete = false.
 select c.relname as table_name,
        c.relrowsecurity as rls_on,
