@@ -329,6 +329,91 @@ begin
 end $$;
 reset role;
 
+-- Hyphenated platform fixtures
+do $$
+declare
+  b_seed uuid := '77777777-0000-4000-8000-000000000001';
+  v_code text;
+  v_cls uuid;
+  v_mem uuid;
+begin
+  foreach v_code in array array['T-AKE','T-AO'] loop
+    insert into vessels.vessel (vessel_key, name, level, class_type, batch_id)
+    values ('ZZ-V5-' || v_code || '-CLS', v_code,
+            case when v_code = 'T-AO' then 'program' else 'class' end,
+            v_code, b_seed)
+    returning id into v_cls;
+    insert into vessels.vessel (vessel_key, name, level, class_type, batch_id)
+    values ('ZZ-V5-' || v_code || '-MEM', 'ZZ ' || v_code || ' member', 'vessel', v_code, b_seed)
+    returning id into v_mem;
+    insert into vessels.search_term (vessel_id, term_kind, term_text, batch_id)
+    values (v_cls, case when v_code = 'T-AO' then 'program' else 'class' end, v_code, b_seed),
+           (v_mem, 'name', 'ZZ ' || v_code || ' member', b_seed);
+    insert into vessels.platform_map (platform_code, platform_id, vessel_id, relation, confidence, batch_id)
+    values (v_code, v_cls, v_mem, case when v_code = 'T-AO' then 'program' else 'class' end, 'high', b_seed);
+  end loop;
+end $$;
+
+set local role authenticated;
+do $$
+declare
+  tc record;
+  v_failures text[] := array[]::text[];
+begin
+  for tc in
+    select * from (values
+      ('ddg.', 'DDG'),
+      ('(DDG)', 'DDG'),
+      ('DDG,', 'DDG'),
+      ('DDG please', 'DDG'),
+      ('FRC.', 'FRC'),
+      ('T-AKE.', 'T-AKE'),
+      ('(T-AO)', 'T-AO'),
+      ('DDG ships', 'DDG'),
+      ('T-AKE', 'T-AKE'),
+      ('T-AO', 'T-AO')
+    ) as t(q, code)
+  loop
+    if exists (
+      select 1
+      from public.vessel_search(tc.q, 100) r
+      join vessels.platform_map pm
+        on pm.platform_code = tc.code and pm.vessel_id = r.vessel_id
+      where (r.match_tier = 'exact' or r.match_tier <> 'did_you_mean' or not r.is_suggestion)
+        and not exists (
+          select 1 from vessels.platform_map root
+          where root.platform_code = tc.code and root.platform_id = r.vessel_id
+        )
+    ) or not exists (
+      select 1
+      from public.vessel_search(tc.q, 100) r
+      join vessels.platform_map pm
+        on pm.platform_code = tc.code and pm.platform_id = r.vessel_id
+      where r.match_tier = 'exact' and not r.is_suggestion
+    ) or not exists (
+      select 1
+      from public.vessel_search(tc.q, 100) r
+      join vessels.platform_map pm
+        on pm.platform_code = tc.code and pm.vessel_id = r.vessel_id
+      where r.match_tier = 'did_you_mean' and r.is_suggestion
+        and not exists (
+          select 1 from vessels.platform_map root
+          where root.platform_code = tc.code and root.platform_id = r.vessel_id
+        )
+    ) then
+      v_failures := array_append(v_failures, tc.q);
+      raise notice 'FAIL normalized platform query: %', tc.q;
+    else
+      raise notice 'PASS normalized platform query: %', tc.q;
+    end if;
+  end loop;
+  if cardinality(v_failures) > 0 then
+    raise exception 'FAIL normalized platform queries: %', array_to_string(v_failures, ', ');
+  end if;
+end $$;
+
+reset role;
+
 rollback;
 
 -- ---------------------------------------------------------------------------

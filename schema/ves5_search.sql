@@ -75,6 +75,10 @@ declare
   v_platform_downgrade uuid[] := array[]::uuid[];
   v_m text[];
   v_plat_code text := null;
+  v_plat_found text[] := array[]::text[];
+  v_plat_rest text[] := array[]::text[];
+  v_plat_candidate text;
+  v_plat_add_root boolean := false;
   v_hull_lo integer := null;
   v_hull_hi integer := null;
   v_found integer := 0;
@@ -269,8 +273,66 @@ begin
     end;
     v_hull_lo := least(v_m[2]::int, v_m[3]::int);
     v_hull_hi := greatest(v_m[2]::int, v_m[3]::int);
-  elsif upper(btrim(v_target)) in ('FRC','DDG','CVN','LPD','NSC','T-AKE','T-AO','LCS','LHA','LHD','LSD','WMEC','WLB','WLM','WPB','OPC','LCC') then
-    v_plat_code := upper(btrim(v_target));
+  elsif not v_has_digit then
+    -- Detect one platform code among cleaned tokens. Digits identify a
+    -- specific hull or part and are handled by the other matching tiers.
+    v_i := 1;
+    while v_i <= v_word_count loop
+      v_plat_candidate := null;
+      if v_words[v_i] = 't' and coalesce(v_words[v_i + 1], '') in ('ake', 'ao') then
+        v_plat_candidate := 'T-' || upper(v_words[v_i + 1]);
+        v_i := v_i + 1;
+      elsif upper(v_words[v_i]) in ('FRC','DDG','CVN','LPD','NSC','LCS','LHA','LHD','LSD','WMEC','WLB','WLM','WPB','OPC','LCC') then
+        v_plat_candidate := upper(v_words[v_i]);
+      end if;
+
+      if v_plat_candidate is not null then
+        if not (v_plat_candidate = any(v_plat_found)) then
+          v_plat_found := array_append(v_plat_found, v_plat_candidate);
+        end if;
+      else
+        v_plat_rest := array_append(v_plat_rest, v_words[v_i]);
+      end if;
+      v_i := v_i + 1;
+    end loop;
+
+    if cardinality(v_plat_found) = 1 then
+      v_plat_code := v_plat_found[1];
+
+      -- Preserve searches that also give the full name or alias of a
+      -- specific vessel, without the platform's own class or program.
+      if cardinality(v_plat_rest) > 0 then
+        if exists (
+          select 1
+          from (
+            select v.id, lower(btrim(regexp_replace(v.name, '[^a-zA-Z0-9]+', ' ', 'g'))) as label
+            from vessels.vessel v
+            where v.level = 'vessel' and v.merged_into is null
+              and lower(v.name) like '%' || v_plat_rest[1] || '%'
+            union all
+            select a.vessel_id, a.alias_norm
+            from vessels.vessel_alias a
+            where a.alias_norm in (array_to_string(v_plat_rest, ' '), v_clean)
+            union all
+            select ae.vessel_id, ae.alias_norm
+            from vessels.vessel_alias_extra ae
+            where ae.review_state <> 'rejected'
+              and ae.alias_norm in (array_to_string(v_plat_rest, ' '), v_clean)
+          ) named
+          join vessels.vessel nv on nv.id = named.id
+          where nv.level = 'vessel' and nv.merged_into is null
+            and named.label in (array_to_string(v_plat_rest, ' '), v_clean)
+            and not exists (
+              select 1 from vessels.platform_map root
+              where root.platform_code = v_plat_code and root.platform_id = nv.id
+            )
+        ) then
+          v_plat_code := null;
+        else
+          v_plat_add_root := true;
+        end if;
+      end if;
+    end if;
   end if;
 
   -- Build simple AND tsquery for direct keyword search
@@ -621,6 +683,26 @@ begin
         and (oa.org_norm = v_clean or oa.canonical_org = v_clean)
     ),
 
+    -- A platform code with extra plain words still returns its own class
+    -- or program row as an exact match.
+    c_platform_root as (
+      select
+        v.id as vessel_id,
+        'exact'::text as match_tier,
+        'name_exact'::text as match_kind,
+        'Matched on vessel name: ' || v.name as matched_on,
+        v.name as original_value,
+        955::numeric as base_score,
+        false as is_suggestion
+      from vessels.vessel v
+      where v_plat_add_root
+        and v.merged_into is null
+        and v.id in (
+          select pm.platform_id from vessels.platform_map pm
+          where pm.platform_code = v_plat_code
+        )
+    ),
+
     all_cands as (
       select * from c_ref_exact
       union all select * from c_name_alias_exact
@@ -631,6 +713,7 @@ begin
       union all select * from c_keyword_prefix
       union all select * from c_prefix
       union all select * from c_org
+      union all select * from c_platform_root
     ),
 
     -- Adjust platform members before choosing the best candidate per vessel.
