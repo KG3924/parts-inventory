@@ -152,6 +152,14 @@ begin
      or not exists (select 1 from vessels.ves4_part_variants('ZZ8899-2025-AB12') where variant_kind = 'full') then
     raise exception 'FAIL embedded date fragment emitted a derived variant';
   end if;
+  -- Part numbers that only superficially resemble dates must keep their keys.
+  if not exists (select 1 from vessels.ves4_part_variants('12-30-1234') where variant_kind = 'full' and variant_key = '12301234')
+     or not exists (select 1 from vessels.ves4_part_variants('12-30-1234') where variant_kind = 'segment' and variant_key = '301234')
+     or not exists (select 1 from vessels.ves4_part_variants('IM-1234-5.67') where variant_kind = 'full' and variant_key = 'IM1234567')
+     or not exists (select 1 from vessels.ves4_part_variants('IM-1234-5.67') where variant_kind = 'no_prefix' and variant_key = '1234567')
+     or exists (select 1 from vessels.ves4_part_variants('30/12/2025')) then
+    raise exception 'FAIL date filter removed a real part number or kept a real date';
+  end if;
   raise notice 'PASS date-shaped tokens emit no part variants';
 
   if exists (select 1 from vessels.ves4_part_variants('ZZPART-987654-AB-12') where variant_kind = 'segment' and variant_key = 'AB12')

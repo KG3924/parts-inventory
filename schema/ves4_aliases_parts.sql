@@ -359,7 +359,7 @@ declare
   v_seg_raw text;
   v_date_tail text;
   v_date_lead text;
-  v_date constant text := '([0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4})';
+  v_date constant text := '((19|20)[0-9]{2}[-/.](0?[1-9]|1[0-2])[-/.](0?[1-9]|[12][0-9]|3[01])|((0?[1-9]|1[0-2])[-/.](0?[1-9]|[12][0-9]|3[01])|(0?[1-9]|[12][0-9]|3[01])[-/.](0?[1-9]|1[0-2]))[-/.](19|20)[0-9]{2})';
 begin
   -- Normalize Unicode dashes before locating or splitting part-number segments.
   v_in := translate(
@@ -597,7 +597,8 @@ begin
     where alias_norm <> ''
     order by vessel_id, alias_norm, source_kind,
       case confidence when 'high' then 1 when 'medium' then 2 else 3 end,
-      length(alias) desc
+      length(alias) desc,
+      alias
   ),
   upserted as (
     insert into vessels.vessel_alias_extra (
