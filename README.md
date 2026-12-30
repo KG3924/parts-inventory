@@ -342,3 +342,37 @@ unset PGURI
 - For future CHECK constraint changes on populated tables, add the replacement constraint with `NOT VALID`, commit, and run `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate transaction to avoid holding the exclusive lock during validation.
 - `vessels.part_reference` has `service_role` SELECT, INSERT, UPDATE, and DELETE grants. V3 does not change archive permissions; run archive extraction as the database owner.
 - Rolling back V3 with `vessels.allow_drop_v3 = 'yes'` also deletes staff rows that use V3 reference types or source kinds, drops all `vessels.part_reference` rows including staff rows, and removes `part_code` values. Export first.
+
+## Vessels V4 run steps
+
+1. After QA Sentinel review, Kyle merges the PR. Merging does not run SQL or load data.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones.
+3. **[Approval] Kyle runs `schema/ves4_aliases_parts.sql` himself.** In the Supabase SQL editor, paste the entire file **as-is**, including its `begin;`, `commit;`, and trailing after-check SELECT, and run it.
+   - **Optional alternative:** Chief of Staff may run it through `apply_migration` only with **Kyle's own direct approval**. `apply_migration` wraps the file in its own transaction, so first strip the outer `begin;` and `commit;` and the trailing after-check SELECT.
+4. **[Approval] Load the V4 derived-alias and org-alias extract and build the V4 indexes.** Copy `v4_alias_extra.csv` and `v4_org_alias.csv` to the Mac, outside the repo (e.g., `~/vessels-v4-extract/`). In bash or zsh on the Mac, from the repo:
+   ```bash
+   node scripts/vessels-v4-load.mjs --dir ~/vessels-v4-extract --out ~/vessels-v4-run --label "Vessels V4 aliases and parts"
+   read -s PGURI
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f ~/vessels-v4-run/load_psql.sql
+   unset PGURI
+   ```
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   - If a `\copy` fails, clean up only the failed staged batch and start again:
+     ```sql
+     delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
+     ```
+5. Run the V4 data after-check in the Supabase SQL editor. Never re-run `schema/ves1_vessels.sql` after V3/V4.
+
+### Vessels V4 data after-check
+
+```sql
+select jsonb_pretty(jsonb_build_object(
+  'part_index', (select count(*) from vessels.part_index),
+  'vessel_alias_extra', (select count(*) from vessels.vessel_alias_extra),
+  'platform_map', (select count(*) from vessels.platform_map),
+  'search_term', (select count(*) from vessels.search_term),
+  'org_alias', (select count(*) from vessels.org_alias),
+  'platform_map_orphans', (select count(*) from vessels.platform_map pm left join vessels.vessel p on p.id = pm.platform_id left join vessels.vessel v on v.id = pm.vessel_id where p.id is null or v.id is null or pm.platform_id = pm.vessel_id),
+  'batches', (select jsonb_agg(jsonb_build_object('id', id, 'label', source_label, 'status', status) order by started_at) from vessels.import_batch)
+));
+```

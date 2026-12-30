@@ -19,3 +19,8 @@ vessels-v2-out/
 vessels-v3-run/
 vessels-v3-extract/
 vessels-v3-out/
+
+# Vessels V4 extractor & loader output folders (contain extracted customer aliases; never commit)
+vessels-v4-run/
+vessels-v4-extract/
+vessels-v4-out/
