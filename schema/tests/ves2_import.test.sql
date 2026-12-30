@@ -227,6 +227,79 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- 3b. Confidence updates on reload; staff-edited vessels keep their edits
+--     through a reload and survive a batch rollback with their children.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  b3 uuid := '44444444-0000-4000-8000-000000000001';
+  r jsonb;
+  v_edit uuid;
+  v_other uuid;
+  eq_before integer;
+begin
+  insert into vessels.import_batch (id, source_label, status) values (b3, 'ZZ V2 test batch 3', 'staged');
+  insert into vessels.stg_vessels_summary (batch_id, row_no, vessel_id, vessel_name, level, confidence)
+  values
+    (b3, 1, 'ZZ-C-01', 'ZZ Confidence Boat', 'vessel', 'low'),
+    (b3, 2, 'ZZ-C-02', 'ZZ Staff Edited Boat', 'vessel', 'medium');
+  insert into vessels.stg_equipment (batch_id, row_no, source_file, vessel_id, brand_manufacturer, model_or_part_no, doc_type, source_doc, source)
+  values (b3, 1, 'vessel_equipment.csv', 'ZZ-C-02', 'ZZ Brand', 'ZZ-PART-1', 'quote', 'ZZ/Quotes/ZZ-C2.pdf', 'SharePoint');
+
+  perform vessels.ves2_apply_batch(b3);
+  if (select confidence from vessels.vessel where vessel_key = 'ZZ-C-01') <> 'low' then
+    raise exception 'FAIL initial confidence not loaded';
+  end if;
+
+  -- confidence changes in staging: apply must update it
+  update vessels.stg_vessels_summary set confidence = 'high' where batch_id = b3 and vessel_id = 'ZZ-C-01';
+  r := vessels.ves2_apply_batch(b3);
+  if (select confidence from vessels.vessel where vessel_key = 'ZZ-C-01') <> 'high' then
+    raise exception 'FAIL changed confidence was not updated';
+  end if;
+  if (r -> 'changes' ->> 'vessels_changed')::int <> 1 then
+    raise exception 'FAIL confidence change should report vessels_changed 1: %', r -> 'changes';
+  end if;
+  r := vessels.ves2_apply_batch(b3);
+  if (r -> 'changes' ->> 'vessels_changed')::int <> 0 then
+    raise exception 'FAIL re-apply after confidence change reported vessels_changed %', r -> 'changes' ->> 'vessels_changed';
+  end if;
+  raise notice 'PASS changed confidence is updated, and the next re-apply reports vessels_changed 0';
+
+  -- staff edits a vessel: renames it and marks it not a vessel
+  select id into v_edit from vessels.vessel where vessel_key = 'ZZ-C-02';
+  select id into v_other from vessels.vessel where vessel_key = 'ZZ-C-01';
+  update vessels.vessel
+     set name = 'ZZ Staff Chosen Name', is_dropped = true, level = 'non_vessel', staff_edited_at = now()
+   where id = v_edit;
+  select count(*) into eq_before from vessels.equipment where vessel_id = v_edit;
+
+  update vessels.stg_vessels_summary set vessel_name = 'ZZ Import Name Again', confidence = 'low' where batch_id = b3 and vessel_id = 'ZZ-C-02';
+  r := vessels.ves2_apply_batch(b3);
+  if (select name from vessels.vessel where id = v_edit) <> 'ZZ Staff Chosen Name'
+     or not (select is_dropped from vessels.vessel where id = v_edit)
+     or (select level from vessels.vessel where id = v_edit) <> 'non_vessel' then
+    raise exception 'FAIL reload overwrote a staff-edited vessel';
+  end if;
+  if (r -> 'changes' ->> 'vessels_changed')::int <> 0 then
+    raise exception 'FAIL reload of staff-edited vessel reported a change';
+  end if;
+  raise notice 'PASS staff-edited vessel kept its name and not-a-vessel mark through a reload';
+
+  r := vessels.ves2_rollback_batch(b3);
+  if not exists (select 1 from vessels.vessel where id = v_edit and name = 'ZZ Staff Chosen Name' and is_dropped) then
+    raise exception 'FAIL batch rollback deleted or changed a staff-edited vessel';
+  end if;
+  if (select count(*) from vessels.equipment where vessel_id = v_edit) <> eq_before or eq_before = 0 then
+    raise exception 'FAIL batch rollback removed children of a staff-edited vessel';
+  end if;
+  if exists (select 1 from vessels.vessel where id = v_other) then
+    raise exception 'FAIL batch rollback kept an unedited batch vessel';
+  end if;
+  raise notice 'PASS batch rollback kept the staff-edited vessel and its children';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- 4. V2 schema rollback removes V2 functions and is safe to re-run
 -- ---------------------------------------------------------------------------
 \i schema/ves2_import_rollback.sql

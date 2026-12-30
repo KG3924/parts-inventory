@@ -110,3 +110,39 @@ test("generateSqlBundle writes outside repo and refuses writing inside repo", ()
     fs.rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("loader refuses a field containing a line that is exactly backslash-dot", () => {
+  const dir = makeZzCsvDir();
+  try {
+    const f = path.join(dir, "vessel_drawings.csv");
+    fs.appendFileSync(f, 'ZZ-V-1,ZZ-2,"ZZ title\n\\.\nmore",2025-01-01,In-Mar Systems - Documents/Drawings/ZZ-2.dwg,yes\n');
+    const res = loadAndValidate(dir);
+    assert.ok(res.errors.some((e) => e.includes("vessel_drawings.csv") && e.includes("exactly \\.")), JSON.stringify(res.errors));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("generated load_psql.sql and apply file analyze staging tables, and apply sets a 5 minute timeout", () => {
+  const dir = makeZzCsvDir();
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "vessels-v2-out-"));
+  try {
+    const res = generateSqlBundle({ dirPath: dir, outDir: out, label: "ZZ test" });
+    const driver = fs.readFileSync(path.join(out, "load_psql.sql"), "utf8");
+    const applyName = res.filesWritten.find((n) => n.endsWith("_validate_and_apply.sql"));
+    const apply = fs.readFileSync(path.join(out, applyName), "utf8");
+    const analyze = "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log;";
+    const lines = driver.split("\n");
+    const commitIdx = lines.lastIndexOf("commit;");
+    assert.equal(lines[commitIdx + 1].startsWith("--"), true);
+    assert.equal(lines[commitIdx + 2], analyze);
+    assert.ok(apply.startsWith("-- Vessels V2 final step"));
+    assert.ok(apply.includes(analyze));
+    assert.ok(apply.indexOf(analyze) < apply.indexOf("begin;"));
+    assert.ok(apply.includes("set local statement_timeout = '5min';"));
+    assert.ok(apply.indexOf("begin;") < apply.indexOf("set local statement_timeout"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});

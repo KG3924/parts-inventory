@@ -9,3 +9,8 @@ supabase/functions/node_modules
 dist
 
 count-seed*.json
+
+# Vessels V2 loader output folders (staged SQL holds customer data; never commit)
+vessels-v2-run/
+vessels-v2-sql/
+vessels-v2-out/

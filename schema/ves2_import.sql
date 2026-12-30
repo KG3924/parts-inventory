@@ -23,6 +23,12 @@ begin;
 -- ---------------------------------------------------------------------------
 alter table vessels.document add column if not exists source_key text;
 
+-- Set by any staff edit path that changes a vessel row. While it is set, the
+-- V2 import leaves that vessel's row alone and batch rollback keeps it.
+alter table vessels.vessel add column if not exists staff_edited_at timestamptz;
+comment on column vessels.vessel.staff_edited_at is
+  'Set by any staff edit path that changes this vessel. While not null, the V2 import does not overwrite the vessel and batch rollback keeps it with its children.';
+
 alter table vessels.stg_vessels_summary add column if not exists level_note text;
 alter table vessels.stg_vessels_summary add column if not exists shared_doc_rows text;
 
@@ -115,7 +121,7 @@ $$;
 
 -- ---------------------------------------------------------------------------
 -- Validate a staged batch. Returns aggregate counts only (no names or paths).
--- Marks the batch 'rejected' and raises on any mismatch or bad key.
+-- Raises on any mismatch or bad key. Nothing is written when it raises.
 -- ---------------------------------------------------------------------------
 create or replace function vessels.ves2_validate_batch(
   p_batch_id uuid,
@@ -377,11 +383,8 @@ begin
   end if;
 
   if array_length(v_errors, 1) is not null then
-    update vessels.import_batch
-       set status = 'rejected',
-           finished_at = now(),
-           row_counts = v_report || jsonb_build_object('errors', to_jsonb(v_errors))
-     where id = p_batch_id;
+    -- No status write here: the raise below rolls back everything in this
+    -- transaction, so a 'rejected' status could never be kept.
     raise exception 'Vessels V2 validation failed for batch %: %', p_batch_id, array_to_string(v_errors, '; ');
   end if;
 
@@ -500,9 +503,11 @@ begin
           documents_with_contents = excluded.documents_with_contents,
           drawing_files = excluded.drawing_files,
           email_threads = excluded.email_threads,
+          confidence = excluded.confidence,
           batch_id = p_batch_id,
           updated_at = now()
-      where (
+      where vessels.vessel.staff_edited_at is null
+        and (
         vessels.vessel.name, vessels.vessel.level, vessels.vessel.is_dropped,
         vessels.vessel.is_active, vessels.vessel.hull_no, vessels.vessel.class_type,
         vessels.vessel.builder_shipyard, vessels.vessel.doc_backed, vessels.vessel.confidence,
@@ -597,7 +602,7 @@ begin
       select btrim(vessel_id) from vessels.stg_dropped_entries where batch_id = p_batch_id
     )
   ),
-  desired as (
+  desired as materialized (
     select v.id as vessel_id, vessels.ves2_norm_alias(r.alias) as alias_norm, r.alias_kind
     from (
       select btrim(vessel_id) as vk, btrim(vessel_name) as alias, 'name'::text as alias_kind from vessels.stg_vessels_summary where batch_id = p_batch_id
@@ -1112,36 +1117,56 @@ begin
     raise exception 'Import batch % not found', p_batch_id;
   end if;
 
-  delete from vessels.vessel_key_redirect where batch_id = p_batch_id;
+  -- Vessels staff edited (staff_edited_at set) are kept, with their children.
+  delete from vessels.vessel_key_redirect r
+  where r.batch_id = p_batch_id
+    and not exists (select 1 from vessels.vessel v where v.id = r.vessel_id and v.staff_edited_at is not null);
   get diagnostics v_redirs = row_count;
 
-  delete from vessels.possible_duplicate where batch_id = p_batch_id and decision is null;
+  delete from vessels.possible_duplicate d
+  where d.batch_id = p_batch_id and d.decision is null
+    and not exists (select 1 from vessels.vessel v where v.id in (d.vessel_id_a, d.vessel_id_b) and v.staff_edited_at is not null);
   get diagnostics v_dups = row_count;
 
-  delete from vessels.vessel_contact where batch_id = p_batch_id;
+  delete from vessels.vessel_contact c
+  where c.batch_id = p_batch_id
+    and not exists (select 1 from vessels.vessel v where v.id = c.vessel_id and v.staff_edited_at is not null);
   get diagnostics v_contacts = row_count;
 
-  delete from vessels.vessel_org where batch_id = p_batch_id;
+  delete from vessels.vessel_org o
+  where o.batch_id = p_batch_id
+    and not exists (select 1 from vessels.vessel v where v.id = o.vessel_id and v.staff_edited_at is not null);
   get diagnostics v_orgs = row_count;
 
-  delete from vessels.equipment where batch_id = p_batch_id;
+  delete from vessels.equipment e
+  where e.batch_id = p_batch_id
+    and not exists (select 1 from vessels.vessel v where v.id = e.vessel_id and v.staff_edited_at is not null);
   get diagnostics v_eq = row_count;
 
-  delete from vessels.vessel_alias where batch_id = p_batch_id and origin = 'import';
+  delete from vessels.vessel_alias a
+  where a.batch_id = p_batch_id and a.origin = 'import'
+    and not exists (select 1 from vessels.vessel v where v.id = a.vessel_id and v.staff_edited_at is not null);
   get diagnostics v_aliases = row_count;
 
   delete from vessels.document d
   where d.batch_id = p_batch_id
     and not exists (select 1 from vessels.equipment e where e.document_id = d.id)
-    and not exists (select 1 from vessels.vessel_ref r where r.source_document_id = d.id and r.origin = 'staff');
+    and not exists (select 1 from vessels.vessel_ref r where r.source_document_id = d.id and r.origin = 'staff')
+    and not exists (
+      select 1 from vessels.vessel_document vd
+      join vessels.vessel v on v.id = vd.vessel_id
+      where vd.document_id = d.id and v.staff_edited_at is not null
+    );
   get diagnostics v_docs = row_count;
 
-  -- Do not delete a vessel if staff have attached an alias, ref, or duplicate decision.
+  -- Do not delete a vessel if staff edited it (staff_edited_at set) or staff
+-- have attached an alias, ref, or duplicate decision.
   with protected as (
     select vessel_id as id from vessels.vessel_alias where origin = 'staff'
     union select vessel_id from vessels.vessel_ref where origin = 'staff' and vessel_id is not null
     union select vessel_id_a from vessels.possible_duplicate where decision is not null
     union select vessel_id_b from vessels.possible_duplicate where decision is not null
+    union select id from vessels.vessel where staff_edited_at is not null
   )
   select count(*) into v_vessels_kept
   from vessels.vessel v
@@ -1152,6 +1177,7 @@ begin
     union select vessel_id from vessels.vessel_ref where origin = 'staff' and vessel_id is not null
     union select vessel_id_a from vessels.possible_duplicate where decision is not null
     union select vessel_id_b from vessels.possible_duplicate where decision is not null
+    union select id from vessels.vessel where staff_edited_at is not null
   )
   delete from vessels.vessel v
   where v.batch_id = p_batch_id and v.id not in (select id from protected);

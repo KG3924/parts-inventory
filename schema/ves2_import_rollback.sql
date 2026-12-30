@@ -1,5 +1,6 @@
 -- =============================================================================
--- VESSELS V2 rollback - removes the functions and constraints added by
+-- VESSELS V2 rollback - removes the functions, constraints, and the
+-- vessels.vessel.staff_edited_at column added by
 -- schema/ves2_import.sql. Safe to re-run.
 --
 -- Leaves V1 tables and any existing rows untouched. To undo the rows loaded
@@ -23,6 +24,9 @@ begin
   end if;
   if to_regclass('vessels.document') is not null then
     alter table vessels.document drop constraint if exists document_source_key_unique;
+  end if;
+  if to_regclass('vessels.vessel') is not null then
+    alter table vessels.vessel drop column if exists staff_edited_at;
   end if;
 end $$;
 

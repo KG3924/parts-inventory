@@ -306,6 +306,17 @@ export function loadAndValidate(dirPath) {
       errors.push(spec.filename + " missing columns: " + missingCols.join(", "));
     }
     loaded[spec.key] = parsed.records;
+    // psql treats a line that is exactly \. as the end of COPY data, so a
+    // field holding that line would cut the \copy short. Refuse it.
+    let dotLines = 0;
+    for (const rec of parsed.records) {
+      for (const v of Object.values(rec)) {
+        if (String(v).split(/\r\n|\r|\n/).some((ln) => ln === "\\.")) dotLines++;
+      }
+    }
+    if (dotLines > 0) {
+      errors.push(spec.filename + " has " + dotLines + " field(s) containing a line that is exactly \\. ; psql \\copy would stop there. Fix the CSV before loading.");
+    }
   }
 
   const vs = loaded.vessels_summary || [];
@@ -411,6 +422,9 @@ export function loadAndValidate(dirPath) {
   return { fileHashes, counts, loaded, errors };
 }
 
+const ANALYZE_STAGING =
+  "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log;";
+
 export function isInsideRepo(targetDir, repoRoot = REPO_ROOT) {
   const rel = path.relative(path.resolve(repoRoot), path.resolve(targetDir));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -508,7 +522,9 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
   const applyName = String(fileSeq).padStart(2, "0") + "_validate_and_apply.sql";
   const applySql = [
     "-- Vessels V2 final step: validate counts and apply batch in one transaction.",
+    ANALYZE_STAGING,
     "begin;",
+    "set local statement_timeout = '5min';",
     "select vessels.ves2_apply_batch(" + sqlLit(id) + "::uuid, " + sqlLit(expectedJson) + "::jsonb);",
     "commit;",
     "",
@@ -517,6 +533,8 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
   filesWritten.push(applyName);
 
   psqlCopyLines.push("commit;");
+  psqlCopyLines.push("-- Fresh staging tables have no statistics; analyze so the apply plans well.");
+  psqlCopyLines.push(ANALYZE_STAGING);
   psqlCopyLines.push("\\i " + path.join(outDir, applyName));
   psqlCopyLines.push("");
   fs.writeFileSync(path.join(outDir, "load_psql.sql"), psqlCopyLines.join("\n"), "utf8");
