@@ -665,3 +665,11 @@ unset PGURI
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
      ```
 5. Run the V4 data after-check in the Supabase SQL editor. Never re-run `schema/ves1_vessels.sql` after V3/V4.
+
+## Vessels V5 — Manual staff search RPC (schema/ves5_search.sql)
+
+- Adds `public.vessel_search(p_q text, p_limit integer default 20)` (`SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, `EXECUTE` revoked from `PUBLIC`, `anon`, and `service_role`, granted only to `authenticated`, with an explicit `public.profiles` staff check inside so non-staff get 0 rows).
+- Caps input at 100 characters (longer input returns `no_match`), folds common Latin accents in typed input, returns keyword prefixes of 3 or more letters as suggestions, and marks platform members as suggestions for bare platform codes.
+- Implements the 4 match tiers (`exact`, `same_base_part`, `did_you_mean`, `no_match`), typed patterns (`"X FOR Y"`, `"vessel: Y"`), end-customer boost within the same tier, strict 100%-word-coverage Damerau-Levenshtein + `pg_trgm` fuzzy suggestions, platform caveats, and LIKE escaping.
+- Rollback: `schema/ves5_search_rollback.sql` (drops `public.vessel_search(text, integer)`; safe to re-run; touches no V1–V4 data).
+- Local ZZ-only SQL tests: `schema/tests/ves5_search.test.sql` (refuses without `ves.local_test = yes`).
