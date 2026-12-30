@@ -8,6 +8,12 @@
 -- raw_quote, nsn_crossref, or part_code set). Export first. Then, in the same
 -- session, run  set vessels.allow_drop_v3 = 'yes';  and run this file again.
 --
+-- WARNING: with vessels.allow_drop_v3 = 'yes', this rollback also deletes
+-- staff rows in vessels.vessel_ref that use V3 reference types or source kinds.
+-- It drops vessels.part_reference, including its staff rows, and drops the
+-- part_code column, including part codes on remaining staff rows.
+-- Batch rollback (ves3_rollback_batch) preserves staff rows.
+--
 -- To undo the rows loaded by a specific V3 batch first, run:
 --   select vessels.ves3_rollback_batch('<batch-uuid>');
 -- =============================================================================

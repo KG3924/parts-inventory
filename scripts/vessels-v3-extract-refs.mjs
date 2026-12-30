@@ -9,6 +9,7 @@
 //   node scripts/vessels-v3-extract-refs.mjs --dir /path/to/vessels --out /tmp/vessels-v3-extract
 
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -209,7 +210,11 @@ export async function extractReferenceCsv({ dirPath, outDir, repoRoot = REPO_ROO
       const vid = (r.vessel_id || "").trim();
       const subj = (r.subject || "").trim();
       const comp = inferCompanyFromPath(p);
-      const skey = p ? "" : "outlook:" + (r.mailbox || "").trim() + "|" + (r.last_date || r.first_date || "").trim() + "|" + subj;
+      // Match V2's vessels.document.source_key for Outlook-only emails.
+      const pgTrim = (v) => String(v ?? "").replace(/^ +| +$/g, "");
+      const skey = p ? "" : "outlook:" + createHash("md5")
+        .update([r.mailbox, r.last_date, r.first_date, r.subject, r.vessel_id].map(pgTrim).join("|"), "utf8")
+        .digest("hex");
       extractRefsFromText({ text: subj + " " + p, pathStr: p, sourceKind: "email_subject", company: comp, vesselId: vid, vesselHint: "", sourceKey: skey, defaultPart: "", emit });
       for (const m of subj.matchAll(RE_PO_TEXT)) {
         const v = safeId(m[1]);

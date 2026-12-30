@@ -2,12 +2,15 @@
 -- VESSELS V3 - Reference index (additive migration on top of V1 + V2).
 --
 -- Do NOT edit schema/ves1_vessels.sql or schema/ves2_import.sql.
--- Note: if schema/ves1_vessels.sql is ever re-run later, it recreates V1's
--- narrower vessel_ref CHECK constraints, so re-run this file afterward.
+-- Never re-run schema/ves1_vessels.sql after V3. It recreates V1's narrower
+-- vessel_ref CHECK constraints and resets V1 permissions.
 --
--- Run once in the Supabase SQL editor (or via apply_migration with the outer
--- begin;/commit; and trailing after-check SELECT stripped), only after QA
--- passes this PR and Kyle approves this exact step. Safe to re-run.
+-- Future CHECK changes on populated tables: add the new constraint NOT VALID,
+-- commit, then VALIDATE CONSTRAINT in a separate transaction. Validating in
+-- the same transaction would keep the original table lock until commit.
+--
+-- Default: Kyle runs this file himself, as-is, in the Supabase SQL editor,
+-- only after QA passes this PR and Kyle approves this exact step. Safe to re-run.
 --
 -- No records and no customer data in this file.
 --
@@ -48,9 +51,21 @@ alter table vessels.vessel_ref add constraint vessel_ref_source_known check (
   )
 );
 
+do $$
+begin
+  if exists (
+    select 1 from pg_catalog.pg_indexes
+    where schemaname = 'vessels'
+      and indexname = 'vessel_ref_import_hash_unique'
+      and indexdef not like '%origin%'
+  ) then
+    drop index vessels.vessel_ref_import_hash_unique;
+  end if;
+end $$;
+
 create unique index if not exists vessel_ref_import_hash_unique
   on vessels.vessel_ref (ref_hash)
-  where ref_hash is not null;
+  where ref_hash is not null and origin = 'import';
 
 -- ---------------------------------------------------------------------------
 -- 2. vessels.part_reference (NSN/NIIN-to-part pairs, including vessel-less)
@@ -101,6 +116,7 @@ create unique index if not exists part_reference_unique
 alter table vessels.part_reference enable row level security;
 revoke all on vessels.part_reference from public, anon, authenticated;
 grant select on vessels.part_reference to authenticated;
+grant select, insert, update, delete on vessels.part_reference to service_role;
 
 drop policy if exists "staff read part_reference" on vessels.part_reference;
 create policy "staff read part_reference" on vessels.part_reference
@@ -110,6 +126,7 @@ create policy "staff read part_reference" on vessels.part_reference
 -- Staging table stays locked down (no authenticated/anon grant)
 alter table vessels.stg_reference_extract enable row level security;
 revoke all on vessels.stg_reference_extract from public, anon, authenticated;
+grant select, insert, update, delete on vessels.stg_reference_extract, vessels.vessel_ref to service_role;
 
 -- ---------------------------------------------------------------------------
 -- 3. Prefix indexes (btree text_pattern_ops)
@@ -483,7 +500,11 @@ begin
       vessel_id, ref_type, company, ref_value, ref_norm, ref_base,
       source_kind, source_document_id, confidence, 'import', part_code, ref_hash, p_batch_id
     from dedup_refs
-    on conflict (ref_hash) where ref_hash is not null do update
+    where not exists (
+      select 1 from vessels.vessel_ref staff
+      where staff.ref_hash = dedup_refs.ref_hash and staff.origin <> 'import'
+    )
+    on conflict (ref_hash) where ref_hash is not null and origin = 'import' do update
       set ref_value = excluded.ref_value,
           ref_base = excluded.ref_base,
           confidence = excluded.confidence,
@@ -606,18 +627,38 @@ begin
   values (v_batch_id, 'Archive V3 reference extract', 'staged')
   on conflict (id) do nothing;
 
-  with doc_vessel as (
-    select document_id, min(vessel_id::text)::uuid as vessel_id
+  with doc_vessel as materialized (
+    select dv.document_id, min(dv.vessel_id::text)::uuid as vessel_id
     from (
-      select document_id, vessel_id from vessels.vessel_document
+      select vd.document_id, vd.vessel_id
+      from vessels.vessel_document vd
+      join vessels.document d on d.id = vd.document_id
+      where d.doc_kind = 'archive_record'
       union
-      select document_id, vessel_id from vessels.equipment where document_id is not null
+      select e.document_id, e.vessel_id
+      from vessels.equipment e
+      join vessels.document d on d.id = e.document_id
+      where d.doc_kind = 'archive_record'
     ) dv
-    group by document_id
-    having count(distinct vessel_id) = 1
+    group by dv.document_id
+    having min(dv.vessel_id::text) = max(dv.vessel_id::text)
   ),
-  arch_docs as (
-    select d.id as doc_id, d.path, dv.vessel_id
+  arch_docs as materialized (
+    -- V2 stores: InMar Logs - In-Mar Systems/Solutions quote/invoice <number>.
+    -- Keep accepting the earlier synthetic fixture format as well.
+    select d.id as doc_id,
+           case
+             when starts_with(d.path, 'InMar Logs - In-Mar Systems quote ')
+               then 'InMar Logs Systems Quote ' || substr(d.path, length('InMar Logs - In-Mar Systems quote ') + 1)
+             when starts_with(d.path, 'InMar Logs - In-Mar Solutions quote ')
+               then 'InMar Logs Solutions Quote ' || substr(d.path, length('InMar Logs - In-Mar Solutions quote ') + 1)
+             when starts_with(d.path, 'InMar Logs - In-Mar Systems invoice ')
+               then 'InMar Logs Systems Invoice ' || substr(d.path, length('InMar Logs - In-Mar Systems invoice ') + 1)
+             when starts_with(d.path, 'InMar Logs - In-Mar Solutions invoice ')
+               then 'InMar Logs Solutions Invoice ' || substr(d.path, length('InMar Logs - In-Mar Solutions invoice ') + 1)
+             else d.path
+           end as path,
+           dv.vessel_id
     from vessels.document d
     left join doc_vessel dv on dv.document_id = d.id
     where d.doc_kind = 'archive_record' and d.path is not null
@@ -727,7 +768,11 @@ begin
       vessel_id, ref_type, company, ref_value, ref_norm, ref_base,
       source_kind, source_document_id, 'high', 'import', part_code, ref_hash, v_batch_id
     from dedup
-    on conflict (ref_hash) where ref_hash is not null do update
+    where not exists (
+      select 1 from vessels.vessel_ref staff
+      where staff.ref_hash = dedup.ref_hash and staff.origin <> 'import'
+    )
+    on conflict (ref_hash) where ref_hash is not null and origin = 'import' do update
       set ref_value = excluded.ref_value,
           ref_base = excluded.ref_base,
           part_code = excluded.part_code,

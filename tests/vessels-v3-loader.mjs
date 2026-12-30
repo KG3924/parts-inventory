@@ -97,3 +97,47 @@ test("V3 loader refuses backslash-dot line, writes owner check + analyze + timeo
     fs.rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("V3 extractor uses V2's md5 key for Outlook-only emails and omits raw subjects", async () => {
+  const { createHash } = await import("node:crypto");
+  const { parseCsv } = await import("../scripts/vessels-v2-load.mjs");
+  const inDir = makeZzExtractInput();
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "vessels-v3-ext-"));
+  try {
+    const subject = "ZZ confidential subject FFS Order No:A105024-3 PO 88992";
+    fs.appendFileSync(
+      path.join(inDir, "vessel_emails.csv"),
+      "ZZ-V-1," + subject + ",2026-12-01,2026-12-02,,ZZ-mailbox,ZZ Co,1\n" +
+      ",ZZ another private subject FFS Order No:A105024-4,2026-12-03,,,,ZZ Co,1\n"
+    );
+    const res = await extractReferenceCsv({ dirPath: inDir, outDir });
+    const csv = fs.readFileSync(res.outPath, "utf8");
+    const { records } = parseCsv(csv);
+    const key = (fields) => "outlook:" + createHash("md5").update(fields.join("|"), "utf8").digest("hex");
+    const expected = key(["ZZ-mailbox", "2026-12-02", "2026-12-01", subject, "ZZ-V-1"]);
+    const expectedBlank = key(["", "", "2026-12-03", "ZZ another private subject FFS Order No:A105024-4", ""]);
+    const outlook = records.filter((r) => r.source_key);
+    assert.ok(outlook.some((r) => r.ref_value === "A105024-3" && r.source_key === expected));
+    assert.ok(outlook.some((r) => r.ref_value === "A105024-4" && r.source_key === expectedBlank));
+    for (const r of outlook) assert.match(r.source_key, /^outlook:[a-f0-9]{32}$/);
+    for (const secret of [subject, "ZZ confidential subject", "ZZ another private subject", "ZZ-mailbox"]) {
+      assert.equal(csv.includes(secret), false);
+    }
+    const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "vessels-v3-bundle-"));
+    try {
+      generateRefSqlBundle({ filePath: res.outPath, outDir: bundleDir, label: "ZZ Outlook test" });
+      for (const entry of fs.readdirSync(bundleDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const name = path.join(entry.parentPath, entry.name);
+        const content = fs.readFileSync(path.resolve(bundleDir, name), "utf8");
+        assert.equal(content.includes("ZZ confidential subject"), false);
+        assert.equal(content.includes("ZZ another private subject"), false);
+      }
+    } finally {
+      fs.rmSync(bundleDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(inDir, { recursive: true, force: true });
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
