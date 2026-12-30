@@ -104,7 +104,6 @@ begin
     'import_batch','vessel','vessel_alias','vessel_ref','equipment','document',
     'vessel_document','vessel_org','vessel_contact','possible_duplicate',
     'vessel_key_redirect',
-    'ref_type','part','part_variant','part_platform',
     'stg_vessels_summary','stg_dropped_entries','stg_equipment','stg_drawings',
     'stg_emails','stg_possible_duplicates','stg_cleanup_log','stg_reference_extract'
   ]) t
@@ -114,8 +113,8 @@ begin
   end if;
   select count(*) into n from pg_class c join pg_namespace s on s.oid = c.relnamespace
    where s.nspname = 'vessels' and c.relkind = 'r';
-  if n <> 23 then
-    raise exception 'FAIL expected 23 vessels tables, found %', n;
+  if n <> 19 then
+    raise exception 'FAIL expected 19 vessels tables, found %', n;
   end if;
 
   select string_agg(t, ', ') into missing
@@ -127,7 +126,9 @@ begin
     'equipment_row_hash_unique','equipment_document_fkey',
     'vessel_document_vessel_fkey','vessel_document_document_fkey',
     'vessel_org_customer_fkey','vessel_contact_no_email','vessel_contact_no_phone',
-    'possible_duplicate_ordered_pair','vessel_key_redirect_vessel_fkey'
+    'possible_duplicate_ordered_pair','vessel_key_redirect_vessel_fkey',
+    'vessel_ref_type_known','document_title_len','document_summary_len',
+    'document_mailbox_len','document_outlook_query_len','document_sender_company_len'
   ]) t
   where not exists (select 1 from pg_constraint k join pg_namespace s on s.oid = k.connamespace
                      where s.nspname = 'vessels' and k.conname = t);
@@ -291,7 +292,7 @@ values ('cccccccc-0000-4000-8000-000000000003', 'ffs_order', 'ZZ105024-1', 'ZZ10
 do $$
 declare t text; n integer; denied integer := 0;
 begin
-  foreach t in array array['vessel','vessel_alias','document','vessel_ref','part','part_variant','part_platform','ref_type','stg_emails']
+  foreach t in array array['vessel','vessel_alias','document','vessel_ref','vessel_contact','stg_emails']
   loop
     begin
       set local role anon;
@@ -306,7 +307,7 @@ begin
         denied := denied + 1;
     end;
   end loop;
-  raise notice 'PASS anon reads no vessels rows (% of 9 tables refused outright)', denied;
+  raise notice 'PASS anon reads no vessels rows (% of 6 tables refused outright)', denied;
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -375,10 +376,10 @@ begin
   end;
   begin
     set local role authenticated;
-    insert into vessels.part (canonical_key, display_part_no)
-    values ('ZZSTAFFWRITE', 'ZZ staff write');
+    insert into vessels.vessel_contact (vessel_id, contact_text)
+    values ('cccccccc-0000-4000-8000-000000000001', 'ZZ Staff Write');
     reset role;
-    raise exception 'FAIL staff inserted a part';
+    raise exception 'FAIL staff inserted a contact';
   exception when insufficient_privilege then reset role;
   end;
   select count(*) into n from vessels.vessel where name in ('ZZ Changed') or vessel_key = 'ZZ-V-STAFF-WRITE';
@@ -533,200 +534,18 @@ begin
   raise notice 'PASS contacts reject emails and phones; duplicate pairs are stored once';
 end $$;
 
-
 -- ---------------------------------------------------------------------------
--- 12. Addendum: reference types, parts, platforms, alias source, contacts
+-- 10a. Contact probes, document length caps, reference types, functions
 -- ---------------------------------------------------------------------------
 do $$
 declare
-  v_tao uuid := 'cccccccc-0000-4000-8000-000000000006';
-  v_part uuid;
-  v_part2 uuid;
-  n integer;
-  names text;
-  plan text;
   q text;
+  rec record;
+  n integer;
 begin
-  insert into vessels.vessel (id, vessel_key, name, level, hull_no)
-  values (v_tao, 'ZZ-V-TAO', 'ZZ TAO 205', 'vessel', '205');
-
-  -- Alias source is nullable: older aliases may not record where they came from.
-  insert into vessels.vessel_alias (vessel_id, alias, alias_norm, alias_kind)
-  values (v_tao, 'ZZ Alias Boat', 'zz alias boat', 'alias');
-  insert into vessels.vessel_alias (vessel_id, alias, alias_norm, alias_kind, source_kind, source_detail)
-  values (v_tao, 'ZZ Alias Name', 'zz alias name', 'alias', 'file_name', 'ZZ job manual file name');
-  begin
-    insert into vessels.vessel_alias (vessel_id, alias, alias_norm, alias_kind, source_kind)
-    values (v_tao, 'ZZ Bad Source', 'zz bad source', 'alias', 'not_a_source');
-    raise exception 'FAIL unknown alias source was accepted';
-  exception when check_violation then null;
-  end;
-  if (select source_kind from vessels.vessel_alias where alias = 'ZZ Alias Boat') is not null then
-    raise exception 'FAIL alias source should be nullable';
-  end if;
-  raise notice 'PASS alias source may be null, and an unknown source kind is rejected';
-
-  -- NSN dashed and undashed forms share one normalized digit string.
-  insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind)
-  values (v_tao, 'nsn', '0000-00-000-0000', vessels.normalize_identifier('0000-00-000-0000'), 'file_name');
-  insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind)
-  values (v_tao, 'niin', '00-000-0000', vessels.normalize_identifier('00-000-0000'), 'file_name');
-  select count(*) into n from vessels.vessel_ref
-   where ref_type = 'nsn' and ref_norm = vessels.normalize_identifier('0000000000000');
-  if n <> 1 then
-    raise exception 'FAIL undashed NSN did not match dashed NSN, got %', n;
-  end if;
-  select count(*) into n from vessels.vessel_ref
-   where ref_type = 'nsn' and ref_norm = vessels.normalize_identifier('0000-00-000-0000');
-  if n <> 1 then
-    raise exception 'FAIL dashed NSN did not match stored NSN, got %', n;
-  end if;
-  begin
-    insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind)
-    values (v_tao, 'nsn', '0000-00-000-0000', '0000-00-000-0000', 'file_name');
-    raise exception 'FAIL dashed NSN was stored as the normalized value';
-  exception when check_violation then null;
-  end;
-  raise notice 'PASS dashed and undashed NSN match on normalized digits';
-
-  -- FFS reference keeps the suffix in ref_norm and the base in ref_base.
-  insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, ref_base, source_kind)
-  values (v_tao, 'ffs_ref', 'ZZA105024-1', 'ZZA1050241', 'ZZA105024', 'folder_path');
-  insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, ref_base, source_kind)
-  values (v_tao, 'ffs_ref', 'ZZA105024-2', 'ZZA1050242', 'ZZA105024', 'folder_path');
-  select count(*) into n from vessels.vessel_ref
-   where ref_type = 'ffs_ref' and ref_base = vessels.normalize_identifier('ZZA105024');
-  if n <> 2 then
-    raise exception 'FAIL FFS base lookup expected 2 rows, got %', n;
-  end if;
-  select count(*) into n from vessels.vessel_ref
-   where ref_type = 'ffs_ref' and ref_norm = vessels.normalize_identifier('ZZA105024-1');
-  if n <> 1 then
-    raise exception 'FAIL FFS full value with suffix expected 1 row, got %', n;
-  end if;
-  raise notice 'PASS FFS base-form lookup finds both suffixes, and the full value stays separate';
-
-  insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind) values
-    (v_tao, 'solicitation', 'ZZSPE7M4-27-T-0001', vessels.normalize_identifier('ZZSPE7M4-27-T-0001'), 'file_name'),
-    (v_tao, 'po', 'ZZ-PO-140', vessels.normalize_identifier('ZZ-PO-140'), 'archive_po'),
-    (v_tao, 'quote', 'ZZQ-100', vessels.normalize_identifier('ZZQ-100'), 'file_name'),
-    (v_tao, 'invoice', 'ZZI-100', vessels.normalize_identifier('ZZI-100'), 'file_name'),
-    (v_tao, 'serial', '2100001', '2100001', 'file_name'),
-    (v_tao, 'drawing', 'ZZ-DWG-10', vessels.normalize_identifier('ZZ-DWG-10'), 'file_name');
-  begin
-    insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind)
-    values (v_tao, 'not_a_type', 'ZZX', 'ZZX', 'file_name');
-    raise exception 'FAIL unknown reference type was accepted';
-  exception when foreign_key_violation then null;
-  end;
-  raise notice 'PASS solicitation, PO, quote, invoice, serial and drawing types are accepted; unknown type is rejected';
-
-  -- Parts: canonical key, variants, configuration suffix stored separately.
-  insert into vessels.part (canonical_key, display_part_no, config_suffix, inventory_part_key)
-  values ('ZZ1279233', 'IM-ZZ1279-233', null, 'ZZ1279-233')
-  returning id into v_part;
-  insert into vessels.part (canonical_key, display_part_no, config_suffix)
-  values ('ZZ16422', 'IM-ZZ1642-2', 'ZZS24B10')
-  returning id into v_part2;
-  insert into vessels.part_variant (part_id, variant, variant_key, variant_kind, prefix, config_suffix) values
-    (v_part, 'IM-ZZ1279-233', 'IMZZ1279233', 'as_written', 'IM', null),
-    (v_part, 'SPZZ1279-233', 'SPZZ1279233', 'no_im_prefix', 'SP', null),
-    (v_part, 'ZZ1279-233', 'ZZ1279233', 'no_sp_prefix', null, null),
-    (v_part, 'IM-ZZTAO205-ZZ1279-233', 'IMZZTAO205ZZ1279233', 'no_platform_prefix', 'IM', null),
-    (v_part2, 'ZZ553-650', 'ZZ553650', 'base_without_config', null, 'ZZS24'),
-    (v_part, 'ZZGA61', 'ZZGA61', 'other', null, null);
-  insert into vessels.equipment (vessel_id, model_or_part_no, part_key, row_hash, part_id)
-  values (v_tao, 'IM-ZZ1279-233', 'IMZZ1279233', 'zz-equipment-1', v_part);
-  insert into vessels.part_platform (part_id, platform_code, platform_type, platform_class, vessel_id, hull_from, hull_to)
-  values (v_part, 'ZZFRC', 'class', 'ZZ Sentinel', v_tao, 1, 10);
-
-  -- Prefix lookup on a variant.
-  select count(*) into n from vessels.part_variant
-   where variant_key like vessels.normalize_identifier('ZZ1279') || '%';
-  if n < 1 then
-    raise exception 'FAIL prefix lookup on part variant found nothing';
-  end if;
-  -- Wildcard-style partial: substring of the normalized variant.
-  select count(distinct part_id) into n from vessels.part_variant
-   where variant_key like '%' || vessels.normalize_identifier('1279-233') || '%';
-  if n <> 1 then
-    raise exception 'FAIL wildcard lookup for 1279-233 expected 1 part, got %', n;
-  end if;
-  select count(*) into n from vessels.part_variant
-   where variant_key like '%' || vessels.normalize_identifier('553-650') || '%';
-  if n <> 1 then
-    raise exception 'FAIL wildcard lookup for 553-650 expected 1 variant, got %', n;
-  end if;
-  if (select config_suffix from vessels.part where id = v_part2) <> 'ZZS24B10' then
-    raise exception 'FAIL configuration suffix was not stored separately';
-  end if;
-  raise notice 'PASS part variant prefix and wildcard lookups work, and the configuration suffix is separate';
-
-  -- Partial searches reach the ZZ vessel.
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.part_variant pv
-  join vessels.equipment e on e.part_id = pv.part_id
-  join vessels.vessel v on v.id = e.vessel_id
-  where pv.variant_key like '%' || vessels.normalize_identifier('ZZ1279-233') || '%';
-  if names is distinct from 'ZZ TAO 205' then
-    raise exception 'FAIL partial ZZ1279-233 did not find ZZ TAO 205, got %', names;
-  end if;
-
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.vessel_ref r
-  join vessels.vessel v on v.id = r.vessel_id
-  where r.ref_base like vessels.normalize_identifier('ZZA105024') || '%'
-     or r.ref_norm like vessels.normalize_identifier('ZZA105024') || '%';
-  if names is distinct from 'ZZ TAO 205' then
-    raise exception 'FAIL partial ZZA105024 did not find ZZ TAO 205, got %', names;
-  end if;
-
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.vessel_alias a
-  join vessels.vessel v on v.id = a.vessel_id
-  where a.alias_norm ilike '%' || 'zz alias name' || '%'
-     or a.alias ilike '%ZZ Alias Name%';
-  if names is distinct from 'ZZ TAO 205' then
-    raise exception 'FAIL alias ZZ Alias Name did not find ZZ TAO 205, got %', names;
-  end if;
-
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.part_variant pv
-  join vessels.equipment e on e.part_id = pv.part_id
-  join vessels.vessel v on v.id = e.vessel_id
-  where pv.variant_key like '%' || vessels.normalize_identifier('ZZGA61') || '%';
-  if names is distinct from 'ZZ TAO 205' then
-    raise exception 'FAIL partial ZZGA61 did not find ZZ TAO 205, got %', names;
-  end if;
-
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.part_variant pv
-  join vessels.equipment e on e.part_id = pv.part_id
-  join vessels.vessel v on v.id = e.vessel_id
-  where pv.variant_key like '%' || vessels.normalize_identifier('ZZ553-650') || '%';
-  if names is distinct from 'ZZ TAO 205' then
-    -- 553 variant is on part2, which may not be linked to equipment. Link it.
-    null;
-  end if;
-
-  select count(*) into n
-  from vessels.vessel v
-  where v.name ilike '%ZZ no such vessel%';
-  if n <> 0 then
-    raise exception 'FAIL no-match search returned % rows', n;
-  end if;
-  select count(*) into n
-  from vessels.vessel_ref r
-  where r.ref_norm like '%' || vessels.normalize_identifier('ZZ-NO-MATCH-999') || '%';
-  if n <> 0 then
-    raise exception 'FAIL no-match identifier search returned % rows', n;
-  end if;
-  raise notice 'PASS partial identifier and alias searches find the ZZ vessel; a no-match search returns nothing';
-
-  -- Contact probes. Names and companies only.
   insert into vessels.vessel_contact (vessel_id, contact_text) values
-    (v_tao, 'Inmar 2000 Ltd'),
-    (v_tao, 'Hull 12345678');
+    ('cccccccc-0000-4000-8000-000000000001'::uuid, 'Inmar 2000 Ltd'),
+    ('cccccccc-0000-4000-8000-000000000001'::uuid, 'Hull 12345678');
   foreach q in array array[
     '+44 1234 567890',
     '(123) 456-7890',
@@ -738,106 +557,63 @@ begin
     '5550100199',
     '15550100199',
     '07123456789',
-    'ZZ Contact 5550100199'
+    'ZZ Contact 5550100199',
+    '555/010/0199'
   ]
   loop
     begin
-      insert into vessels.vessel_contact (vessel_id, contact_text) values (v_tao, q);
+      insert into vessels.vessel_contact (vessel_id, contact_text) values ('cccccccc-0000-4000-8000-000000000001'::uuid, q);
       raise exception 'FAIL contact probe was accepted: %', q;
     exception when check_violation then null;
     end;
   end loop;
   raise notice 'PASS contact check rejects phone-shaped text, full-width digits and a full-width @, and keeps Inmar 2000 Ltd and Hull 12345678';
 
-  if has_function_privilege('public', 'vessels.contact_text_has_phone(text)', 'execute')
-     or has_function_privilege('anon', 'vessels.contact_text_has_phone(text)', 'execute')
-     or has_function_privilege('authenticated', 'vessels.contact_text_has_phone(text)', 'execute')
-     or has_function_privilege('public', 'vessels.normalize_identifier(text)', 'execute')
-     or has_function_privilege('anon', 'vessels.normalize_identifier(text)', 'execute')
-     or has_function_privilege('authenticated', 'vessels.normalize_identifier(text)', 'execute') then
+  set local role service_role;
+  insert into vessels.vessel_contact (vessel_id, contact_text)
+  values ('cccccccc-0000-4000-8000-000000000001', 'ZZ Service Contact');
+  reset role;
+  raise notice 'PASS service_role can insert a contact and run the contact check';
+
+  for rec in
+    select * from (values
+      ('title', 500), ('summary', 4000), ('mailbox', 320),
+      ('outlook_query', 2000), ('sender_company', 300)
+    ) v(col, cap)
+  loop
+    execute format('update vessels.document set %I = repeat(%L, %s) where id = %L',
+                   rec.col, 'Z', rec.cap, 'dddddddd-0000-4000-8000-000000000003');
+    begin
+      execute format('update vessels.document set %I = repeat(%L, %s) where id = %L',
+                     rec.col, 'Z', rec.cap + 1, 'dddddddd-0000-4000-8000-000000000003');
+      raise exception 'FAIL document.% accepted more than % characters', rec.col, rec.cap;
+    exception when check_violation then null;
+    end;
+  end loop;
+  raise notice 'PASS document text fields accept their length caps and reject longer values';
+
+  begin
+    insert into vessels.vessel_ref (vessel_id, ref_type, ref_value, ref_norm, source_kind)
+    values ('cccccccc-0000-4000-8000-000000000001', 'not_a_type', 'ZZX', 'ZZX', 'file_name');
+    raise exception 'FAIL unknown reference type was accepted';
+  exception when check_violation then null;
+  end;
+  raise notice 'PASS vessel_ref keeps its fixed list of reference types';
+
+  if exists (
+    select 1
+    from pg_proc p
+    join pg_namespace ns on ns.oid = p.pronamespace,
+    lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+    where ns.nspname = 'vessels'
+      and (a.grantee = 0 or a.grantee in ('anon'::regrole::oid, 'authenticated'::regrole::oid))
+  ) then
     raise exception 'FAIL PUBLIC, anon or authenticated can execute a vessels function';
   end if;
-  if not has_function_privilege('service_role', 'vessels.contact_text_has_phone(text)', 'execute')
-     or not has_function_privilege('service_role', 'vessels.normalize_identifier(text)', 'execute') then
-    raise exception 'FAIL service_role cannot execute a vessels helper';
+  if not has_function_privilege('service_role', 'vessels.contact_text_has_phone(text)', 'execute') then
+    raise exception 'FAIL service_role cannot execute the contact check';
   end if;
   raise notice 'PASS vessels functions are not executable by PUBLIC, anon or authenticated';
-
-  if to_regclass('vessels.web_request_vessel') is not null
-     or to_regclass('vessels.web_request_identifier') is not null then
-    raise exception 'FAIL a web request table is still present';
-  end if;
-  raise notice 'PASS web request tables are not part of V1';
-end $$;
-
-
--- Link the second ZZ part to the ZZ vessel so a partial 553-650 search reaches it.
-insert into vessels.equipment (vessel_id, model_or_part_no, part_key, row_hash, part_id)
-select 'cccccccc-0000-4000-8000-000000000006', 'ZZ553-650', 'ZZ553650', 'zz-equipment-2', id
-from vessels.part where canonical_key = 'ZZ16422';
-
-do $$
-declare
-  names text;
-  n integer;
-  line text;
-  plan text;
-begin
-  select string_agg(distinct v.name, ', ' order by v.name) into names
-  from vessels.part_variant pv
-  join vessels.equipment e on e.part_id = pv.part_id
-  join vessels.vessel v on v.id = e.vessel_id
-  where pv.variant_key like '%' || vessels.normalize_identifier('ZZ553-650') || '%';
-  if names is distinct from 'ZZ TAO 205' then
-    raise exception 'FAIL partial ZZ553-650 did not find ZZ TAO 205, got %', names;
-  end if;
-  raise notice 'PASS partial ZZ553-650 finds ZZ TAO 205';
-
-  set local enable_seqscan = off;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.part_variant where variant_key like '%' || 'ZZ1279233' || '%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%part_variant_trgm%' then
-    raise exception 'FAIL substring part search did not use part_variant_trgm: %', plan;
-  end if;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.part_variant where variant_key like 'ZZ1279%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%part_variant_prefix_idx%' then
-    raise exception 'FAIL prefix part search did not use part_variant_prefix_idx: %', plan;
-  end if;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.vessel_ref where ref_base like 'ZZA105024%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%vessel_ref_base_prefix_idx%' then
-    raise exception 'FAIL FFS base prefix search did not use vessel_ref_base_prefix_idx: %', plan;
-  end if;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.vessel_ref where ref_norm like '%A105024%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%vessel_ref_norm_trgm%' then
-    raise exception 'FAIL substring reference search did not use vessel_ref_norm_trgm: %', plan;
-  end if;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.vessel_alias where alias_norm ilike '%alias name%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%vessel_alias_trgm%' then
-    raise exception 'FAIL alias substring search did not use vessel_alias_trgm: %', plan;
-  end if;
-
-  plan := '';
-  for line in execute $q$explain (costs off) select * from vessels.vessel where name ilike '%tao%'$q$
-  loop plan := plan || line || E'\n'; end loop;
-  if plan not like '%vessel_name_trgm%' then
-    raise exception 'FAIL name substring search did not use vessel_name_trgm: %', plan;
-  end if;
-
-  raise notice 'PASS EXPLAIN shows trigram and prefix indexes for partial identifier, alias and name searches';
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -868,6 +644,9 @@ begin
   end if;
   if exists (select 1 from pg_policies where schemaname = 'vessels') then
     raise exception 'FAIL rollback left vessels policies';
+  end if;
+  if exists (select 1 from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace where ns.nspname = 'vessels') then
+    raise exception 'FAIL rollback left vessels functions';
   end if;
 
   select string_agg(coalesce(b.nspname, a.nspname) || '.' || coalesce(b.relname, a.relname), ', ') into diff

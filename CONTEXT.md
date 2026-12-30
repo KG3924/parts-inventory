@@ -116,29 +116,22 @@ If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`
 
 ### Vessels data model (V1, schema only)
 
-`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box: staff type a keyword or partial value, and the schema stores normalized identifiers and indexes so that value can find the vessel, project or program. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. Local tests: `schema/tests/ves1_vessels.test.sql`.
+`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. Local tests: `schema/tests/ves1_vessels.test.sql`.
 
 - `import_batch`: one row per manual import.
 - `vessel`: uuid `id` plus unique `vessel_key` from the source data. `level` is vessel, class, program, customer, or non_vessel. Dropped labels stay as rows with `is_dropped`, so their documents remain findable and are shown as not a vessel. `merged_into` points at the vessel a later rebuild merged it into.
-- `vessel_alias`: names, raw variants, aliases, former names. Trigram index on `alias_norm`, plus a prefix index. `source_kind` and `source_detail` record where an alias came from (file name, equipment record, Toby mailbox, manual, and similar). Both are optional, because an older alias may not record its source. When `source_kind` is present it must be a known kind.
-- `vessel_ref`: reference numbers, with type, company, normalized value and base value. Types live in `ref_type`, a lookup table, so a new type is one inserted row. The list keeps the original types and adds `nsn`, `niin`, `solicitation`, `ffs_ref`, `po` and `serial`. NSN and NIIN store digits only, so dashed and undashed forms match, and the raw value stays in `ref_value`. An FFS reference keeps the suffix in `ref_norm` and the base in `ref_base`. A reference points at a vessel, a document, a part, or a combination.
+- `vessel_alias`: names, raw variants, aliases, former names. Trigram index on `alias_norm`.
+- `vessel_ref`: reference numbers, with type, company, normalized value and base value. A reference points at a vessel, a document, or both.
 - `equipment`: equipment rows, unique by `row_hash`, trigram index on `part_key`.
-- `document`: SharePoint files and saved emails need a `path`. Outlook-only emails are `doc_kind = 'outlook_only'` with no path, plus date, sender company, subject in `title`, one-line `summary`, `mailbox`, and `outlook_query`. `web_url`, `sp_drive_id` and `sp_item_id` stay empty until known.
+- `document`: SharePoint files and saved emails need a `path`. Outlook-only emails are `doc_kind = 'outlook_only'` with no path, plus date, sender company, subject in `title`, one-line `summary`, `mailbox`, and `outlook_query`. `web_url`, `sp_drive_id` and `sp_item_id` stay empty until known. Length caps: title 500, summary 4000, mailbox 320, outlook_query 2000, sender_company 300 characters.
 - `vessel_document`: links documents to one or more vessels.
 - `vessel_org`: organizations named on records, optional link to `public.customers`.
-- `vessel_contact`: names and companies only. Checks run on the NFKC form, so full-width digits and a full-width @ count. They refuse an @, a plus followed by a digit, a parenthesized area code followed by a digit, 7 or more digits written in groups separated by spaces, dots or dashes, a standalone 7-digit number, and any unbroken run of 10 or more digits. `Inmar 2000 Ltd` and `Hull 12345678` still pass.
+- `vessel_contact`: names and companies only. Checks run on the NFKC form, so full-width digits and a full-width @ count. They refuse an @, a plus followed by a digit, a parenthesized area code followed by a digit, 7 or more digits written in groups separated by spaces, dots or dashes, a standalone 7-digit number, any unbroken run of 10 or more digits, and the original 3-3-4 digit phone pattern. `Inmar 2000 Ltd` and `Hull 12345678` still pass.
 - `possible_duplicate`: pairs for review, stored once with the smaller id first.
 - `vessel_key_redirect`: old vessel keys point at the current vessel.
-- `part`: canonical part key, display part number, and configuration suffix stored separately. `inventory_part_key` is the inventory part number as text, with no foreign key, so `public.inventory` is unchanged and a later part-number edit cannot break a vessels row.
-- `part_variant`: other written forms of a part, including forms without an IM- or SP prefix or a platform segment. Prefix and trigram indexes support prefix and wildcard lookups.
-- `part_platform`: maps a part to a platform code, platform type and class, with an optional vessel and hull range.
-- `ref_type`: lookup of reference types.
-
-Search indexes: normalized identifier columns strip dashes, spaces and dots and use uppercase, through `vessels.normalize_identifier`. They have pg_trgm GIN indexes for substring `ILIKE '%x%'` and `text_pattern_ops` btree indexes for prefix `LIKE 'x%'`. Names and aliases have trigram indexes. The search function itself is not in this PR.
-
 - `stg_*`: eight empty staging tables for the later import.
 
-Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`. Every function added to `vessels` later must carry its own `REVOKE EXECUTE ... FROM PUBLIC`.
+Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`. Every function added to `vessels` later must carry its own `REVOKE EXECUTE ... FROM PUBLIC`. Later add-only migrations add more reference types and prefix indexes (V3) and normalized parts, derived aliases and a platform map (V4).
 
 ### Phase 1 sales docs (additive — safe alongside inventory)
 

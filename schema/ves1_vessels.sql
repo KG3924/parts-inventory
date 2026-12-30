@@ -5,8 +5,7 @@
 -- Run once in the Supabase SQL editor, only after QA passes this PR and Kyle
 -- approves this exact step. Safe to re-run.
 --
--- No customer data in this file. Every table starts empty except ref_type,
--- which is filled with the list of reference types.
+-- No records and no customer data in this file. Every table is created empty.
 -- The prepared vessel data is loaded later, separately, outside the repo.
 --
 -- What it adds, in a new schema "vessels" kept apart from the shop tables:
@@ -22,10 +21,6 @@
 --   possible_duplicate    pairs for the duplicates review, information only
 --   vessel_key_redirect   old vessel keys -> current vessel
 --   stg_*                 empty staging tables for the import (V2)
---   ref_type              lookup of reference types (nsn, niin, solicitation, ...)
---   part                  canonical part keys, configuration suffix separate
---   part_variant          part-number variants (IM-, SP, platform prefixes)
---   part_platform         part-to-platform map (platform code, type, class)
 --
 -- Outlook-only emails are rows in vessels.document with doc_kind =
 -- 'outlook_only' and no path. Emails saved on SharePoint are doc_kind 'email'
@@ -273,19 +268,6 @@ create table if not exists vessels.stg_reference_extract (
 );
 
 -- ---------------------------------------------------------------------------
-
--- Normalized search form: NFKC, uppercase, and dashes, spaces and dots removed.
--- "1279-233" and "1279 233" both become "1279233".
-create or replace function vessels.normalize_identifier(raw text)
-returns text
-language sql
-immutable
-parallel safe
-set search_path = pg_catalog, pg_temp
-as $$
-  select upper(regexp_replace(normalize(coalesce(raw, ''), NFKC), '[-.[:space:]]', '', 'g'))
-$$;
-
 -- Phone-shaped text in a contact. Runs on the NFKC form.
 -- Rejects + followed by a digit, a (area code) followed by a digit,
 -- 7 or more digits written in groups separated by spaces, dots or dashes,
@@ -316,6 +298,10 @@ begin
     return true;
   end if;
   if x ~ '[0-9]{10,}' then
+    return true;
+  end if;
+  -- Keep the original V1 phone pattern, which also covers other separators.
+  if x ~ '[0-9]{3}[^0-9A-Za-z]?[0-9]{3}[^0-9A-Za-z]?[0-9]{4}' then
     return true;
   end if;
   for m in
@@ -431,7 +417,6 @@ begin
 
       ('vessel_contact', 'vessel_contact_present', $c$check (btrim(contact_text) <> '')$c$),
       -- Names and companies only: no email addresses, no phone numbers.
-      -- Checked on the NFKC form, so full-width digits and a full-width @ count.
       ('vessel_contact', 'vessel_contact_no_email',
         $c$check (normalize(contact_text, NFKC) !~ '@')$c$),
       ('vessel_contact', 'vessel_contact_no_phone',
@@ -512,187 +497,6 @@ create index if not exists vessel_contact_vessel_idx on vessels.vessel_contact (
 create index if not exists possible_duplicate_b_idx on vessels.possible_duplicate (vessel_id_b);
 create index if not exists vessel_key_redirect_vessel_idx on vessels.vessel_key_redirect (vessel_id);
 
-
-
--- ---------------------------------------------------------------------------
--- V1 addendum: reference types, part-number variants, platforms,
--- and alias sources, so later search work needs no further migration.
--- ---------------------------------------------------------------------------
-
--- Earlier drafts of this branch had web-request tables. They are not part of V1.
--- Drop them if a local re-run still has them. Safe when they were never created.
-drop table if exists vessels.web_request_identifier;
-drop table if exists vessels.web_request_vessel;
-alter table vessels.vessel_ref drop column if exists request_id;
-
--- Reference types live in a lookup table, so a new type is one inserted row.
-create table if not exists vessels.ref_type (
-  code text primary key,
-  label text not null,
-  normalize_as text not null default 'alnum',
-  description text
-);
-
-alter table vessels.vessel_alias add column if not exists source_kind text;
-alter table vessels.vessel_alias add column if not exists source_detail text;
-
-create table if not exists vessels.part (
-  id uuid primary key default gen_random_uuid(),
-  canonical_key text not null,
-  display_part_no text not null,
-  config_suffix text,
-  description text,
-  inventory_part_key text,
-  origin text not null default 'import',
-  batch_id uuid,
-  created_at timestamptz not null default now()
-);
-
-create table if not exists vessels.part_variant (
-  id uuid primary key default gen_random_uuid(),
-  part_id uuid not null,
-  variant text not null,
-  variant_key text not null,
-  variant_kind text not null,
-  prefix text,
-  config_suffix text,
-  source_kind text,
-  source_detail text,
-  batch_id uuid
-);
-
-create table if not exists vessels.part_platform (
-  id uuid primary key default gen_random_uuid(),
-  part_id uuid not null,
-  platform_code text not null,
-  platform_type text not null,
-  platform_class text,
-  vessel_id uuid,
-  hull_from integer,
-  hull_to integer,
-  confidence text not null default 'medium',
-  source_kind text,
-  source_detail text,
-  batch_id uuid
-);
-
-alter table vessels.equipment add column if not exists part_id uuid;
-
-alter table vessels.vessel_ref add column if not exists part_id uuid;
-
-insert into vessels.ref_type (code, label, normalize_as, description) values
-  ('quote', 'Quote number', 'alnum', 'Quote number. Store the company, because numbers repeat across companies.'),
-  ('invoice', 'Invoice number', 'alnum', 'Invoice number. Store the company.'),
-  ('po', 'Purchase order', 'alnum', 'Purchase order number.'),
-  ('customer_po', 'Customer PO', 'alnum', 'Customer PO number, kept from the original V1 list.'),
-  ('ffs_ref', 'FFS reference', 'alnum', 'FFS reference such as A105024-1. Keep the suffix in ref_norm and the base in ref_base.'),
-  ('ffs_order', 'FFS order', 'alnum', 'FFS order number, kept from the original V1 list.'),
-  ('vendor_order', 'Vendor order', 'alnum', 'Vendor order number.'),
-  ('solicitation', 'Solicitation / RFQ', 'alnum', 'Solicitation or RFQ number, such as SPE... or 70Z..., with or without dashes.'),
-  ('nsn', 'NSN', 'digits', 'National stock number. ref_norm is digits only, so dashed and undashed forms match.'),
-  ('niin', 'NIIN', 'digits', 'National item identification number, the last 9 digits of an NSN. ref_norm is digits only; keep leading zeros.'),
-  ('serial', 'Serial number', 'alnum', 'Equipment serial number, such as a 7-digit Wynn serial.'),
-  ('project', 'Project', 'alnum', 'Project number or name.'),
-  ('hull', 'Hull number', 'alnum', 'Hull number.'),
-  ('drawing', 'Drawing number', 'alnum', 'Drawing number.'),
-  ('part', 'Part number', 'alnum', 'Part number recorded as a reference.'),
-  ('other', 'Other reference', 'alnum', 'Any other reference number.')
-on conflict (code) do nothing;
-
-do $$
-declare
-  c record;
-begin
-  for c in
-    select * from (values
-      ('ref_type', 'ref_type_code_format', $c$check (code ~ '^[a-z][a-z0-9_]*$')$c$),
-      ('ref_type', 'ref_type_normalize_known', $c$check (normalize_as in ('alnum','digits'))$c$),
-
-      ('vessel_alias', 'vessel_alias_source_known',
-        $c$check (source_kind is null or source_kind in
-          ('vessel_name','raw_vessel_string','equipment_record','file_name','folder_path','email_subject',
-           'toby_mailbox','quote_reference','curated_list','manual'))$c$),
-
-      ('part', 'part_canonical_unique', $c$unique (canonical_key)$c$),
-      ('part', 'part_canonical_format', $c$check (canonical_key ~ '^[A-Z0-9]+$')$c$),
-      ('part', 'part_display_present', $c$check (btrim(display_part_no) <> '')$c$),
-      ('part', 'part_config_format', $c$check (config_suffix is null or config_suffix ~ '^[A-Z0-9]+$')$c$),
-      ('part', 'part_origin_known', $c$check (origin in ('import','staff'))$c$),
-      ('part', 'part_batch_fkey',
-        $c$foreign key (batch_id) references vessels.import_batch (id) on delete set null$c$),
-
-      ('part_variant', 'part_variant_unique', $c$unique (variant_key, part_id)$c$),
-      ('part_variant', 'part_variant_format', $c$check (variant_key ~ '^[A-Z0-9]+$' and btrim(variant) <> '')$c$),
-      ('part_variant', 'part_variant_kind_known',
-        $c$check (variant_kind in ('as_written','no_im_prefix','no_sp_prefix','no_platform_prefix','base_without_config','revision_stripped','wildcard_family','other'))$c$),
-      ('part_variant', 'part_variant_part_fkey',
-        $c$foreign key (part_id) references vessels.part (id) on delete cascade$c$),
-      ('part_variant', 'part_variant_batch_fkey',
-        $c$foreign key (batch_id) references vessels.import_batch (id) on delete set null$c$),
-
-      ('part_platform', 'part_platform_unique', $c$unique nulls not distinct (part_id, platform_code, vessel_id)$c$),
-      ('part_platform', 'part_platform_code_format', $c$check (platform_code ~ '^[A-Z0-9-]+$')$c$),
-      ('part_platform', 'part_platform_type_known',
-        $c$check (platform_type in ('class','program','hull','platform','other'))$c$),
-      ('part_platform', 'part_platform_hull_range',
-        $c$check (hull_from is null or hull_to is null or hull_from <= hull_to)$c$),
-      ('part_platform', 'part_platform_confidence_known', $c$check (confidence in ('high','medium','low'))$c$),
-      ('part_platform', 'part_platform_part_fkey',
-        $c$foreign key (part_id) references vessels.part (id) on delete cascade$c$),
-      ('part_platform', 'part_platform_vessel_fkey',
-        $c$foreign key (vessel_id) references vessels.vessel (id) on delete set null$c$),
-      ('part_platform', 'part_platform_batch_fkey',
-        $c$foreign key (batch_id) references vessels.import_batch (id) on delete set null$c$),
-
-      ('equipment', 'equipment_part_fkey',
-        $c$foreign key (part_id) references vessels.part (id) on delete set null$c$),
-
-      ('vessel_ref', 'vessel_ref_type_fkey',
-        $c$foreign key (ref_type) references vessels.ref_type (code) on update cascade$c$),
-      ('vessel_ref', 'vessel_ref_digits_normalized',
-        $c$check (ref_type not in ('nsn','niin') or ref_norm ~ '^[0-9]+$')$c$),
-      ('vessel_ref', 'vessel_ref_nsn_length',
-        $c$check (ref_type <> 'nsn' or length(ref_norm) = 13)$c$),
-      ('vessel_ref', 'vessel_ref_niin_length',
-        $c$check (ref_type <> 'niin' or length(ref_norm) = 9)$c$),
-      ('vessel_ref', 'vessel_ref_part_fkey',
-        $c$foreign key (part_id) references vessels.part (id) on delete set null$c$)
-    ) as v(tbl, name, def)
-  loop
-    execute format('alter table vessels.%I drop constraint if exists %I', c.tbl, c.name);
-    execute format('alter table vessels.%I add constraint %I %s', c.tbl, c.name, c.def);
-  end loop;
-end $$;
-
--- The old fixed list of reference types is replaced by the lookup table.
-alter table vessels.vessel_ref drop constraint if exists vessel_ref_type_known;
-
--- A reference may now point at a part as well as a vessel or a document.
-alter table vessels.vessel_ref drop constraint if exists vessel_ref_has_target;
-alter table vessels.vessel_ref add constraint vessel_ref_has_target
-  check (vessel_id is not null or source_document_id is not null or part_id is not null);
-
-alter table vessels.vessel_ref drop constraint if exists vessel_ref_source_known;
-alter table vessels.vessel_ref add constraint vessel_ref_source_known
-  check (source_kind in ('source_doc_path','email_subject','file_name','archive_po','folder_path','app',
-                         'raw_quote','nsn_crossref'));
-
-create index if not exists vessel_ref_type_norm_idx on vessels.vessel_ref (ref_type, ref_norm);
-create index if not exists vessel_ref_part_idx on vessels.vessel_ref (part_id);
-create index if not exists vessel_alias_source_idx on vessels.vessel_alias (source_kind);
-
-create index if not exists part_canonical_prefix_idx on vessels.part (canonical_key text_pattern_ops);
-create index if not exists part_canonical_trgm on vessels.part using gin (canonical_key extensions.gin_trgm_ops);
-create index if not exists part_inventory_key_idx on vessels.part (inventory_part_key);
-create index if not exists part_variant_prefix_idx on vessels.part_variant (variant_key text_pattern_ops);
-create index if not exists part_variant_trgm on vessels.part_variant using gin (variant_key extensions.gin_trgm_ops);
-create index if not exists part_variant_part_idx on vessels.part_variant (part_id);
-create index if not exists part_platform_code_idx on vessels.part_platform (platform_code);
-create index if not exists part_platform_vessel_idx on vessels.part_platform (vessel_id);
-create index if not exists equipment_part_id_idx on vessels.equipment (part_id);
-
-
-
 -- Length caps on free-text document fields. Generous, so real titles and summaries fit.
 do $$
 declare c record;
@@ -712,51 +516,15 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
-
--- Stored identifier keys must already be in the normalized search form.
-do $$
-declare c record;
-begin
-  for c in
-    select * from (values
-      ('vessel_ref', 'vessel_ref_norm_normalized',
-        $c$check (ref_norm = vessels.normalize_identifier(ref_norm) and ref_norm <> '')$c$),
-      ('vessel_ref', 'vessel_ref_base_normalized',
-        $c$check (ref_base is null or (ref_base = vessels.normalize_identifier(ref_base) and ref_base <> ''))$c$),
-      ('part', 'part_canonical_normalized',
-        $c$check (canonical_key = vessels.normalize_identifier(canonical_key))$c$),
-      ('part_variant', 'part_variant_normalized',
-        $c$check (variant_key = vessels.normalize_identifier(variant_key))$c$),
-      ('equipment', 'equipment_part_key_normalized',
-        $c$check (part_key is null or part_key = vessels.normalize_identifier(part_key))$c$)
-    ) as v(tbl, name, def)
-  loop
-    execute format('alter table vessels.%I drop constraint if exists %I', c.tbl, c.name);
-    execute format('alter table vessels.%I add constraint %I %s', c.tbl, c.name, c.def);
-  end loop;
-end $$;
-
-
--- Prefix search (LIKE 'abc%') and substring search (ILIKE '%abc%') on identifiers.
-create index if not exists vessel_ref_norm_prefix_idx on vessels.vessel_ref (ref_norm text_pattern_ops);
-create index if not exists vessel_ref_base_prefix_idx on vessels.vessel_ref (ref_base text_pattern_ops);
-create index if not exists vessel_ref_base_trgm on vessels.vessel_ref using gin (ref_base extensions.gin_trgm_ops);
-create index if not exists equipment_part_key_prefix_idx on vessels.equipment (part_key text_pattern_ops);
-create index if not exists vessel_alias_norm_prefix_idx on vessels.vessel_alias (alias_norm text_pattern_ops);
-create index if not exists vessel_name_prefix_idx on vessels.vessel (name text_pattern_ops);
-create index if not exists part_platform_code_prefix_idx on vessels.part_platform (platform_code text_pattern_ops);
-create index if not exists part_platform_code_trgm on vessels.part_platform using gin (platform_code extensions.gin_trgm_ops);
-
 -- Who may read: a signed-in staff member. Read only.
 -- ---------------------------------------------------------------------------
 revoke all on schema vessels from public, anon, authenticated;
 revoke all on all tables in schema vessels from public, anon, authenticated;
 revoke all on all sequences in schema vessels from public, anon, authenticated;
 revoke all on all functions in schema vessels from public, anon, authenticated;
-revoke execute on all functions in schema vessels from public;
+revoke execute on function vessels.contact_text_has_phone(text) from public, anon, authenticated;
 -- The contact check calls this function, and checks run as the writer.
 grant execute on function vessels.contact_text_has_phone(text) to service_role;
-grant execute on function vessels.normalize_identifier(text) to service_role;
 
 grant usage on schema vessels to authenticated, service_role;
 grant select on all tables in schema vessels to authenticated;
@@ -777,8 +545,7 @@ begin
     'vessel_document','vessel_org','vessel_contact','possible_duplicate',
     'vessel_key_redirect',
     'stg_vessels_summary','stg_dropped_entries','stg_equipment','stg_drawings',
-    'stg_emails','stg_possible_duplicates','stg_cleanup_log','stg_reference_extract',
-    'ref_type','part','part_variant','part_platform'
+    'stg_emails','stg_possible_duplicates','stg_cleanup_log','stg_reference_extract'
   ]
   loop
     execute format('alter table vessels.%I enable row level security', t);
@@ -792,7 +559,7 @@ notify pgrst, 'reload schema';
 
 commit;
 
--- Read-only after-check. Expect one row per vessels table (23), each with
+-- Read-only after-check. Expect one row per vessels table (19), each with
 -- rls_on = true, staff_read_policies = 1, write_policies = 0,
 -- anon_select = false, authenticated_select = true,
 -- authenticated_insert / update / delete = false.
