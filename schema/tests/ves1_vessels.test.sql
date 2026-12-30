@@ -436,7 +436,7 @@ begin
   select array_agg(distinct v.name order by v.name) into names
   from vessels.vessel_alias a
   join vessels.vessel v on v.id = a.vessel_id
-  where 'zz sark venture' operator(extensions.<%) a.alias_norm;
+  where 'zz test venture' operator(extensions.<%) a.alias_norm;
   reset role;
   if names is null or not ('ZZ Sea Venture' = any (names)) then
     raise exception 'FAIL misspelled search did not find ZZ Sea Venture, got %', names;
@@ -448,7 +448,7 @@ begin
   if names is null or not ('ZZ Sea Venture' = any (names)) then
     raise exception 'FAIL similarity search did not find ZZ Sea Venture, got %', names;
   end if;
-  raise notice 'PASS trigram search finds ZZ Sea Venture from "zz sark venture" and "ZZ Sea Ventrue"';
+  raise notice 'PASS trigram search finds ZZ Sea Venture from "zz test venture" and "ZZ Sea Ventrue"';
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -734,7 +734,11 @@ begin
     'zz＠example.test',
     '5550199',
     'ZZ Contact 5550199',
-    '555 0199'
+    '555 0199',
+    '5550100199',
+    '15550100199',
+    '07123456789',
+    'ZZ Contact 5550100199'
   ]
   loop
     begin

@@ -126,7 +126,7 @@ If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`
 - `document`: SharePoint files and saved emails need a `path`. Outlook-only emails are `doc_kind = 'outlook_only'` with no path, plus date, sender company, subject in `title`, one-line `summary`, `mailbox`, and `outlook_query`. `web_url`, `sp_drive_id` and `sp_item_id` stay empty until known.
 - `vessel_document`: links documents to one or more vessels.
 - `vessel_org`: organizations named on records, optional link to `public.customers`.
-- `vessel_contact`: names and companies only. Checks run on the NFKC form, so full-width digits and a full-width @ count. They refuse an @, a plus followed by a digit, a parenthesized area code followed by a digit, 7 or more digits written in groups separated by spaces, dots or dashes, and a standalone 7-digit number. `Inmar 2000 Ltd` and `Hull 12345678` still pass.
+- `vessel_contact`: names and companies only. Checks run on the NFKC form, so full-width digits and a full-width @ count. They refuse an @, a plus followed by a digit, a parenthesized area code followed by a digit, 7 or more digits written in groups separated by spaces, dots or dashes, a standalone 7-digit number, and any unbroken run of 10 or more digits. `Inmar 2000 Ltd` and `Hull 12345678` still pass.
 - `possible_duplicate`: pairs for review, stored once with the smaller id first.
 - `vessel_key_redirect`: old vessel keys point at the current vessel.
 - `part`: canonical part key, display part number, and configuration suffix stored separately. `inventory_part_key` is the inventory part number as text, with no foreign key, so `public.inventory` is unchanged and a later part-number edit cannot break a vessels row.
@@ -138,7 +138,7 @@ Search indexes: normalized identifier columns strip dashes, spaces and dots and 
 
 - `stg_*`: eight empty staging tables for the later import.
 
-Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`.
+Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`. Every function added to `vessels` later must carry its own `REVOKE EXECUTE ... FROM PUBLIC`.
 
 ### Phase 1 sales docs (additive — safe alongside inventory)
 

@@ -5,7 +5,8 @@
 -- Run once in the Supabase SQL editor, only after QA passes this PR and Kyle
 -- approves this exact step. Safe to re-run.
 --
--- No records and no customer data in this file. Every table is created empty.
+-- No customer data in this file. Every table starts empty except ref_type,
+-- which is filled with the list of reference types.
 -- The prepared vessel data is loaded later, separately, outside the repo.
 --
 -- What it adds, in a new schema "vessels" kept apart from the shop tables:
@@ -35,6 +36,11 @@
 -- Imports run as the SQL editor role or the service role.
 -- The "vessels" schema is NOT added to the API's exposed schemas. Later PRs
 -- reach it only through public functions.
+--
+-- Rule for later changes: every function added to the vessels schema must
+-- carry its own REVOKE EXECUTE ... FROM PUBLIC. PostgreSQL does not let a
+-- schema-specific default privilege remove the global grant of EXECUTE to
+-- PUBLIC on new functions. This file does not change global default privileges.
 --
 -- Rollback: schema/ves1_vessels_rollback.sql
 -- =============================================================================
@@ -283,8 +289,9 @@ $$;
 -- Phone-shaped text in a contact. Runs on the NFKC form.
 -- Rejects + followed by a digit, a (area code) followed by a digit,
 -- 7 or more digits written in groups separated by spaces, dots or dashes,
--- and a standalone 7-digit number. A single longer digit run, such as
--- Hull 12345678, and a short number such as Inmar 2000 Ltd, stay allowed.
+-- a standalone 7-digit number, and any unbroken run of 10 or more digits.
+-- An 8-digit run, such as Hull 12345678, and a short number such as
+-- Inmar 2000 Ltd, stay allowed.
 create or replace function vessels.contact_text_has_phone(raw text)
 returns boolean
 language plpgsql
@@ -306,6 +313,9 @@ begin
     return true;
   end if;
   if x ~ '(^|[^0-9])[0-9]{7}([^0-9]|$)' then
+    return true;
+  end if;
+  if x ~ '[0-9]{10,}' then
     return true;
   end if;
   for m in
