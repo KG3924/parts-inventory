@@ -376,3 +376,12 @@ select jsonb_pretty(jsonb_build_object(
   'batches', (select jsonb_agg(jsonb_build_object('id', id, 'label', source_label, 'status', status) order by started_at) from vessels.import_batch)
 ));
 ```
+
+## Vessels V5 run steps (search RPC)
+
+1. After QA Sentinel passes the PR, Kyle merges it. Merging does not run SQL.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones.
+3. **[Approval] Apply `schema/ves5_search.sql`.**
+   - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
+   - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
+4. Confirm the after-check returns 1 row: `vessel_search`, `prosecdef = false`, `anon_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
