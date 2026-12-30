@@ -35,6 +35,13 @@ function makeZzCsvDir() {
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
+    path.join(dir, "dropped_equipment.csv"),
+    [
+      "vessel_id,brand_manufacturer,product_family,equipment_family,brand_confidence,classification_signal,record_type,model_or_part_no,qty,doc_date,doc_type,evidence,confidence,shared_document_vessels,source_doc,source,classification_basis,counterpart_organization,raw_vessel_string,original_vessel_key",
+      "ZZ-D-1,FFS,Monitor,Firefighting,confirmed,part,quote,ZZ-MON-1,1,2024-05-01,quote,ZZ ev,medium,1,In-Mar Systems - Documents/Quotes/ZZ-D.pdf,SharePoint,part,ZZ Co,ZZ Generic,ZZ-D-1",
+    ].join("\n") + "\n"
+  );
+  fs.writeFileSync(
     path.join(dir, "vessel_drawings.csv"),
     [
       "vessel_id,drawing_no,title_from_filename,file_date,drawing_path,assigned",
@@ -170,5 +177,22 @@ test("generated files require the table owner and print the guarded failed-copy 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("V2 loader requires dropped_equipment.csv unless allowMissing includes dropped_equipment", () => {
+  const dir = makeZzCsvDir();
+  try {
+    fs.unlinkSync(path.join(dir, "dropped_equipment.csv"));
+    const failRes = loadAndValidate(dir);
+    assert.ok(
+      failRes.errors.some((e) => e.includes("dropped_equipment.csv") && e.includes("--allow-missing dropped_equipment")),
+      JSON.stringify(failRes.errors)
+    );
+    const okRes = loadAndValidate(dir, { allowMissing: ["dropped_equipment"] });
+    assert.deepEqual(okRes.errors, []);
+    assert.equal(okRes.counts.dropped_equipment, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -116,7 +116,7 @@ If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`
 
 ### Vessels data model (V1, schema only)
 
-`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
+`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
 
 - `import_batch`: one row per manual import.
 - `vessel`: uuid `id` plus unique `vessel_key` from the source data. `level` is vessel, class, program, customer, or non_vessel. Dropped labels stay as rows with `is_dropped`, so their documents remain findable and are shown as not a vessel. `merged_into` points at the vessel a later rebuild merged it into.
@@ -567,3 +567,73 @@ Do **not** add these unless the user asks. Do **not** alter `inmarinventory/`.
 - Merge does not run SQL or load CSVs. Run `schema/ves2_import.sql` once, then stage and apply a batch.
 - Run the generated load as the postgres role. On the Supabase Session pooler (port 5432) the user is `postgres.<project-ref>`: `postgres.tlxioipgywozonrgjvvs`. ANALYZE needs table ownership; run as service_role it only warns "skipping", and the apply can hang. The generated `load_psql.sql` and apply file refuse to run when `current_user` does not own the staging tables.
 - If a `\copy` fails, run `delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';` and start again. The status guard stops this from wiping batch_id on an applied batch.
+
+## Vessels V3 — Reference index (schema/ves3_refs.sql) & V2 loader fix
+
+- Add-only migration on top of V1 + V2 (`schema/ves3_refs.sql`, guarded rollback `schema/ves3_refs_rollback.sql`). Does not edit `ves1_vessels.sql` or `ves2_import.sql`. Never re-run `schema/ves1_vessels.sql` after V3.
+- Widens `vessels.vessel_ref`: adds `nsn`, `niin`, `solicitation`, `serial` to `ref_type`; adds `archive_serial`, `archive_drawing`, `raw_quote`, `nsn_crossref` to `source_kind`; adds optional `part_code` and `ref_hash`; adds `vessels.part_reference` (RLS + staff read, `SELECT` for `authenticated`; `stg_reference_extract` stays locked down with no `authenticated`/`anon` grants); adds btree `text_pattern_ops` prefix indexes on `vessel_ref.ref_norm`, `vessel_ref.ref_base`, `equipment.part_key`, `part_reference.ref_norm`, `part_reference.part_key`.
+- Normalization: NSN stored as 13 digits and NIIN as 9 digits (leading zeros kept, dashed/spaced/undashed all match); conflicting NSN/NIIN-to-part mappings marked `conflict = true`; FFS refs keep their suffix (`A105024-1`, `ref_base = A105024`); company stored (`L`/`S`).
+- Extractor (`scripts/vessels-v3-extract-refs.mjs`) writes only extracted identifiers (never raw quote text, contacts, or banking details) to `<out>/reference_extract.csv` outside the repo. Loader (`scripts/vessels-v3-load.mjs`) stages and applies via `load_psql.sql` as `postgres.tlxioipgywozonrgjvvs` (Session pooler port 5432), with table-owner guard, `ANALYZE`, `statement_timeout = 5min`, idempotent re-run, staff row preservation, and `vessels.ves3_rollback_batch(batch_id)`.
+- Separate in-database archive step: `begin; set local statement_timeout = '5min'; select vessels.ves3_extract_from_archive(); commit;` extracts PO, serial, and drawing refs from `archive.sys_quotes`, `archive.sol_quotes`, `archive.sys_invoices`, and `archive.sol_invoices` linked to `vessels.document` rows. Requires its own approval.
+- V2 loader fix (`scripts/vessels-v2-load.mjs`): `dropped_equipment.csv` is now required by default and fails with a clear error naming the file unless `--allow-missing dropped_equipment` is passed.
+- Local tests: `schema/tests/ves3_refs.test.sql` (requires `ves.local_test=yes`, throwaway PG only), `tests/vessels-v2-loader.mjs`, and `tests/vessels-v3-loader.mjs`.
+
+## Vessels V3 run steps
+
+1. After QA Sentinel review, Kyle merges the PR. Merging does not run SQL or load data.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones.
+3. **[Approval] Kyle runs `schema/ves3_refs.sql` himself.** In the Supabase SQL editor, paste the entire file **as-is**, including its `begin;`, `commit;`, and trailing after-check SELECT, and run it.
+   - **Optional alternative:** Chief of Staff may run it through `apply_migration` only with **Kyle's own direct approval**. `apply_migration` wraps the file in its own transaction, so first strip the outer `begin;` and `commit;` and the trailing after-check SELECT.
+4. **[Approval] Load the V3 reference extract.** Copy `reference_extract.csv` to the Mac, outside the repo. In bash or zsh on the Mac, from the repo:
+   ```bash
+   node scripts/vessels-v3-load.mjs --file ~/vessels-v3-extract/reference_extract.csv --out ~/vessels-v3-run --label "Vessels V3 reference extract"
+   read -s PGURI
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -v ON_ERROR_STOP=1 -f ~/vessels-v3-run/load_psql.sql
+   unset PGURI
+   ```
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   - If a `\copy` fails, clean up only the failed staged batch and start again:
+     ```sql
+     delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
+     ```
+5. Run the data after-check below before running the archive step, so the counts can be compared with the reference-extract counts.
+6. **[Approval — separate] Kyle runs the archive extraction** as the database owner in the Supabase SQL editor:
+   ```sql
+   begin;
+   set local statement_timeout = '5min';
+   select vessels.ves3_extract_from_archive();
+   commit;
+   ```
+   Save the returned `batch_id` for a possible batch rollback. For a rerun, call `vessels.ves3_extract_from_archive('<batch_id>'::uuid)` with that same ID inside the same transaction pattern.
+7. Run the data after-check again. Never re-run `schema/ves1_vessels.sql` after V3.
+
+### Vessels V3 data after-check
+
+```sql
+select jsonb_pretty(jsonb_build_object(
+  'vessel_ref_total', (select count(*) from vessels.vessel_ref),
+  'vessel_ref_by_type', (select jsonb_object_agg(ref_type, c) from (select ref_type, count(*) c from vessels.vessel_ref group by ref_type) t),
+  'vessel_ref_by_company', (select jsonb_object_agg(coalesce(company, 'none'), c) from (select company, count(*) c from vessels.vessel_ref group by 1) t),
+  'part_reference_total', (select count(*) from vessels.part_reference),
+  'part_reference_conflicts', (select count(*) from vessels.part_reference where conflict),
+  'batches', (select jsonb_agg(jsonb_build_object('id', id, 'label', source_label, 'status', status) order by started_at) from vessels.import_batch)
+));
+```
+
+### Vessels V2 loader inputs
+
+When reloading V2 data, all eight input CSVs are required, including `dropped_equipment.csv`. The loader stops and names `dropped_equipment.csv` if it is missing. To omit it intentionally, pass `--allow-missing dropped_equipment`:
+
+```bash
+node scripts/vessels-v2-load.mjs --dir <input-folder> --out ~/vessels-v2-run --label "Vessels V2 base import"
+read -s PGURI
+~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -v ON_ERROR_STOP=1 -f ~/vessels-v2-run/load_psql.sql
+unset PGURI
+```
+
+### Vessels V3 maintenance and rollback
+
+- Never re-run `schema/ves1_vessels.sql` after V3. It restores V1's narrower CHECK constraints and resets V1 permissions.
+- For future CHECK constraint changes on populated tables, add the replacement constraint with `NOT VALID`, commit, and run `ALTER TABLE ... VALIDATE CONSTRAINT` in a separate transaction to avoid holding the exclusive lock during validation.
+- `vessels.part_reference` has `service_role` SELECT, INSERT, UPDATE, and DELETE grants. V3 does not change archive permissions; run archive extraction as the database owner.
+- Rolling back V3 with `vessels.allow_drop_v3 = 'yes'` also deletes staff rows that use V3 reference types or source kinds, drops all `vessels.part_reference` rows including staff rows, and removes `part_code` values. Export first.
