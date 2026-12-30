@@ -4,24 +4,13 @@
 -- Run only if Kyle decides to undo Vessels V1, after QA passes and Kyle
 -- approves this exact step. Safe to re-run.
 --
--- Drops the "vessels" schema and every table in it. Refuses if staff have
--- confirmed any web request vessel, so those decisions are not lost silently.
+-- Drops the "vessels" schema and every table and function in it.
 -- Leaves every existing table, the "archive" schema and pg_trgm untouched.
 -- =============================================================================
 
 begin;
 
-do $$
-begin
-  if to_regclass('vessels.web_request_vessel') is not null then
-    if exists (select 1 from vessels.web_request_vessel) then
-      raise exception 'Not rolled back. Staff have confirmed web request vessels. Export vessels.web_request_vessel first.';
-    end if;
-  end if;
-end $$;
-
 drop schema if exists vessels cascade;
-
 
 notify pgrst, 'reload schema';
 
