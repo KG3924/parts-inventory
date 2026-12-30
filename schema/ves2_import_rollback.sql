@@ -3,12 +3,35 @@
 -- vessels.vessel.staff_edited_at column added by
 -- schema/ves2_import.sql. Safe to re-run.
 --
+-- Refuses if any vessels.vessel row has staff_edited_at set. Export first.
+-- Then, in the same session, run  set vessels.allow_drop_staff_marks = 'yes';
+-- and run this file again. In the Supabase SQL editor, put that set statement
+-- at the top of the script.
+--
 -- Leaves V1 tables and any existing rows untouched. To undo the rows loaded
 -- by a specific import batch first, run:
 --   select vessels.ves2_rollback_batch('<batch-uuid>');
 -- =============================================================================
 
 begin;
+
+do $$
+begin
+  if to_regclass('vessels.vessel') is not null then
+    if exists (
+      select 1 from pg_catalog.pg_attribute
+      where attrelid = to_regclass('vessels.vessel')
+        and attname = 'staff_edited_at'
+        and not attisdropped
+    ) then
+      lock table vessels.vessel in access exclusive mode;
+      if exists (select 1 from vessels.vessel where staff_edited_at is not null)
+         and current_setting('vessels.allow_drop_staff_marks', true) is distinct from 'yes' then
+        raise exception 'Not rolled back. vessels.vessel has rows with staff_edited_at set. Export first, then run: set vessels.allow_drop_staff_marks = ''yes'';';
+      end if;
+    end if;
+  end if;
+end $$;
 
 drop function if exists vessels.ves2_rollback_batch(uuid);
 drop function if exists vessels.ves2_apply_batch(uuid, jsonb);

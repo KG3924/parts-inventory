@@ -146,3 +146,29 @@ test("generated load_psql.sql and apply file analyze staging tables, and apply s
     fs.rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("generated files require the table owner and print the guarded failed-copy cleanup", () => {
+  const dir = makeZzCsvDir();
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), "vessels-v2-out-"));
+  try {
+    const id = "55555555-0000-4000-8000-000000000001";
+    const res = generateSqlBundle({ dirPath: dir, outDir: out, label: "ZZ test", batchId: id });
+    const driver = fs.readFileSync(path.join(out, "load_psql.sql"), "utf8");
+    const start = fs.readFileSync(path.join(out, "00_batch_start.sql"), "utf8");
+    const applyName = res.filesWritten.find((n) => n.endsWith("_validate_and_apply.sql"));
+    const apply = fs.readFileSync(path.join(out, applyName), "utf8");
+    for (const text of [driver, start, apply]) {
+      assert.ok(text.includes("Connect as the postgres role."));
+      assert.ok(text.includes("postgres.tlxioipgywozonrgjvvs"));
+    }
+    assert.ok(driver.indexOf("pg_has_role(current_user") > -1);
+    assert.ok(driver.indexOf("pg_has_role(current_user") < driver.indexOf("00_batch_start.sql"));
+    assert.ok(apply.indexOf("pg_has_role(current_user") > -1);
+    assert.ok(apply.indexOf("pg_has_role(current_user") < apply.indexOf("analyze vessels."));
+    assert.ok(driver.includes("delete from vessels.import_batch where id = '" + id + "'::uuid and status = 'staged';"));
+    assert.ok(driver.includes("The status guard stops this from wiping batch_id on an applied batch."));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});

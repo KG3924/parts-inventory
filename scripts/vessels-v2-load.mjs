@@ -8,6 +8,11 @@
 //   node scripts/vessels-v2-load.mjs --dir /path/to/csvs --dry-run
 //   node scripts/vessels-v2-load.mjs --dir /path/to/csvs --out /tmp/vessels-v2-sql --label "Vessel_equipment 2026-12-30"
 //
+// Run the generated files as the postgres role. On the Supabase Session pooler
+// (port 5432) the user is postgres.<project-ref>: postgres.tlxioipgywozonrgjvvs.
+// ANALYZE needs table ownership; run as service_role it only warns "skipping",
+// and the apply can hang.
+//
 // No customer data is ever printed (aggregate counts only) or written inside the repo.
 
 import fs from "node:fs";
@@ -425,6 +430,13 @@ export function loadAndValidate(dirPath) {
 const ANALYZE_STAGING =
   "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log;";
 
+const CONNECT_NOTE = "Connect as the postgres role. On the Supabase Session pooler (port 5432) the user is postgres.<project-ref>: postgres.tlxioipgywozonrgjvvs. ANALYZE needs table ownership; run as service_role it only warns \"skipping\", and the apply can hang.";
+const CONNECT_COMMENT = "-- " + CONNECT_NOTE;
+const OWNER_CHECK = "do $owner$\ndeclare bad text;\nbegin\n  select string_agg(t.name, ', ' order by t.name) into bad\n  from unnest(array['stg_vessels_summary','stg_dropped_entries','stg_equipment','stg_drawings','stg_emails','stg_possible_duplicates','stg_cleanup_log']) as t(name)\n  left join pg_catalog.pg_class c on c.oid = to_regclass('vessels.' || t.name)\n  where c.oid is null or not pg_has_role(current_user, c.relowner, 'USAGE');\n  if bad is not null then\n    raise exception 'Refusing to load: current user % does not own these vessels staging tables (or they are missing): %. Connect as the postgres role; on the Supabase Session pooler the user is postgres.tlxioipgywozonrgjvvs.', current_user, bad;\n  end if;\nend $owner$;";
+function cleanupNote(id) {
+  return "If a \\copy fails, run: delete from vessels.import_batch where id = '" + id + "'::uuid and status = 'staged'; " + "The status guard stops this from wiping batch_id on an applied batch."
+}
+
 export function isInsideRepo(targetDir, repoRoot = REPO_ROOT) {
   const rel = path.relative(path.resolve(repoRoot), path.resolve(targetDir));
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -449,6 +461,7 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
 
   const startSql = [
     "-- Vessels V2 step 0: create import_batch row (idempotent)",
+    CONNECT_COMMENT,
     "begin;",
     "insert into vessels.import_batch (id, source_label, file_hashes, row_counts, status)",
     "values (" + sqlLit(id) + "::uuid, " + sqlLit(batchLabel) + ", " + sqlLit(JSON.stringify(res.fileHashes)) + "::jsonb, " + sqlLit(JSON.stringify(res.counts)) + "::jsonb, 'staged')",
@@ -461,7 +474,10 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
 
   const psqlCopyLines = [
     "-- Vessels V2 fast psql driver (uses \\copy from generated staging CSVs)",
+    CONNECT_COMMENT,
+    "-- " + cleanupNote(id),
     "\\set ON_ERROR_STOP on",
+    OWNER_CHECK,
     "\\i " + path.join(outDir, "00_batch_start.sql"),
     "begin;",
   ];
@@ -522,6 +538,8 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
   const applyName = String(fileSeq).padStart(2, "0") + "_validate_and_apply.sql";
   const applySql = [
     "-- Vessels V2 final step: validate counts and apply batch in one transaction.",
+    CONNECT_COMMENT,
+    OWNER_CHECK,
     ANALYZE_STAGING,
     "begin;",
     "set local statement_timeout = '5min';",
@@ -562,6 +580,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     const args = parseArgs(process.argv);
     if (!args.dir) {
       console.error("Usage: node scripts/vessels-v2-load.mjs --dir <csv-dir> [--dry-run] [--out <sql-dir>] [--label <text>] [--batch-id <uuid>] [--chunk-rows 2000]");
+      console.error(CONNECT_NOTE);
       process.exit(2);
     }
     if (args.dryRun || !args.out) {
@@ -576,7 +595,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         batchId: args.batchId,
         chunkRows: args.chunkRows,
       });
-      console.log(JSON.stringify({ mode: "generate", ok: true, batch_id: out.batchId, label: out.label, sql_files: out.filesWritten.length, counts: out.counts }, null, 2));
+      console.log(JSON.stringify({ mode: "generate", ok: true, batch_id: out.batchId, label: out.label, sql_files: out.filesWritten.length, counts: out.counts, connection: CONNECT_NOTE, if_copy_fails: cleanupNote(out.batchId) }, null, 2));
     }
   } catch (err) {
     console.error(err.message || err);

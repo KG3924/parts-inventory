@@ -301,8 +301,72 @@ end $$;
 
 -- ---------------------------------------------------------------------------
 -- 4. V2 schema rollback removes V2 functions and is safe to re-run
+--    a. refuses when a vessel has staff_edited_at set (left by test 3b)
+--    b. drops everything with the override
+--    c. clean drop when no vessel has staff_edited_at set
+--    d. re-run when the column is already gone
 -- ---------------------------------------------------------------------------
+select set_config('vessels.allow_drop_staff_marks', 'no', false);
+do $$
+begin
+  if not exists (select 1 from vessels.vessel where staff_edited_at is not null) then
+    raise exception 'FAIL test setup: expected a staff-edited vessel';
+  end if;
+end $$;
+
+\set ON_ERROR_STOP 0
 \i schema/ves2_import_rollback.sql
+rollback;
+\set ON_ERROR_STOP on
+
+do $$
+begin
+  if not exists (select 1 from vessels.vessel where vessel_key = 'ZZ-C-02' and staff_edited_at is not null) then
+    raise exception 'FAIL refused V2 rollback lost a staff mark';
+  end if;
+  if to_regprocedure('vessels.ves2_apply_batch(uuid,jsonb)') is null then
+    raise exception 'FAIL refused V2 rollback dropped V2 functions';
+  end if;
+  if not exists (select 1 from pg_constraint where conname = 'document_source_key_unique') then
+    raise exception 'FAIL refused V2 rollback dropped V2 constraints';
+  end if;
+  raise notice 'PASS V2 schema rollback refuses when staff_edited_at is set and changes nothing';
+end $$;
+
+select set_config('vessels.allow_drop_staff_marks', 'yes', false);
+\i schema/ves2_import_rollback.sql
+select set_config('vessels.allow_drop_staff_marks', 'no', false);
+
+do $$
+begin
+  if exists (select 1 from pg_attribute where attrelid = to_regclass('vessels.vessel') and attname = 'staff_edited_at' and not attisdropped) then
+    raise exception 'FAIL override did not drop staff_edited_at';
+  end if;
+  if not exists (select 1 from vessels.vessel where vessel_key = 'ZZ-C-02' and name = 'ZZ Staff Chosen Name') then
+    raise exception 'FAIL override rollback removed the vessel row';
+  end if;
+  raise notice 'PASS V2 schema rollback drops staff_edited_at with vessels.allow_drop_staff_marks = yes';
+end $$;
+
+\i schema/ves2_import.sql
+
+do $$
+begin
+  if exists (select 1 from vessels.vessel where staff_edited_at is not null) then
+    raise exception 'FAIL test setup: expected no staff marks before the clean drop';
+  end if;
+end $$;
+
+\i schema/ves2_import_rollback.sql
+
+do $$
+begin
+  if exists (select 1 from pg_attribute where attrelid = to_regclass('vessels.vessel') and attname = 'staff_edited_at' and not attisdropped) then
+    raise exception 'FAIL clean V2 rollback did not drop staff_edited_at';
+  end if;
+  raise notice 'PASS V2 schema rollback drops staff_edited_at when no staff marks exist';
+end $$;
+
 \i schema/ves2_import_rollback.sql
 
 do $$
