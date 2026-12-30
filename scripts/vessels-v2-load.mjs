@@ -4,6 +4,12 @@
 // and writes numbered transactional SQL files (plus a psql \copy driver)
 // into an output directory OUTSIDE this repository.
 //
+// Inputs (all 8 CSVs required by default):
+//   vessels_summary.csv, dropped_entries.csv, vessel_equipment.csv,
+//   dropped_equipment.csv, vessel_drawings.csv, vessel_emails.csv,
+//   possible_duplicates.csv, cleanup_log.csv
+// Pass --allow-missing dropped_equipment only if you intentionally omit dropped_equipment.csv.
+//
 // Usage:
 //   node scripts/vessels-v2-load.mjs --dir /path/to/csvs --dry-run
 //   node scripts/vessels-v2-load.mjs --dir /path/to/csvs --out /tmp/vessels-v2-sql --label "Vessel_equipment 2026-12-30"
@@ -114,7 +120,7 @@ export const FILE_SPECS = [
   {
     key: "dropped_equipment",
     filename: "dropped_equipment.csv",
-    required: false,
+    required: true,
     table: "stg_equipment",
     sourceFileTag: "dropped_equipment.csv",
     rowOffsetBase: 1000000,
@@ -284,7 +290,8 @@ function csvEscape(val) {
   return s;
 }
 
-export function loadAndValidate(dirPath) {
+export function loadAndValidate(dirPath, options = {}) {
+  const allowMissing = new Set(options.allowMissing || []);
   const fileHashes = {};
   const loaded = {};
   const errors = [];
@@ -292,8 +299,12 @@ export function loadAndValidate(dirPath) {
   for (const spec of FILE_SPECS) {
     const full = path.join(dirPath, spec.filename);
     if (!fs.existsSync(full)) {
-      if (spec.required) {
-        errors.push("missing required file: " + spec.filename);
+      if (spec.required && !allowMissing.has(spec.key) && !allowMissing.has(spec.filename)) {
+        errors.push(
+          spec.key === "dropped_equipment"
+            ? "missing required file: dropped_equipment.csv (pass --allow-missing dropped_equipment to intentionally skip it)"
+            : "missing required file: " + spec.filename
+        );
       } else {
         loaded[spec.key] = [];
       }
@@ -442,11 +453,11 @@ export function isInsideRepo(targetDir, repoRoot = REPO_ROOT) {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows = 2000, repoRoot = REPO_ROOT }) {
+export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows = 2000, repoRoot = REPO_ROOT, allowMissing = [] }) {
   if (isInsideRepo(outDir, repoRoot)) {
     throw new Error("Refusing to write staged SQL inside the repository. Pick an output folder outside the repo, such as /tmp/vessels-v2-sql.");
   }
-  const res = loadAndValidate(dirPath);
+  const res = loadAndValidate(dirPath, { allowMissing });
   if (res.errors.length > 0) {
     throw new Error("Validation failed:\n- " + res.errors.join("\n- "));
   }
@@ -561,7 +572,7 @@ export function generateSqlBundle({ dirPath, outDir, label, batchId, chunkRows =
 }
 
 function parseArgs(argv) {
-  const args = { dryRun: false, chunkRows: 2000 };
+  const args = { dryRun: false, chunkRows: 2000, allowMissing: [] };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") args.dryRun = true;
@@ -570,6 +581,7 @@ function parseArgs(argv) {
     else if (a === "--label") args.label = argv[++i];
     else if (a === "--batch-id") args.batchId = argv[++i];
     else if (a === "--chunk-rows") args.chunkRows = Number(argv[++i]);
+    else if (a === "--allow-missing") args.allowMissing.push(argv[++i]);
     else throw new Error("Unknown argument: " + a);
   }
   return args;
@@ -579,12 +591,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   try {
     const args = parseArgs(process.argv);
     if (!args.dir) {
-      console.error("Usage: node scripts/vessels-v2-load.mjs --dir <csv-dir> [--dry-run] [--out <sql-dir>] [--label <text>] [--batch-id <uuid>] [--chunk-rows 2000]");
+      console.error("Usage: node scripts/vessels-v2-load.mjs --dir <csv-dir> [--dry-run] [--out <sql-dir>] [--label <text>] [--batch-id <uuid>] [--chunk-rows 2000] [--allow-missing dropped_equipment]");
       console.error(CONNECT_NOTE);
       process.exit(2);
     }
     if (args.dryRun || !args.out) {
-      const res = loadAndValidate(args.dir);
+      const res = loadAndValidate(args.dir, { allowMissing: args.allowMissing });
       console.log(JSON.stringify({ mode: "dry-run", ok: res.errors.length === 0, counts: res.counts, file_hashes: res.fileHashes, errors: res.errors }, null, 2));
       process.exit(res.errors.length === 0 ? 0 : 1);
     } else {
@@ -594,6 +606,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
         label: args.label,
         batchId: args.batchId,
         chunkRows: args.chunkRows,
+        allowMissing: args.allowMissing,
       });
       console.log(JSON.stringify({ mode: "generate", ok: true, batch_id: out.batchId, label: out.label, sql_files: out.filesWritten.length, counts: out.counts, connection: CONNECT_NOTE, if_copy_fails: cleanupNote(out.batchId) }, null, 2));
     }

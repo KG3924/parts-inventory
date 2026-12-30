@@ -14,3 +14,8 @@ count-seed*.json
 vessels-v2-run/
 vessels-v2-sql/
 vessels-v2-out/
+
+# Vessels V3 extractor & loader output folders (contain extracted customer refs; never commit)
+vessels-v3-run/
+vessels-v3-extract/
+vessels-v3-out/
