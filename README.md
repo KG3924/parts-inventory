@@ -356,7 +356,7 @@ unset PGURI
    ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f ~/vessels-v4-run/load_psql.sql
    unset PGURI
    ```
-   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
    - If a `\copy` fails, clean up only the failed staged batch and start again:
      ```sql
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';

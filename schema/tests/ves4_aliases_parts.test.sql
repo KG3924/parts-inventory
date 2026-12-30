@@ -4,6 +4,10 @@
 -- How to run (throwaway local Postgres only), from the repo root:
 --   PGOPTIONS='-c ves.local_test=yes' psql -v ON_ERROR_STOP=1 -f schema/tests/ves4_aliases_parts.test.sql -d <db>
 -- Requires V1, V2, V3, and V4 (schema/ves4_aliases_parts.sql).
+-- Local profiles stub must have the real columns:
+--   public.profiles (id uuid primary key references auth.users(id) on delete cascade,
+--                    full_name text not null, email text not null unique)
+-- Staff are identified by the existence of a matching profiles row, as in V1 to V3.
 
 \set ON_ERROR_STOP on
 do $$ begin if current_setting('ves.local_test', true) is distinct from 'yes' then raise exception 'Throwaway local Postgres only. Do not run on Supabase.'; end if; end $$;
@@ -105,6 +109,77 @@ begin
   raise notice 'PASS V4 part variants normalize prefixes, suffixes, and segments while keeping meaningful differences';
 end $$;
 
+-- SP is stripped only as a prefix, not from the beginning of a word.
+do $$
+declare
+  d text;
+  cp integer;
+  a jsonb;
+  b jsonb;
+  sep text;
+begin
+  if exists (
+    select 1 from vessels.ves4_part_variants('SPACER-100') x
+    join vessels.ves4_part_variants('ACER-100') y using (variant_key)
+  )
+     or not exists (select 1 from vessels.ves4_part_variants('SPACER-100') where variant_kind = 'full' and variant_key = 'SPACER100')
+     or exists (select 1 from vessels.ves4_part_variants('SPACER-100') where variant_kind = 'no_prefix') then
+    raise exception 'FAIL SPACER-100 and ACER-100 are not distinct';
+  end if;
+  foreach sep in array array['-', ' ', '/']
+  loop
+    if not exists (select 1 from vessels.ves4_part_variants('SP' || sep || '1588312') where variant_kind = 'no_prefix' and variant_key = '1588312') then
+      raise exception 'FAIL separated SP prefix was not stripped';
+    end if;
+  end loop;
+  raise notice 'PASS SP prefix keeps SPACER-100 and ACER-100 distinct';
+
+  foreach d in array array[
+    '2025-01-15', '01/15/2025', '2025/01/15', '2025.01.15',
+    '2025' || chr(8211) || '01' || chr(8211) || '15',
+    '(2025-01-15)', '2025-01-15 - ZZ description', 'ZZ item P/N: 2025/01/15',
+    'IM-2025-01-15', 'SP2025-01-15'
+  ]
+  loop
+    if exists (select 1 from vessels.ves4_part_variants(d)) then
+      raise exception 'FAIL date-shaped token emitted variants: %', d;
+    end if;
+  end loop;
+  if exists (select 1 from vessels.ves4_part_variants('ZZ-2025-01-15')
+             where variant_kind in ('base_stem', 'segment') and variant_key in ('0115', '20250115', '202501'))
+     or exists (select 1 from vessels.ves4_part_variants('2025-01-15-ZZ8899')
+                where variant_kind = 'segment' and variant_key = '202501')
+     or not exists (select 1 from vessels.ves4_part_variants('ZZ8899-2025-AB12') where variant_kind = 'full') then
+    raise exception 'FAIL embedded date fragment emitted a derived variant';
+  end if;
+  raise notice 'PASS date-shaped tokens emit no part variants';
+
+  if exists (select 1 from vessels.ves4_part_variants('ZZPART-987654-AB-12') where variant_kind = 'segment' and variant_key = 'AB12')
+     or exists (select 1 from vessels.ves4_part_variants('ZZPART-987654-AB-123') where variant_kind = 'segment' and variant_key = 'AB123')
+     or not exists (select 1 from vessels.ves4_part_variants('ZZPART-987654-AB-1234') where variant_kind = 'segment' and variant_key = 'AB1234')
+     or exists (select 1 from vessels.ves4_part_variants('AB-123-987654-ZZZ') where variant_kind = 'segment' and variant_key = 'AB123')
+     or not exists (select 1 from vessels.ves4_part_variants('AB-1234-987654-ZZZ') where variant_kind = 'segment' and variant_key = 'AB1234') then
+    raise exception 'FAIL minimum segment length is not 6';
+  end if;
+  raise notice 'PASS segments require at least 6 characters';
+
+  select coalesce(jsonb_agg(to_jsonb(v) order by v.variant_kind, v.variant_key), '[]'::jsonb)
+    into a from vessels.ves4_part_variants('1279-553-650') v;
+  if not exists (select 1 from jsonb_array_elements(a) e where e ->> 'variant_kind' = 'base_stem')
+     or not exists (select 1 from jsonb_array_elements(a) e where e ->> 'variant_kind' = 'segment') then
+    raise exception 'FAIL hyphen fixture lacks base_stem or segment';
+  end if;
+  foreach cp in array array[8208, 8209, 8210, 8211, 8212, 8213, 8722, 65112, 65187, 65293]
+  loop
+    select coalesce(jsonb_agg(to_jsonb(v) order by v.variant_kind, v.variant_key), '[]'::jsonb)
+      into b from vessels.ves4_part_variants('1279' || chr(cp) || '553' || chr(cp) || '650') v;
+    if a is distinct from b then
+      raise exception 'FAIL Unicode dash % produced different keys: % <> %', cp, a, b;
+    end if;
+  end loop;
+  raise notice 'PASS Unicode dashes produce the same keys as hyphens';
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- 3. Run full apply, 0-change re-apply, staff preservation, authenticated RLS
 --    read/write enforcement, and batch rollback using ZZ fixtures
@@ -118,7 +193,9 @@ declare
   v_mem uuid;
   v_staff_uid uuid := '88888888-0000-4000-8000-000000000099';
 begin
-  insert into public.profiles (id, role) values (v_staff_uid, 'staff') on conflict do nothing;
+  -- As in V1, staff detection depends only on a profiles row matching auth.uid().
+  insert into auth.users (id, email) values (v_staff_uid, 'zz-v4-staff@example.test') on conflict (id) do nothing;
+  insert into public.profiles (id, full_name, email) values (v_staff_uid, 'ZZ Staff', 'zz-v4-staff@example.test') on conflict do nothing;
   insert into vessels.import_batch (id, source_label, status) values (b_seed, 'ZZ V4 seed', 'applied');
 
   insert into vessels.vessel (vessel_key, name, level, class_type, builder_shipyard, batch_id)
@@ -254,6 +331,62 @@ begin
 end $$;
 
 reset role;
+rollback;
+
+-- Staged-only cleanup removes staging rows through cascading foreign keys.
+begin;
+do $$
+declare
+  b uuid := '88888888-0000-4000-8000-000000000020';
+  other_b uuid := '88888888-0000-4000-8000-000000000021';
+  t text;
+begin
+  foreach t in array array['stg_v4_alias_extra', 'stg_v4_org_alias']
+  loop
+    if not exists (
+      select 1 from pg_constraint c
+      join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
+      where c.conrelid = ('vessels.' || t)::regclass
+        and c.contype = 'f'
+        and c.confrelid = 'vessels.import_batch'::regclass
+        and c.confdeltype = 'c'
+        and a.attname = 'batch_id'
+    ) then
+      raise exception 'FAIL vessels.% lacks cascading foreign key to import_batch', t;
+    end if;
+  end loop;
+
+  insert into vessels.import_batch (id, source_label, status) values
+    (b, 'ZZ V4 failed staged batch', 'staged'),
+    (other_b, 'ZZ V4 other staged batch', 'staged');
+  insert into vessels.stg_v4_alias_extra (batch_id, row_no, vessel_id, alias, source_kind)
+  values (b, 1, 'ZZ-V', 'ZZ Alias', 'equipment'), (other_b, 1, 'ZZ-V', 'ZZ Other Alias', 'equipment');
+  insert into vessels.stg_v4_org_alias (batch_id, row_no, alias, canonical_org, source_kind)
+  values (b, 1, 'ZZ Org', 'ZZ Org LLC', 'vessel_org'), (other_b, 1, 'ZZ Other Org', 'ZZ Other Org LLC', 'vessel_org');
+
+  delete from vessels.import_batch where id = b and status = 'staged';
+
+  if exists (select 1 from vessels.stg_v4_alias_extra where batch_id = b)
+     or exists (select 1 from vessels.stg_v4_org_alias where batch_id = b) then
+    raise exception 'FAIL staged-only cleanup left orphan staging rows';
+  end if;
+  if not exists (select 1 from vessels.stg_v4_alias_extra where batch_id = other_b)
+     or not exists (select 1 from vessels.stg_v4_org_alias where batch_id = other_b) then
+    raise exception 'FAIL staged-only cleanup removed another batch';
+  end if;
+
+  begin
+    insert into vessels.stg_v4_alias_extra (batch_id, row_no) values (b, 2);
+    raise exception 'FAIL alias staging accepted a missing batch';
+  exception when foreign_key_violation then null;
+  end;
+  begin
+    insert into vessels.stg_v4_org_alias (batch_id, row_no) values (b, 2);
+    raise exception 'FAIL org staging accepted a missing batch';
+  exception when foreign_key_violation then null;
+  end;
+  raise notice 'PASS V4 staged-only cleanup cascades to both staging tables';
+end $$;
 rollback;
 
 -- ---------------------------------------------------------------------------

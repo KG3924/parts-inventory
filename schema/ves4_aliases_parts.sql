@@ -277,6 +277,25 @@ create table if not exists vessels.stg_v4_org_alias (
   primary key (batch_id, row_no)
 );
 
+-- Deleting a failed staged batch also removes every staging row in that batch.
+do $$
+declare t text;
+begin
+  foreach t in array array['stg_v4_alias_extra', 'stg_v4_org_alias']
+  loop
+    if not exists (
+      select 1 from pg_catalog.pg_constraint
+      where conrelid = ('vessels.' || t)::regclass
+        and conname = t || '_batch_id_fkey'
+    ) then
+      execute format(
+        'alter table vessels.%I add constraint %I foreign key (batch_id) references vessels.import_batch (id) on delete cascade',
+        t, t || '_batch_id_fkey'
+      );
+    end if;
+  end loop;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- 7. RLS and table grants (staff read-only on live tables; service_role CRUD
 --    on all V4 live + staging tables and every table V4 functions touch)
@@ -337,7 +356,18 @@ declare
   v_parts text[];
   v_n integer;
   v_seg text;
+  v_seg_raw text;
+  v_date_tail text;
+  v_date_lead text;
+  v_date constant text := '([0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4})';
 begin
+  -- Normalize Unicode dashes before locating or splitting part-number segments.
+  v_in := translate(
+    v_in,
+    chr(8208) || chr(8209) || chr(8210) || chr(8211) || chr(8212) || chr(8213) ||
+    chr(8722) || chr(65112) || chr(65187) || chr(65293),
+    '----------'
+  );
   if v_in = '' then
     return;
   end if;
@@ -354,8 +384,31 @@ begin
     v_raw := v_in;
   end if;
 
+  -- Calendar-shaped tokens are not part numbers.
+  v_date_tail := '(^|[^A-Z0-9])' || v_date || '[^A-Z0-9]*$';
+  v_date_lead := '^[^A-Z0-9]*' || v_date || '([^A-Z0-9]|$)';
+  if v_in ~ ('^[^A-Z0-9]*' || v_date || '[^A-Z0-9]*$') or v_raw ~ ('^[^A-Z0-9]*' || v_date || '[^A-Z0-9]*$') then
+    return;
+  end if;
+
   v_full := regexp_replace(v_raw, '[^A-Z0-9]', '', 'g');
   if length(v_full) < 2 then
+    return;
+  end if;
+
+  -- Identify optional leading prefix (IM-<PLATFORM>-, IM-, SP-, P-, PN-)
+  -- SP is a prefix only before a digit or a separator, never inside a word.
+  if v_raw ~ '^SP[0-9]' then
+    v_nopref_raw := substr(v_raw, 3);
+  else
+    v_nopref_raw := regexp_replace(
+      v_raw,
+      '^(IM[- /]+(FRC|CVN|DDG|LPD|NSC|TAO|T-AO|TAKE|T-AKE|LCC|LCS|LHD|LHA|LSD|CG|SSN|SSBN|WMEC|WMSL|WPC|WLB|WLM|WPB|OPC|PCU)[- /]+|IM[- /]+|SP[- /]+|PN[- /]+|P[- /]+)',
+      ''
+    );
+  end if;
+  v_nopref := regexp_replace(v_nopref_raw, '[^A-Z0-9]', '', 'g');
+  if v_nopref_raw ~ ('^[^A-Z0-9]*' || v_date || '[^A-Z0-9]*$') then
     return;
   end if;
 
@@ -364,13 +417,6 @@ begin
   variant_kind := 'full';
   return next;
 
-  -- 2. Optional leading prefix stripped (IM-<PLATFORM>-, IM-, SP-, P-, PN-)
-  v_nopref_raw := regexp_replace(
-    v_raw,
-    '^(IM[- /]+(FRC|CVN|DDG|LPD|NSC|TAO|T-AO|TAKE|T-AKE|LCC|LCS|LHD|LHA|LSD|CG|SSN|SSBN|WMEC|WMSL|WPC|WLB|WLM|WPB|OPC|PCU)[- /]+|IM[- /]+|SP[- /]*|PN[- /]+|P[- /]+)',
-    ''
-  );
-  v_nopref := regexp_replace(v_nopref_raw, '[^A-Z0-9]', '', 'g');
   if length(v_nopref) >= 4 and v_nopref <> v_full then
     variant_key := v_nopref;
     variant_kind := 'no_prefix';
@@ -381,7 +427,7 @@ begin
   if v_nopref_raw ~ '^[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]{1,4}$' then
     v_stem_raw := regexp_replace(v_nopref_raw, '-[A-Z0-9]{1,4}$', '');
     v_stem := regexp_replace(v_stem_raw, '[^A-Z0-9]', '', 'g');
-    if length(v_stem) >= 5 and v_stem <> v_full and v_stem <> v_nopref then
+    if length(v_stem) >= 5 and v_stem <> v_full and v_stem <> v_nopref and v_stem_raw !~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)') then
       variant_key := v_stem;
       variant_kind := 'base_stem';
       return next;
@@ -389,7 +435,7 @@ begin
   elsif v_raw ~ '^[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]{1,4}$' then
     v_stem_raw := regexp_replace(v_raw, '-[A-Z0-9]{1,4}$', '');
     v_stem := regexp_replace(v_stem_raw, '[^A-Z0-9]', '', 'g');
-    if length(v_stem) >= 5 and v_stem <> v_full and v_stem <> v_nopref then
+    if length(v_stem) >= 5 and v_stem <> v_full and v_stem <> v_nopref and v_stem_raw !~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)') then
       variant_key := v_stem;
       variant_kind := 'base_stem';
       return next;
@@ -402,15 +448,17 @@ begin
   v_n := coalesce(array_length(v_parts, 1), 0);
   if v_n >= 3 then
     -- Tail 2 segments (e.g. 553-650 -> 553650)
+    v_seg_raw := v_parts[v_n - 2] || '-' || v_parts[v_n - 1] || '-' || v_parts[v_n];
     v_seg := regexp_replace(v_parts[v_n - 1] || v_parts[v_n], '[^A-Z0-9]', '', 'g');
-    if length(v_seg) >= 4 and v_seg ~ '[0-9]' and v_seg <> v_full and v_seg <> v_nopref and v_seg is distinct from v_stem then
+    if length(v_seg) >= 6 and v_seg ~ '[0-9]' and v_seg <> v_full and v_seg <> v_nopref and v_seg is distinct from v_stem and not (v_seg_raw ~ v_date_tail or v_parts[v_n - 1] ~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)') or v_parts[v_n] ~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)')) then
       variant_key := v_seg;
       variant_kind := 'segment';
       return next;
     end if;
     -- Leading 2 segments (e.g. 1279-233 from 1279-233-105-A)
+    v_seg_raw := v_parts[1] || '-' || v_parts[2] || '-' || v_parts[3];
     v_seg := regexp_replace(v_parts[1] || v_parts[2], '[^A-Z0-9]', '', 'g');
-    if length(v_seg) >= 5 and v_seg ~ '[0-9]' and v_seg <> v_full and v_seg <> v_nopref and v_seg is distinct from v_stem then
+    if length(v_seg) >= 6 and v_seg ~ '[0-9]' and v_seg <> v_full and v_seg <> v_nopref and v_seg is distinct from v_stem and not (v_seg_raw ~ v_date_lead or v_parts[1] ~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)') or v_parts[2] ~ ('(^|[^A-Z0-9])' || v_date || '([^A-Z0-9]|$)')) then
       variant_key := v_seg;
       variant_kind := 'segment';
       return next;
