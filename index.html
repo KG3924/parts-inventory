@@ -398,6 +398,9 @@
     .inactive-show { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; margin: 0.35rem 0; }
     .inactive-show[hidden], .inactive-feature[hidden], .inactive-missing-hint[hidden] { display: none !important; }
     .inactive-show input { width: auto; min-height: 22px; }
+    .inventory-toggles { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1rem; min-width: 0; }
+    .inventory-toggles .inactive-show { margin-bottom: 0.35rem; cursor: pointer; }
+    .inventory-no-shelf-count { margin: 0; font-size: 0.83rem; }
     #inactive-count-start, #inactive-lookback, #inactive-shelf-filter, #inactive-state-filter, #inactive-parts-search { width: 100%; min-height: 48px; height: 48px; font-size: 16px; }
     .inactive-review-row, .inactive-part-row { overflow-wrap: anywhere; }
     .combo { position: relative; margin-bottom: 0.7rem; }
@@ -737,7 +740,11 @@
         </div>
         <button type="button" class="secondary tap inactive-feature" id="inventory-inactive-link" hidden onclick="showPanel('inactive')">0 inactive parts</button>
         <input type="search" id="search" name="inventory-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search name, part #, barcode, source, category, shelf, area..." oninput="renderTable()">
-        <label class="inactive-show" hidden><input type="checkbox" id="inventory-show-inactive" onchange="setShowInactive('inventory', this.checked); renderSourceFilters(); renderCategoryFilters(); renderTable();"> Show inactive</label>
+        <div class="inventory-toggles">
+          <label class="inactive-show" hidden><input type="checkbox" id="inventory-show-inactive" onchange="setShowInactive('inventory', this.checked); renderSourceFilters(); renderCategoryFilters(); renderTable();"> Show inactive</label>
+          <label class="inactive-show"><input type="checkbox" id="inventory-no-shelf" aria-describedby="inventory-no-shelf-count" onchange="renderTable()"> No shelf</label>
+          <span class="hint inventory-no-shelf-count" id="inventory-no-shelf-count"></span>
+        </div>
         <p class="hint inactive-missing-hint">Inactive parts need the inactive_parts SQL step.</p>
         <div class="filter-row">
           <div class="filter-row-label">Source</div>
@@ -2970,10 +2977,16 @@ notify pgrst, 'reload schema';</pre>
       renderTable();
     }
 
+    // No shelf depends only on location. Area is a separate column.
+    function partHasNoShelf(i) {
+      return i.location == null || String(i.location).trim() === '';
+    }
+
     function renderTable() {
       const q = (document.getElementById('search')?.value || '').toLowerCase();
       const showInactive = typeof window.showInactiveOn === 'function' && window.showInactiveOn('inventory');
-      const filtered = inventory.filter(i => {
+      const noShelfOnly = !!document.getElementById('inventory-no-shelf')?.checked;
+      let filtered = inventory.filter(i => {
         if (!showInactive && partIsInactive(i)) return false;
         const matchSearch = !q ||
           itemMatchesQuery(i, q, { includeInactive: showInactive }) ||
@@ -2991,6 +3004,10 @@ notify pgrst, 'reload schema';</pre>
         const matchFactor = !factorNotSetOnly || partFactorNotSet(i);
         return matchSearch && matchSource && matchCat && matchWebsite && matchFactor && matchesHomeAttention(i);
       }).sort((a, b) => (partIsInactive(a) ? 1 : 0) - (partIsInactive(b) ? 1 : 0));
+      const noShelf = filtered.filter(partHasNoShelf);
+      const noShelfCount = document.getElementById('inventory-no-shelf-count');
+      if (noShelfCount) noShelfCount.textContent = inventoryLoaded ? noShelf.length + ' with no shelf' : '';
+      if (noShelfOnly) filtered = noShelf;
       const tbody = document.getElementById('inventory-body');
       const empty = document.getElementById('empty-msg');
       if (filtered.length === 0) {
@@ -3002,7 +3019,7 @@ notify pgrst, 'reload schema';</pre>
           empty.textContent = 'Loading…';
         } else if (inventory.length === 0) {
           empty.textContent = 'No parts yet. Import clean JSON or add a part.';
-        } else if (homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || factorNotSetOnly || (typeof window.activeWebsiteFilter === 'function' && window.activeWebsiteFilter() !== 'All')) {
+        } else if (noShelfOnly || homeAttentionFilter || activeSourceFilter !== 'All' || activeCategoryFilter !== 'All' || factorNotSetOnly || (typeof window.activeWebsiteFilter === 'function' && window.activeWebsiteFilter() !== 'All')) {
           empty.textContent = 'No parts match the current filters.';
         } else {
           empty.textContent = 'No matching parts.';
