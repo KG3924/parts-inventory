@@ -114,6 +114,26 @@ created_at (timestamptz)
 App probes on load: `hasCategoryColumn`, `hasBarcodeColumn`, `hasAdjustmentsTable`, `hasQuotesTables`, `hasPhase2Tables`, `hasListPriceColumn`, `hasQtyUsedColumn`, `hasPriceHistoryTable`, `hasCostLayersTable`.  
 If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`).
 
+### Vessels data model (V1, schema only)
+
+`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Run it only after QA passes and Kyle approves. Safe to re-run. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema, and refuses while staff-confirmed web request vessels exist. Local tests: `schema/tests/ves1_vessels.test.sql`.
+
+- `import_batch`: one row per manual import.
+- `vessel`: uuid `id` plus unique `vessel_key` from the source data. `level` is vessel, class, program, customer, or non_vessel. Dropped labels stay as rows with `is_dropped`, so their documents remain findable and are shown as not a vessel. `merged_into` points at the vessel a later rebuild merged it into.
+- `vessel_alias`: names, raw variants, aliases, former names. Trigram index on `alias_norm`.
+- `vessel_ref`: reference numbers, with type, company, normalized value and base value. A reference points at a vessel, a document, or both.
+- `equipment`: equipment rows, unique by `row_hash`, trigram index on `part_key`.
+- `document`: SharePoint files and saved emails need a `path`. Outlook-only emails are `doc_kind = 'outlook_only'` with no path, plus date, sender company, subject in `title`, one-line `summary`, `mailbox`, and `outlook_query`. `web_url`, `sp_drive_id` and `sp_item_id` stay empty until known.
+- `vessel_document`: links documents to one or more vessels.
+- `vessel_org`: organizations named on records, optional link to `public.customers`.
+- `vessel_contact`: names and companies only. Checks refuse text with an @ or a phone-like number.
+- `possible_duplicate`: pairs for review, stored once with the smaller id first.
+- `vessel_key_redirect`: old vessel keys point at the current vessel.
+- `web_request_vessel`: staff-confirmed vessel for a web quote request. Deleting that vessel is refused while the link exists.
+- `stg_*`: eight empty staging tables for the later import.
+
+Row security is on for every vessels table. Signed-in staff (a row in `public.profiles`) can select. There are no write policies. anon and PUBLIC have no access. The schema is not exposed through the API; later search functions will live in `public`.
+
 ### Phase 1 sales docs (additive — safe alongside inventory)
 
 ```

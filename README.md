@@ -132,6 +132,10 @@ The SQL is `schema/bin1_inventory_bin.sql`. Run it after this build is on Pages 
 
 ![Count sheet printed for a single box, using ZZ test data](docs/bin-sublocation/bin-single.png)
 
+## Vessels data (V1, schema only)
+
+`schema/ves1_vessels.sql` creates the `vessels` schema: vessels, aliases, reference numbers, equipment, documents, organizations, contacts, possible duplicates, old-key redirects, web request vessel links, import batches, and empty staging tables. Outlook-only emails are document rows with no path. Signed-in staff can read; nobody using the app can write. There is no Vessels screen yet. Run it only after QA passes and Kyle approves. Safe to re-run. To undo it, `schema/ves1_vessels_rollback.sql` drops the `vessels` schema.
+
 ## 2. Importing spreadsheet data
 
 Use **More → Import JSON**.
