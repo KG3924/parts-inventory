@@ -318,7 +318,7 @@ test("detail renders truncated references and unresolved redirects", () => {
   assert.equal(renderVesselDetailHtml({ ...base, redirect_incomplete: false }).includes(notice), false);
 });
 
-import { buildSharePointUrl } from "../src/vessel-detail.js";
+import { buildSharePointUrl, outlookSearchText } from "../src/vessel-detail.js";
 
 const ZZ_BASE = "https://inmarsystems.sharepoint.com";
 const ZZ_MAP = [
@@ -357,10 +357,11 @@ test("documents list renders kinds, links, Outlook-only records, and escapes val
   assert.equal(html.includes("<b>One</b>"), false);
   assert.ok(html.includes("&lt;b&gt;One&lt;/b&gt;"));
   assert.ok(html.includes("Sender company: ZZ Sender Co"));
-  assert.ok(html.includes("Outlook email record. Not a file link."));
+  assert.equal(html.includes("Outlook email record. Not a file link."), false);
+  assert.ok(html.includes("Search in Outlook"));
+  assert.ok(html.includes("Summary: ZZ summary"));
   assert.ok(html.includes("No file link. Archive record only."));
   assert.ok(html.includes("Copy path"));
-  assert.equal(html.includes("Search in Outlook"), false);
   assert.equal(/href="javascript:/i.test(html), false);
 });
 
@@ -478,7 +479,7 @@ test("library prefixes map to separate sites; unknown, ambiguous, and wrong-host
 
 function documentAnchors(html) {
   return [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
-    .filter(m => /class="ves-doc-link tap"/.test(m[1]))
+    .filter(m => /class="ves-doc-link tap"/.test(m[1]) && !m[2].includes("Search in Outlook"))
     .map(m => {
       const attrs = {};
       for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = a[2];
@@ -816,4 +817,42 @@ test("dismissing the iPhone hint persists and survives storage failures", async 
     assert.equal(button.testHint.hidden, true);
     assert.equal(renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), false);
   });
+});
+
+test("Outlook-only records show fields, Not recorded, and a Search in Outlook action", () => {
+  const html = renderVesselDetailHtml(docPayload({
+    documents: [
+      { id: "o1", doc_kind: "outlook_only", title: "ZZ Subject One", doc_date: "2026-08-01",
+        sender_company: "ZZ Sender Co", summary: null, mailbox: "ZZ Mailbox",
+        outlook_query: 'subject:"ZZ Subject One"', link_sources: ["import"] },
+      { id: "o2", doc_kind: "outlook_only", title: null, doc_date: null,
+        sender_company: null, summary: null, mailbox: null, outlook_query: null, link_sources: ["import"] },
+      { id: "o3", doc_kind: "outlook_only", title: "ZZ <b>Subject</b>", doc_date: "2026-07-01",
+        sender_company: "ZZ Co", summary: "ZZ summary", mailbox: "ZZ Mailbox",
+        outlook_query: null,
+        saved_document: { id: "s1", doc_kind: "email", title: "ZZ saved", path: "ZZ Library/Mail/ZZ saved.msg" },
+        link_sources: ["import"] }
+    ],
+    documents_total: 3,
+    document_count: 3
+  }));
+  assert.ok(html.includes("Subject: ZZ Subject One"));
+  assert.ok(html.includes("Sender company: ZZ Sender Co"));
+  assert.ok(html.includes("Mailbox: ZZ Mailbox"));
+  assert.ok(html.includes("Summary: Not recorded"));
+  assert.ok(html.includes("Search text: <code>subject:&quot;ZZ Subject One&quot;</code>"));
+  assert.ok(html.includes('href="https://outlook.office.com/mail/" target="_blank" rel="noopener noreferrer">Search in Outlook</a>'));
+  assert.ok(html.includes('data-ves-copy-search="subject:&quot;ZZ Subject One&quot;"'));
+  assert.ok(html.includes("Subject: Not recorded"));
+  assert.ok(html.includes("Date: Not recorded"));
+  assert.ok(html.includes("Sender company: Not recorded"));
+  assert.ok(html.includes("Mailbox: Not recorded"));
+  assert.ok(html.includes("No subject recorded, so there is no Outlook search."));
+  assert.equal(html.includes("<b>Subject</b>"), false);
+  assert.ok(html.includes("ZZ &lt;b&gt;Subject&lt;/b&gt;"));
+  assert.ok(html.includes("Open in SharePoint"));
+  assert.ok(html.includes("/sites/ZZSiteA/ZZ%20Shared%20A/Mail/ZZ%20saved.msg"));
+  assert.equal(/@/.test(html), false);
+  assert.equal(outlookSearchText({ title: 'ZZ "Quoted"', outlook_query: null }), 'subject:"ZZ Quoted"');
+  assert.equal(outlookSearchText({ title: null, outlook_query: null }), null);
 });
