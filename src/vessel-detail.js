@@ -59,9 +59,7 @@ export function formatDetailHeading(vessel) {
 }
 
 export function isDetailSqlMissing(error) {
-  const raw = [error && error.code, error && error.message, error && error.details, error && error.hint]
-    .filter(Boolean).map(String).join(" ");
-  return /42883|PGRST202|could not find the function|vessel_detail.*does not exist/i.test(raw);
+  return Boolean(error && (error.code === "PGRST202" || error.code === "42883"));
 }
 
 // Group equipment by brand (largest first), with non-equipment rows in their own group at the end.
@@ -129,7 +127,13 @@ export function renderVesselDetailHtml(data, opts, escFn) {
   const esc = escFn || defaultEsc;
   const expanded = (opts && opts.expanded) || {};
 
+  const incompleteNotice = data && data.redirect_incomplete === true
+    ? '<div class="ves-notice" role="status">This record was merged, but its final target could not be resolved.</div>'
+    : "";
   if (!data) return "";
+  if (data.found === false && incompleteNotice) {
+    return incompleteNotice;
+  }
   if (data.found === false) {
     return '<div class="ves-state-box" role="status"><h3><span aria-hidden="true">✕ </span>Vessel not found</h3><p>This vessel record could not be found.</p></div>';
   }
@@ -141,7 +145,9 @@ export function renderVesselDetailHtml(data, opts, escFn) {
   const parts = [];
 
   // Redirect notice for merged IDs
-  if (data.redirected_from) {
+  if (incompleteNotice) {
+    parts.push(incompleteNotice);
+  } else if (data.redirected_from) {
     const rf = data.redirected_from;
     parts.push(
       `<div class="ves-notice" role="status"><span aria-hidden="true">↪ </span>Redirected from merged entry <strong>${esc(rf.name || rf.vessel_key || rf.id)}</strong> (${esc(rf.vessel_key || rf.id || "")}).</div>`
@@ -303,6 +309,9 @@ export function renderVesselDetailHtml(data, opts, escFn) {
     parts.push("</ul>");
     if (!showAllRefs && refs.length > DETAIL_PAGE_SIZE) {
       parts.push(`<button type="button" class="secondary tap ves-more-btn" data-ves-expand="refs">Show all ${esc(refs.length)}</button>`);
+    }
+    if (refsTotal > refs.length) {
+      parts.push('<p class="hint">Showing ' + esc(refs.length) + ' of ' + esc(refsTotal) + ' references.</p>');
     }
     parts.push("</section>");
   }

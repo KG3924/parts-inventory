@@ -1084,6 +1084,26 @@ declare
   v_target record;
   v_redirected_from jsonb := null;
   v_hops integer := 0;
+  v_redirect_incomplete boolean := false;
+  v_contact record;
+  v_work text;
+  v_out text;
+  v_rest text;
+  v_pos integer;
+  v_candidate text;
+  v_before text;
+  v_tokens text[];
+  v_seps text[];
+  v_tail text;
+  v_digits text;
+  v_pending text;
+  v_sep text;
+  v_i integer;
+  v_n integer;
+  v_count integer;
+  v_keep boolean;
+  v_whole_phone boolean;
+  v_phone_pat constant text := '(?:\+[[:space:]]*\(?)?(?:\()?[0-9]+(?:(?:[[:space:]]*[-./–—_][[:space:]]*|[[:space:]]+|\)[[:space:]]*)[0-9]+)*';
   v_seen uuid[] := array[]::uuid[];
   v_aliases jsonb;
   v_parent_platforms jsonb;
@@ -1132,11 +1152,13 @@ begin
     end if;
     select v.* into v_target from vessels.vessel v where v.id = v_target.merged_into;
     if not found then
-      return jsonb_build_object('found', false, 'redirected_from', v_redirected_from);
+      return jsonb_build_object('found', false, 'redirected_from', v_redirected_from, 'redirect_incomplete', true);
     end if;
     v_seen := array_append(v_seen, v_target.id);
     v_hops := v_hops + 1;
   end loop;
+  -- Any remaining link means the chain exceeded 5 hops or entered a cycle.
+  v_redirect_incomplete := v_target.merged_into is not null;
 
   -- Aliases (V1 vessel_alias + non-rejected V4 vessel_alias_extra, deduplicated)
   select coalesce(jsonb_agg(x.obj order by x.ord, x.alias_txt), '[]'::jsonb)
@@ -1218,7 +1240,7 @@ begin
     ) pm
     join vessels.vessel mv on mv.id = pm.vessel_id
     order by mv.name asc
-    limit 200
+    limit 500
   ) m;
 
   -- Equipment (capped at 1000 rows; total count returned)
@@ -1252,7 +1274,7 @@ begin
     limit 1000
   ) eq;
 
-  -- References (capped at 100; total count returned)
+  -- References (capped at 200; total count returned)
   select count(*) into v_refs_total
   from vessels.vessel_ref r
   where r.vessel_id = v_target.id;
@@ -1270,7 +1292,7 @@ begin
     from vessels.vessel_ref r
     where r.vessel_id = v_target.id
     order by r.ref_type asc, r.ref_value asc, r.id
-    limit 100
+    limit 200
   ) rf;
 
   -- Organizations
@@ -1285,14 +1307,113 @@ begin
   from vessels.vessel_org vo
   where vo.vessel_id = v_target.id;
 
-  -- Contacts (names and companies only, as recorded)
-  select coalesce(jsonb_agg(
-    jsonb_build_object('contact_text', vc.contact_text)
+  -- Contacts (names and companies only). Mask legacy email/phone substrings
+  -- in the payload only; stored rows are unchanged.
+  -- Detection follows V1 vessels.contact_text_has_phone, preserving labeled
+  -- 7-digit IMO/hull identifiers and year ranges.
+  v_contacts := '[]'::jsonb;
+  for v_contact in
+    select vc.contact_text from vessels.vessel_contact vc
+    where vc.vessel_id = v_target.id
     order by vc.contact_text asc
-  ), '[]'::jsonb)
-    into v_contacts
-  from vessels.vessel_contact vc
-  where vc.vessel_id = v_target.id;
+  loop
+    v_work := regexp_replace(normalize(v_contact.contact_text, NFKC),
+      '[^[:space:]<>(),;:@"\[\]]+@[[:alnum:]_-]+(?:[.][[:alnum:]_-]+)+',
+      '[email]', 'g');
+    v_out := '';
+    v_rest := coalesce(v_work, '');
+    while v_rest <> '' loop
+      v_pos := regexp_instr(v_rest, v_phone_pat);
+      exit when v_pos = 0;
+      v_candidate := substring(v_rest from v_phone_pat);
+      v_out := v_out || left(v_rest, v_pos - 1);
+      v_before := v_out;
+      v_rest := substr(v_rest, v_pos + length(v_candidate));
+
+      -- Split into digit groups while retaining separators.
+      v_tokens := array[]::text[];
+      v_seps := array[]::text[];
+      v_tail := v_candidate;
+      while v_tail <> '' loop
+        v_digits := substring(v_tail from '[0-9]+');
+        exit when v_digits is null;
+        v_sep := left(v_tail, regexp_instr(v_tail, '[0-9]') - 1);
+        v_seps := array_append(v_seps, v_sep);
+        v_tokens := array_append(v_tokens, v_digits);
+        v_tail := substr(v_tail, length(v_sep) + length(v_digits) + 1);
+      end loop;
+      v_n := cardinality(v_tokens);
+      v_whole_phone := coalesce(
+        v_candidate ~ '^\+'
+        or v_candidate ~ '^\([0-9]{2,4}\)'
+        or v_candidate ~ '^[0-9]{3}[-. /]?[0-9]{3}[-. /][0-9]{4}$'
+        or v_candidate ~ '^1[-. ][0-9]{3}[-. ][0-9]{3}[-. ][0-9]{4}$', false);
+
+      v_pending := '';
+      v_i := 1;
+      while v_i <= v_n + 1 loop
+        v_keep := false;
+        v_count := 1;
+        if v_i <= v_n and not v_whole_phone then
+          if v_i = 1 and length(v_tokens[1]) = 7
+             and v_before ~* '(^|[^[:alnum:]])(?:IMO|hull)[[:space:]_:#.\-]*(?:no\.?|number|num\.?)?[[:space:]_:#.]*$' then
+            v_keep := true;
+          elsif v_i < v_n
+             and v_tokens[v_i] ~ '^(19|20)[0-9]{2}$'
+             and (
+               (v_tokens[v_i+1] ~ '^(19|20)[0-9]{2}$'
+                and v_seps[v_i+1] ~ '^([[:space:]]*[-–—/][[:space:]]*|[[:space:]]+)$')
+               or
+               (v_tokens[v_i+1] ~ '^[0-9]{2}$'
+                and v_seps[v_i+1] ~ '^[[:space:]]*[-–—][[:space:]]*$')
+             ) then
+            v_keep := true;
+            v_count := 2;
+          end if;
+        end if;
+
+        if v_i = v_n + 1 or v_keep then
+          if v_pending <> '' then
+            v_digits := regexp_replace(v_pending, '[^0-9]', '', 'g');
+            if length(v_digits) >= 10
+               or length(v_digits) = 7
+               or (length(v_digits) >= 7 and v_pending ~ '[^0-9]') then
+              v_out := v_out || '[phone]';
+            else
+              v_out := v_out || v_pending;
+            end if;
+            v_pending := '';
+          end if;
+          exit when v_i = v_n + 1;
+          v_out := v_out || v_seps[v_i] || v_tokens[v_i];
+          if v_count = 2 then
+            v_out := v_out || v_seps[v_i+1] || v_tokens[v_i+1];
+          end if;
+          v_i := v_i + v_count;
+          continue;
+        end if;
+
+        if v_pending = '' then
+          v_sep := v_seps[v_i];
+          if left(v_sep, 1) = '+'
+             or (v_sep = '(' and v_i < v_n and left(v_seps[v_i+1], 1) = ')') then
+            v_pending := v_sep || v_tokens[v_i];
+          else
+            v_out := v_out || v_sep;
+            v_pending := v_tokens[v_i];
+          end if;
+        else
+          v_pending := v_pending || v_seps[v_i] || v_tokens[v_i];
+        end if;
+        v_i := v_i + 1;
+      end loop;
+    end loop;
+    v_out := v_out || v_rest;
+
+    v_contacts := v_contacts || jsonb_build_array(jsonb_build_object('contact_text',
+      case when v_out is distinct from normalize(v_contact.contact_text, NFKC)
+           then v_out else v_contact.contact_text end));
+  end loop;
 
   -- Possible duplicates
   select coalesce(jsonb_agg(
@@ -1366,6 +1487,7 @@ begin
   return jsonb_build_object(
     'found', true,
     'redirected_from', v_redirected_from,
+    'redirect_incomplete', v_redirect_incomplete,
     'vessel', jsonb_build_object(
       'id', v_target.id,
       'vessel_key', v_target.vessel_key,

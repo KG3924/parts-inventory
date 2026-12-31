@@ -8,9 +8,6 @@
 
 begin;
 drop function if exists public.vessel_detail(uuid);
-commit;
-
-begin;
 
 create or replace function public.vessel_search(
   p_q text,

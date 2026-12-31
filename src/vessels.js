@@ -358,9 +358,10 @@ export function installVessels(opts) {
     }
 
     const payload = res ? res.data : null;
-    // Authenticated non-staff receive NULL from public.vessel_detail: show nothing.
+    // Authenticated non-staff receive NULL from public.vessel_detail: show nothing identifying.
     if (payload == null) {
       bodyEl.setAttribute("aria-busy", "false");
+      titleEl.textContent = "Not available";
       bodyEl.innerHTML = "";
       return;
     }

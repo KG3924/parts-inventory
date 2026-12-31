@@ -7,7 +7,8 @@ import {
   renderVesselDetailHtml,
   formatRecordConfidence,
   formatBrandConfidence,
-  formatContactBasis
+  formatContactBasis,
+  isDetailSqlMissing
 } from "../src/vessel-detail.js";
 import { VESSEL_DEBOUNCE_MS } from "../src/vessels.js";
 import { installCustomers } from "../src/customers.js";
@@ -251,10 +252,68 @@ test("interactive detail flow handles vessel_detail RPC, not-found, redirect, Ba
   await wait(20);
   assert.equal(detailBody.innerHTML, "");
 
+
+  // Generic errors must not trigger the pre-migration fallback.
+  for (const error of [
+    { code: "42501", message: "permission denied; related code 42883" },
+    { message: "Network error: could not find the function public.vessel_detail" },
+    { message: "Network error", details: "PGRST202 42883" },
+    { code: "42501", message: "permission denied", details: "42883" }
+  ]) {
+    assert.equal(isDetailSqlMissing(error), false);
+    window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error });
+    results.dispatch("click", { target: hit, preventDefault() {} });
+    await wait(20);
+    assert.ok(detailBody.innerHTML.includes("Couldn't load vessel details — try again.") ||
+              detailBody.innerHTML.includes("Couldn&#39;t load vessel details — try again."));
+    assert.ok(detailBody.innerHTML.includes("Try again"));
+    assert.equal(detailBody.innerHTML.includes("Vessels V7 SQL step"), false);
+    assert.equal(detailBody.innerHTML.includes("ZZ-V7-OLD"), false);
+  }
+  assert.equal(isDetailSqlMissing({ code: "PGRST202" }), true);
+  assert.equal(isDetailSqlMissing({ code: "42883" }), true);
+
+  window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error: null });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.equal(detailTitle.textContent, "Not available");
+  assert.equal(detailBody.innerHTML, "");
+
+  window.InmarShop.supabaseClient.rpc = async () => ({
+    data: {
+      found: true,
+      redirect_incomplete: true,
+      redirected_from: { id: searchRow.vessel_id, vessel_key: "ZZ-V7-OLD", name: "ZZ Old" },
+      vessel: { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", vessel_key: "ZZ-V7-MID", name: "ZZ Middle", level: "vessel" }
+    },
+    error: null
+  });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.ok(detailBody.innerHTML.includes("This record was merged, but its final target could not be resolved."));
+  assert.equal(detailBody.innerHTML.includes("Redirected from merged entry"), false);
+
   // SQL not installed -> graceful fallback to V6 search row metadata
   window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function public.vessel_detail" } });
   results.dispatch("click", { target: hit, preventDefault() {} });
   await wait(20);
   assert.ok(detailBody.innerHTML.includes("ZZ-V7-OLD"));
   assert.ok(detailBody.innerHTML.includes("Vessels V7 SQL step"));
+});
+
+test("detail renders truncated references and unresolved redirects", () => {
+  const base = { found: true, vessel: { id: "zz", name: "ZZ Vessel", level: "vessel" } };
+  const refs = Array.from({ length: 200 }, (_, i) => ({ ref_type: "other", ref_value: "ZZ-R-" + i }));
+  for (const expanded of [{}, { refs: true }]) {
+    const html = renderVesselDetailHtml({ ...base, refs, refs_total: 503 }, { expanded });
+    assert.ok(html.includes("Showing 200 of 503 references."));
+  }
+  const full = renderVesselDetailHtml({ ...base, refs: refs.slice(0, 2), refs_total: 2 });
+  assert.equal(full.includes("of 2 references."), false);
+  assert.equal(full.includes("final target could not be resolved"), false);
+
+  const notice = "This record was merged, but its final target could not be resolved.";
+  assert.ok(renderVesselDetailHtml({ ...base, redirect_incomplete: true }).includes(notice));
+  assert.ok(renderVesselDetailHtml({ found: false, redirect_incomplete: true }).includes(notice));
+  assert.equal(renderVesselDetailHtml({ ...base, redirect_incomplete: false }).includes(notice), false);
 });

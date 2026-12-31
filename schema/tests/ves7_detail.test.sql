@@ -235,6 +235,161 @@ begin
 end $$;
 reset role;
 
+-- 2d. QA fixes: caps, incomplete redirects, and contact masking
+reset role;
+-- Simulate legacy contact rows that predate the V1 checks. Transaction rollback restores the checks.
+alter table vessels.vessel_contact drop constraint vessel_contact_no_email;
+alter table vessels.vessel_contact drop constraint vessel_contact_no_phone;
+
+do $$
+declare
+  b uuid := '77777777-0000-4000-8000-000000000007';
+  cls uuid;
+  big uuid;
+  chain uuid[] := array[]::uuid[];
+  x uuid;
+  i integer;
+  t text[];
+  pairs text[][] := array[
+    ['ZZ Contact zz.pat@example.test', 'ZZ Contact [email]'],
+    ['ZZ Contact 225-555-0100', 'ZZ Contact [phone]'],
+    ['ZZ Contact (225) 555-0100 end', 'ZZ Contact [phone] end'],
+    ['ZZ Contact +44 20 7946 0958', 'ZZ Contact [phone]'],
+    ['ZZ Contact 2255550100', 'ZZ Contact [phone]'],
+    ['ZZ Contact 555-0123', 'ZZ Contact [phone]'],
+    ['ZZ Contact (2255550101)', 'ZZ Contact ([phone])'],
+    ['ZZ Contact IMO 9123456', 'ZZ Contact IMO 9123456'],
+    ['ZZ Contact IMO9123456', 'ZZ Contact IMO9123456'],
+    ['ZZ Contact Hull 9123457', 'ZZ Contact Hull 9123457'],
+    ['ZZ Contact Hull No. 9123457', 'ZZ Contact Hull No. 9123457'],
+    ['ZZ Contact Hull 12345678', 'ZZ Contact Hull 12345678'],
+    ['ZZ Contact 2019-2021', 'ZZ Contact 2019-2021'],
+    ['ZZ Contact 2019 - 2021', 'ZZ Contact 2019 - 2021'],
+    ['ZZ Contact 2019/2021', 'ZZ Contact 2019/2021'],
+    ['ZZ Contact 2019 2021', 'ZZ Contact 2019 2021'],
+    ['ZZ Contact 2019-21', 'ZZ Contact 2019-21'],
+    ['ZZ Contact IMO 9123456 225-555-0100', 'ZZ Contact IMO 9123456 [phone]'],
+    ['ZZ Contact 2019-2021; 225.555.0100; zz.other@example.test', 'ZZ Contact 2019-2021; [phone]; [email]']
+  ];
+begin
+  insert into vessels.vessel(vessel_key,name,level,batch_id)
+  values ('ZZ-V7-CAP-CLASS','ZZ Cap Class','class',b) returning id into cls;
+  insert into vessels.vessel(vessel_key,name,level,batch_id)
+  values ('ZZ-V7-CAP-VESSEL','ZZ Cap Vessel','vessel',b) returning id into big;
+
+  insert into vessels.vessel(vessel_key,name,level,batch_id)
+  select 'ZZ-V7-CAP-M-'||g, 'ZZ Cap Member '||lpad(g::text,4,'0'), 'vessel', b
+  from generate_series(1,503) g;
+  insert into vessels.platform_map(platform_code,platform_id,vessel_id,relation,confidence,batch_id)
+  select 'ZZCAP',cls,v.id,'class','high',b from vessels.vessel v
+  where v.vessel_key like 'ZZ-V7-CAP-M-%';
+
+  insert into vessels.vessel_ref(vessel_id,ref_type,ref_value,ref_norm,source_kind,batch_id)
+  select big,'other','ZZ-CAP-R-'||g,'ZZ-CAP-R-'||g,'email_subject',b
+  from generate_series(1,503) g;
+
+  insert into vessels.equipment(vessel_id,brand_manufacturer,record_type,model_or_part_no,row_hash,batch_id)
+  select big,'ZZ Cap Brand','equipment','ZZ-CAP-E-'||g,md5('zz-v7-cap-e-'||g),b
+  from generate_series(1,1001) g;
+
+  for i in 0..6 loop
+    insert into vessels.vessel(vessel_key,name,level,merged_into,batch_id)
+    values ('ZZ-V7-CHAIN-'||i,'ZZ Chain '||i,'vessel',case when i=0 then null else chain[i] end,b)
+    returning id into x;
+    chain := array_append(chain,x);
+  end loop;
+  -- chain[1] is the final target; chain[k+1] needs k hops.
+
+  insert into vessels.vessel(vessel_key,name,level,batch_id)
+  values ('ZZ-V7-CYCLE-A','ZZ Cycle A','vessel',b),('ZZ-V7-CYCLE-B','ZZ Cycle B','vessel',b);
+  update vessels.vessel set merged_into=(select id from vessels.vessel where vessel_key='ZZ-V7-CYCLE-B')
+    where vessel_key='ZZ-V7-CYCLE-A';
+  update vessels.vessel set merged_into=(select id from vessels.vessel where vessel_key='ZZ-V7-CYCLE-A')
+    where vessel_key='ZZ-V7-CYCLE-B';
+
+  for i in 1..array_length(pairs,1) loop
+    insert into vessels.vessel_contact(vessel_id,contact_text,batch_id) values(big,pairs[i][1],b);
+  end loop;
+end $$;
+
+set local role authenticated;
+do $$
+declare
+  d jsonb;
+  big uuid := (select id from vessels.vessel where vessel_key='ZZ-V7-CAP-VESSEL');
+  expected text;
+  actual text[];
+begin
+  d := public.vessel_detail((select id from vessels.vessel where vessel_key='ZZ-V7-CAP-CLASS'));
+  if (d->>'members_total')::int is distinct from 503 or jsonb_array_length(d->'members') is distinct from 500 then
+    raise exception 'FAIL members cap: total %, returned %', d->>'members_total', jsonb_array_length(d->'members');
+  end if;
+  raise notice 'PASS members capped at 500 of 503';
+
+  d := public.vessel_detail(big);
+  if (d->>'refs_total')::int is distinct from 503 or jsonb_array_length(d->'refs') is distinct from 200 then
+    raise exception 'FAIL refs cap: total %, returned %', d->>'refs_total', jsonb_array_length(d->'refs');
+  end if;
+  raise notice 'PASS references capped at 200 of 503';
+
+  if (d->>'equipment_total')::int is distinct from 1001 or jsonb_array_length(d->'equipment') is distinct from 1000 then
+    raise exception 'FAIL equipment cap: total %, returned %', d->>'equipment_total', jsonb_array_length(d->'equipment');
+  end if;
+  raise notice 'PASS equipment capped at 1000 of 1001';
+
+  select array_agg(c->>'contact_text' order by c->>'contact_text') into actual
+  from jsonb_array_elements(d->'contacts') c;
+  if (select array_agg(e order by e) from unnest(actual) e)
+     is distinct from
+     (select array_agg(e order by e) from unnest(array[
+      'ZZ Contact [email]',
+      'ZZ Contact [phone]',
+      'ZZ Contact [phone] end',
+      'ZZ Contact [phone]',
+      'ZZ Contact [phone]',
+      'ZZ Contact [phone]',
+      'ZZ Contact ([phone])',
+      'ZZ Contact IMO 9123456',
+      'ZZ Contact IMO9123456',
+      'ZZ Contact Hull 9123457',
+      'ZZ Contact Hull No. 9123457',
+      'ZZ Contact Hull 12345678',
+      'ZZ Contact 2019-2021',
+      'ZZ Contact 2019 - 2021',
+      'ZZ Contact 2019/2021',
+      'ZZ Contact 2019 2021',
+      'ZZ Contact 2019-21',
+      'ZZ Contact IMO 9123456 [phone]',
+      'ZZ Contact 2019-2021; [phone]; [email]'
+     ]) e) then
+    raise exception 'FAIL contact masking: %', d->'contacts';
+  end if;
+  raise notice 'PASS contacts mask email and phone while preserving IMO, hull, and year ranges';
+
+  d := public.vessel_detail((select id from vessels.vessel where vessel_key='ZZ-V7-CHAIN-5'));
+  if (d->>'redirect_incomplete')::boolean is distinct from false
+     or d->'vessel'->>'vessel_key' is distinct from 'ZZ-V7-CHAIN-0' then
+    raise exception 'FAIL 5-hop redirect should resolve: %', d;
+  end if;
+  d := public.vessel_detail(big);
+  if (d->>'redirect_incomplete')::boolean is distinct from false then
+    raise exception 'FAIL unmerged vessel flagged as incomplete';
+  end if;
+
+  d := public.vessel_detail((select id from vessels.vessel where vessel_key='ZZ-V7-CHAIN-6'));
+  if (d->>'found')::boolean is distinct from true
+     or (d->>'redirect_incomplete')::boolean is distinct from true then
+    raise exception 'FAIL 6-hop redirect not flagged: %', d;
+  end if;
+
+  d := public.vessel_detail((select id from vessels.vessel where vessel_key='ZZ-V7-CYCLE-A'));
+  if (d->>'found')::boolean is distinct from true
+     or (d->>'redirect_incomplete')::boolean is distinct from true then
+    raise exception 'FAIL redirect cycle not flagged: %', d;
+  end if;
+  raise notice 'PASS 6-hop and cyclic redirects flagged; 5-hop redirect resolves';
+end $$;
+
 rollback;
 
 -- 3. V7 rollback drops vessel_detail and restores exact V6 vessel_search body (MD5 8d2cd9c35530621c7246379c7b5fb13d)
