@@ -450,11 +450,12 @@ Local testing note: the V5 and V6 SQL test suites replace `public.vessel_search`
 
 ### V10: Refresh procedure and batch report
 
-After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supabase SQL Editor (after QA pass). It is add-only and does not alter any V1–V9 table or function. The after-check should return one row: `v10_tables = 3`, `v10_functions = 7`, `report_rpc_auth_only = true`, and `refresh_report_rls = true`.
+After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supabase SQL Editor (after QA pass). It is add-only on V1–V9 tables and functions (it adds V10 tables, functions, and row-level triggers only; no V1–V9 table definitions or RPC signatures change). The after-check should return one row: `v10_tables = 3`, `v10_functions = 10`, `v10_triggers = 17`, `report_rpc_auth_only = true`, and `refresh_report_rls = true`.
 
 #### Running a Vessels refresh
 
 1. **Rebuild CSVs:** Chief of Staff / the data owner reruns the rebuild (`bash logs/rebuild_all.sh`) and delivers the 8 base CSVs (`vessels_summary.csv`, `dropped_entries.csv`, `vessel_equipment.csv`, `dropped_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, `possible_duplicates.csv`, `cleanup_log.csv`) plus optional V3 reference and V4 alias/org extracts. Load files with real data are generated outside this repository and copied to the Mac mini; never commit them.
+   - **Removing a vessel from a refresh:** if a vessel is removed from `vessels_summary.csv`, its child rows in `vessel_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, and `possible_duplicates.csv` must also be omitted (as a full rebuild does). Removing a `vessels_summary.csv` row while leaving its child rows in the staging CSVs fails V2 validation by design.
 2. **Generate staging SQL (outside the repo):**
    ```bash
    node scripts/vessels-v2-load.mjs --dir /path/to/rebuild-csvs --out /path/to/refresh-stage --label "Vessel_equipment YYYY-MM-DD"
@@ -471,22 +472,25 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
    ```sql
    select vessels.ves10_run_refresh('<batch-uuid>'::uuid, '{"dry_run": true}'::jsonb);
    ```
-   Check `passed = true`, `validation_failures = []`, and review `counts` and `missing_vessels`. Default thresholds stop a batch if `staged_summary < 1` (`min_vessels`) or more than 10% of active non-staff-edited vessels go missing (`max_missing_fraction = 0.10`). Optional `max_missing_count` caps absolute missing vessels.
+   `dry_run` is strictly read-only: it rolls back validation's internal status writes inside a subtransaction, leaves staging rows intact, and writes no `import_batch` or `refresh_report` rows. Check `passed = true`, `validation_failures = []`, and review `counts`, `missing_vessels`, and `storage`.
+   - Default thresholds stop a batch if `staged_summary < 1` (`min_vessels`), more than 10% of active non-staff-edited vessels go missing (`max_missing_fraction = 0.10`), or `pg_database_size(current_database()) + estimated_added_bytes` exceeds `max_db_bytes` (default **470 MB** = `492830720` bytes). Optional `max_missing_count` caps absolute missing vessels.
 5. **Apply in the Supabase SQL Editor:**
    ```sql
    select vessels.ves10_run_refresh('<batch-uuid>'::uuid);
    ```
-   - Import-owned rows are upserted/replaced by stable keys; staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`) are never deleted or overwritten.
-   - Missing vessels are never deleted: if `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
-   - Re-applying the same batch (or identical CSVs under a new batch UUID) changes nothing (`before_checksum = after_checksum`).
-   - Validation or threshold failures reject the batch atomically with nothing applied and reasons recorded in `vessels.import_batch` and `vessels.refresh_report`.
+   - **Concurrency & timeouts:** both `ves10_run_refresh` and `ves10_rollback_refresh` acquire a transaction-level advisory lock (`ves10_refresh`), failing fast with `ves10_refresh_locked` if another refresh or rollback is already running, and set `lock_timeout = '10s'` and `statement_timeout = '120s'`.
+   - **Zero-bloat upserts:** import-owned rows are upserted/replaced by stable keys using `IS DISTINCT FROM` guards so unchanged rows are skipped with zero tuple updates and zero dead tuples. Staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`, and staff-only `search_term` aliases protected by `ves10_search_term_staff_guard`) are never deleted or overwritten.
+   - **Missing vessels:** never deleted. If `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
+   - **Re-applying the same batch** (or identical CSVs under a new batch UUID) writes zero live tuples and produces `changes_made = false`, `before_checksum = after_checksum`, and `0` delta snapshot rows.
+   - **Validation or threshold failures** reject the batch atomically with nothing applied and reasons recorded in `vessels.import_batch` and `vessels.refresh_report`.
+   - **Free-plan storage discipline:** on the Supabase Free plan (500 MB cap), regular `VACUUM` does **not** return disk space to the plan limit—only `TRUNCATE` or `VACUUM FULL` does. To keep disk growth near zero, V10 captures a **delta-only** snapshot (only rows actually inserted, updated, or deleted during the run), prunes the prior batch's snapshot with `TRUNCATE`, and automatically `TRUNCATE`s all `vessels.stg_*` staging tables at the end of every successful apply. On `dry_run` and on rejected batches, staging rows are kept so the operator can inspect them; run `select vessels.ves10_clear_staging();` when finished inspecting. To clear leftover staging rows from earlier pre-V10 loads on the live database, run the standalone one-time `schema/ves10_stage_cleanup.sql` (it refuses to run unless the latest batch is `applied` and no batch is in flight). If a full V2+V3+V4 staging load pushes the database close to the 470 MB preflight cap, stage V2, V3, and V4 in separate smaller runs (each run `TRUNCATE`s its staging tables on completion) or stage only changed vessels with `"missing_mode": "keep"`.
 6. **Read the batch report:**
    - Staff RPC (signed-in staff only; `anon` and non-staff are denied): `select public.vessel_refresh_report();` or `select public.vessel_refresh_report('<batch-uuid>'::uuid);`
    - SQL Editor (operator): `select vessels.ves10_get_report();`
-7. **Roll back the latest applied refresh batch** (restores the previous batch's snapshotted import-owned rows while keeping all staff-owned rows):
+7. **Roll back the latest applied refresh batch** (replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh):
    ```sql
    select vessels.ves10_rollback_refresh();
    ```
    Expect `status = 'rolled_back'` and `checksum_matched = true`.
 
-**Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`). V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
+**Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables, triggers, and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`, `v10_triggers = 0`). V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
