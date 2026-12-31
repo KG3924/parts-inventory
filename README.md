@@ -487,7 +487,7 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
    set lock_timeout = '10s';
    select vessels.ves10_run_refresh('<batch-uuid>'::uuid);
    ```
-   - **Concurrency:** `ves10_run_refresh`, `ves10_rollback_refresh`, and `ves10_clear_staging` acquire the transaction-level advisory lock `ves10_refresh`, failing fast with `ves10_refresh_locked` (SQLSTATE `55P03`) if another refresh or rollback is already running.
+   - **Concurrency:** with V10, `ves10_run_refresh`, `ves10_rollback_refresh`, and `ves10_clear_staging` acquire the transaction-level advisory lock `ves10_refresh`. After V10b they instead take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT`, which only the table owner can take. Either way, they fail fast with `ves10_refresh_locked` (SQLSTATE `55P03`) if another refresh or rollback is already running.
    - **Zero-bloat upserts & staff protection:** import-owned rows are upserted/replaced by stable keys using `IS DISTINCT FROM` guards so unchanged rows are skipped with zero tuple updates and zero dead tuples. Staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`) are never deleted or overwritten. The `ves10_search_term_staff_guard` trigger on `vessels.search_term` **quietly rewrites** any matching `origin = 'import'` insert for a staff-only alias to `origin = 'staff', batch_id = null` instead of raising an error.
    - **Missing vessels:** never deleted. If `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
    - **Re-applying the same batch** (or identical CSVs under a new batch UUID) writes zero live tuples and produces `changes_made = false`, `before_checksum = after_checksum`, and `0` delta snapshot rows.
@@ -496,7 +496,7 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
 7. **Read the batch report:**
    - Staff RPC (signed-in staff only; `anon` and non-staff are denied): `select public.vessel_refresh_report();` or `select public.vessel_refresh_report('<batch-uuid>'::uuid);`
    - Operator (`psql` / SQL Editor): `select vessels.ves10_get_report();`
-8. **Roll back the latest applied refresh batch** (replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh):
+8. **Roll back the latest applied refresh batch. Only the latest batch can be rolled back.** Earlier batches cannot be rolled back, because each successful apply keeps only the latest batch's snapshot. This step replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh:
    ```sql
    set statement_timeout = '120s';
    set lock_timeout = '10s';
@@ -505,3 +505,38 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
    Expect `status = 'rolled_back'` and `checksum_matched = true`.
 
 **Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables, triggers, and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`, `v10_triggers = 0`). **Note:** migration rollback drops `vessels.refresh_snapshot` and `vessels.refresh_snapshot_row`, permanently deleting any retained rollback snapshot. V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
+
+### Vessels V10b: Inactive and Moved or removed labels
+
+Release order: merge, wait for GitHub Pages to go green, hard-refresh the phones, then Kyle runs the SQL himself. V10 (`schema/ves10_refresh.sql`) must already be installed.
+
+1. Kyle runs `schema/ves10b_labels.sql` in the Supabase SQL Editor. It adds the nullable column `vessels.document.missing_since_batch`. Existing documents start with no flag; the next successful refresh sets the flags.
+2. The read-only after-check at the end of the file must return `missing_col = 1`, `v10b_functions = 2`, and true for `search_has_is_active`, `detail_has_moved_flag`, `search_auth_only`, `detail_auth_only`, `search_invoker_pinned`, and `detail_invoker_pinned`.
+
+- **Inactive vessels:** search results and the detail page show the text label **Inactive**. Within each search tier, inactive vessels sort below active ones. Tiers do not change, so an exact hit stays exact. Merged vessels keep their existing redirects.
+- **Moved or removed documents:** a successful applied refresh sets `missing_since_batch` on import documents whose path is absent from that batch, and keeps the first batch id while the document stays absent. The flag clears when the document reappears. No document is deleted. The flag does not change vessel `is_active` or staff `saved_document_id` links. The detail page shows **Moved or removed**, keeps Copy path, labels the SharePoint link, and sorts flagged documents after current ones. The batch report shows the total in `counts.documents_moved_or_removed`. Rolling back the latest batch restores the previous flags. Only the latest batch can be rolled back.
+- **Outlook-only records:** these are checked by `source_key`, the key the importer uses for them. They are flagged only when that `source_key` is absent from the batch, because an Outlook-only record that disappears from the export is also missing from the rebuild. Their staff links stay as they are.
+- **Partial loads:** if a batch stages no document paths, path-document flags are left unchanged. If a batch stages no Outlook-only rows, Outlook-only flags are left unchanged.
+- **Lock:** refresh, rollback and staging cleanup take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT` before doing anything else. Staff roles cannot lock that table, unlike the old advisory lock. Staff can still read reports, search and open vessel details during a refresh.
+- **Loader:** the V2 loader and the refresh function cover the same 10 staging tables. Each analyzes a table only if `to_regclass()` finds it, so the V2 loader also works on a fresh V1+V2 database that does not yet have the V4 staging tables.
+- **Snapshot access:** V10b removes all `service_role` privileges from `vessels.refresh_snapshot` and `vessels.refresh_snapshot_row`, so `service_role` cannot lock them and block a refresh. No Edge Function or repo script uses `service_role` on these tables. Run refresh, data rollback and staging cleanup as the table owner or `postgres`. Re-running V10 SQL re-grants the old privileges; re-run V10b afterward.
+- **Timing:** plan for a cold refresh of about 9–18 s depending on the machine. Measured here: 8.75 s and 8.91 s; QA measured 16.7 s and 17.1 s. Use the higher figure when planning, and still follow the timeout guidance above.
+- **Undo:** Kyle runs `schema/ves10b_labels_rollback.sql` to restore V10 exactly, including the V10 grants on the snapshot tables. This drops `missing_since_batch` and all of its flags. Reinstalled V10b starts with no flags. Undo V10b before undoing V10. Do not re-run `schema/ves10_refresh.sql` after V10b unless you then re-run V10b, because it replaces the refresh functions.
+- V10b tests: `schema/tests/ves10b_labels.test.sql`, local throwaway PostgreSQL only, `tests/vessels-v10b-labels.test.mjs`, and the 375px mobile test `tests/vessels-v10b-mobile.test.mjs`.
+
+##### Checking free database space before a refresh
+
+Kyle can run this read-only check at any time, before loading staging data:
+
+```sql
+select vessels.ves10_size_headroom();
+```
+
+It returns `db_bytes`, `max_db_bytes` and `headroom_bytes`, plus `db_size`, `max_db_size` and `headroom_size`. Headroom is the cap minus the current database size and is negative if the database is over the cap. The default cap remains **470 MB** (`492830720` bytes). The same fields are returned by `ves10_run_refresh`, including `dry_run`, and by `public.vessel_refresh_report` and `ves10_get_report`. The refresh result measures the size at the end of that call; reports and the standalone check measure the current size. A custom `max_db_bytes` passed to a refresh applies to that refresh's result.
+
+If headroom is low (for example, below 50 MB) or a dry run is rejected for `db_size_limit_exceeded`:
+
+1. Do not apply the batch. If you have already loaded staging data, run `select vessels.ves10_clear_staging();` after inspecting it. This discards all staged rows, including the pending batch, so load the batch again afterward.
+2. Run `select vessels.ves10_size_headroom();` again and find the largest tables with `select schemaname, relname, pg_size_pretty(pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass)) as size from pg_stat_user_tables order by pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass) desc limit 10;`.
+3. Keep the rollback snapshot if you may still need to undo the latest refresh. Do not delete vessel, document or staff data just to free space. If space is still low, take a backup and have the owner compact bloated tables during downtime with `VACUUM FULL`, which locks each table while it runs, or move the Supabase project to a plan with more storage. Recheck the size after cleanup.
+4. Reload the batch and run a dry run before applying. Keep `max_db_bytes` at its default; do not raise it to force a batch through on the 500 MB Free plan.

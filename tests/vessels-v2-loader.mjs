@@ -138,7 +138,7 @@ test("generated load_psql.sql and apply file analyze staging tables, and apply s
     const driver = fs.readFileSync(path.join(out, "load_psql.sql"), "utf8");
     const applyName = res.filesWritten.find((n) => n.endsWith("_validate_and_apply.sql"));
     const apply = fs.readFileSync(path.join(out, applyName), "utf8");
-    const analyze = "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log;";
+    const analyze = "do $analyze$ declare t text; begin foreach t in array array['stg_vessels_summary','stg_dropped_entries','stg_equipment','stg_drawings','stg_emails','stg_possible_duplicates','stg_cleanup_log','stg_reference_extract','stg_v4_alias_extra','stg_v4_org_alias'] loop if to_regclass('vessels.' || t) is not null then execute format('analyze vessels.%I', t); end if; end loop; end $analyze$;";
     const lines = driver.split("\n");
     const commitIdx = lines.lastIndexOf("commit;");
     assert.equal(lines[commitIdx + 1].startsWith("--"), true);

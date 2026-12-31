@@ -179,6 +179,7 @@ export function renderVesselResultsHtml(state, q, rows, escFn) {
         + `<span>`
         + (tag ? `<span class="ves-pill">${esc(tag)}</span> ` : "")
         + `<span class="ves-pill ves-pill-${meta.key}"><span aria-hidden="true">${meta.symbol}</span> ${esc(meta.label)}</span>`
+        + (r.is_active === false ? ` <span class="ves-pill">Inactive</span>` : "")
         + `</span></div>`
         + (metaBits.length ? `<div class="ves-meta">${esc(metaBits.join(" · "))}</div>` : "")
         + (r.matched_on ? `<div class="ves-matched"><strong>Matched on:</strong> ${esc(r.matched_on)}</div>` : "")

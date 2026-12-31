@@ -197,7 +197,9 @@ function renderDocumentsHtml(data, expanded, esc) {
       const sources = Array.isArray(d.link_sources) ? d.link_sources.filter(Boolean).join(", ") : "";
       const source = sources || d.library || "Not recorded";
       parts.push('<li class="ves-doc-item">');
-      parts.push('<div class="ves-doc-title"><span class="ves-pill">' + esc(docKindLabel(d.doc_kind)) + '</span> <strong>' + esc(title) + '</strong></div>');
+      const moved = d.moved_or_removed === true || d.missing_since_batch != null;
+      parts.push('<div class="ves-doc-title"><span class="ves-pill">' + esc(docKindLabel(d.doc_kind)) + '</span> <strong>' + esc(title) + '</strong>'
+        + (moved ? ' <span class="ves-pill">Moved or removed</span>' : "") + '</div>');
       parts.push('<div class="ves-meta">Date: ' + esc(date) + ' · Source: ' + esc(source) + '</div>');
       if (outlook) {
         parts.push('<div class="ves-meta">Subject: ' + esc(d.title ? String(d.title) : "Not recorded") + '</div>');
@@ -209,7 +211,7 @@ function renderDocumentsHtml(data, expanded, esc) {
         if (saved && saved.path) {
           parts.push('<div class="ves-doc-path"><code>' + esc(saved.path) + '</code></div>');
           if (savedHref) {
-            parts.push('<a class="ves-doc-link tap" href="' + esc(savedHref) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
+            parts.push('<a class="ves-doc-link tap" href="' + esc(savedHref) + '" target="_blank" rel="noopener noreferrer">' + (moved ? 'Open in SharePoint (moved or removed)' : 'Open in SharePoint') + '</a>');
           } else if (base == null) {
             parts.push('<p class="hint">Link not set up yet</p>');
           } else {
@@ -236,7 +238,7 @@ function renderDocumentsHtml(data, expanded, esc) {
         parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
         if (href) {
           // Leave navigation to the browser: a fresh context for every tap, with no click handler.
-          parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
+          parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + (moved ? 'Open in SharePoint (moved or removed)' : 'Open in SharePoint') + '</a>');
         } else if (base == null) {
           parts.push('<p class="hint">Link not set up yet</p>');
         } else {
