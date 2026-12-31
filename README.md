@@ -385,3 +385,11 @@ select jsonb_pretty(jsonb_build_object(
    - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
    - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
 4. Confirm the after-check returns 1 row: `vessel_search`, `prosecdef = false`, `anon_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
+
+## Vessels V6 run steps (Customers landing, Vessels search screen, and search RPC fixes)
+
+1. **[Approval]** After QA Sentinel passes the PR, Kyle merges it. Merging deploys the UI; it does not run SQL.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones. The V6 UI works immediately against the live V5 `public.vessel_search` RPC.
+3. **[Approval]** Apply `schema/ves6_search_fixes.sql` (adds the three platform-search edge-case fixes; keeps the exact V5 signature, `SECURITY INVOKER`, pinned `search_path`, and authenticated-only `EXECUTE` grants):
+   - Chief of Staff applies the QA-passed SQL through `apply_migration` on Kyle's approval, stripping the outer `begin;` / `commit;` and the trailing SELECT (or Kyle pastes the file as-is in the Supabase SQL editor).
+4. Confirm the after-check returns 1 row: `vessel_search`, `prosecdef = false`, `anon_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.

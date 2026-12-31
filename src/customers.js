@@ -4,6 +4,7 @@
 // extra spaces don't count), no "Cash sale" customer, and who may mark In QuickBooks.
 
 import { suggestIsClosed } from "./search-clear.js";
+import { vesselsMarkup, installVessels } from "./vessels.js";
 
 function shop() {
   const api = window.InmarShop;
@@ -74,7 +75,21 @@ export function customerSavedMessage(before, patch, savedName) {
 }
 
 export const customersMarkup = `
-<div class="card" id="cust-list-view">
+<div class="card" id="cust-landing-view">
+  <h2>Customers</h2>
+  <div class="cust-landing-grid">
+    <button type="button" class="cust-landing-btn tap" id="cust-open-customers">
+      <span><span aria-hidden="true">■ </span>Customers<span class="cust-landing-sub">Find or edit a customer</span></span>
+      <span aria-hidden="true">›</span>
+    </button>
+    <button type="button" class="cust-landing-btn tap" id="cust-open-vessels">
+      <span><span aria-hidden="true">▲ </span>Vessels<span class="cust-landing-sub">Search vessels, parts, hulls, or references</span></span>
+      <span aria-hidden="true">›</span>
+    </button>
+  </div>
+</div>
+<div class="card" id="cust-list-view" hidden>
+  <div class="btn-group"><button type="button" class="secondary tap" id="cust-list-back">‹ Back</button></div>
   <h2>Customers</h2>
   <label for="cust-search">Find a customer</label>
   <input type="search" id="cust-search" name="customer-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Type 2 or more letters of the name">
@@ -97,7 +112,7 @@ export const customersMarkup = `
       <button type="button" class="secondary tap" id="cust-cancel">Cancel</button>
     </div>
   </form>
-</div>`;
+</div>` + vesselsMarkup;
 
 export function installCustomers() {
   const panel = document.getElementById("customers");
@@ -182,12 +197,31 @@ export function installCustomers() {
     results = data || [];
     renderResults("list", q);
   }
+  let vesselsCtrl = null;
+  function showLanding() {
+    loaded = null;
+    setFormError("");
+    $("cust-landing-view").hidden = false;
+    $("cust-list-view").hidden = true;
+    $("cust-form-view").hidden = true;
+    if (vesselsCtrl) vesselsCtrl.hideAll();
+  }
   function showList() {
     loaded = null;
     setFormError("");
+    $("cust-landing-view").hidden = true;
     $("cust-form-view").hidden = true;
+    if (vesselsCtrl) vesselsCtrl.hideAll();
     $("cust-list-view").hidden = false;
     runSearch();
+  }
+  function showVessels() {
+    loaded = null;
+    setFormError("");
+    $("cust-landing-view").hidden = true;
+    $("cust-list-view").hidden = true;
+    $("cust-form-view").hidden = true;
+    if (vesselsCtrl) vesselsCtrl.openSearch();
   }
 
   // ---- one customer ----
@@ -315,9 +349,14 @@ export function installCustomers() {
     if (ev.target.closest("#cust-mark-qb-systems")) markInQb("qb_status_systems");
     else if (ev.target.closest("#cust-mark-qb")) markInQb("qb_status");
   });
+  vesselsCtrl = installVessels({ onBackToLanding: showLanding });
+  $("cust-open-customers").addEventListener("click", showList);
+  $("cust-open-vessels").addEventListener("click", showVessels);
+  $("cust-list-back").addEventListener("click", showLanding);
   $("cust-back").addEventListener("click", leave);
   $("cust-cancel").addEventListener("click", leave);
   form.addEventListener("submit", save);
   renderResults("short");
+  showLanding();
   window.customersUnsavedChanges = function () { return isDirty(); };
 }

@@ -673,3 +673,9 @@ unset PGURI
 - Implements the 4 match tiers (`exact`, `same_base_part`, `did_you_mean`, `no_match`), typed patterns (`"X FOR Y"`, `"vessel: Y"`), end-customer boost within the same tier, strict 100%-word-coverage Damerau-Levenshtein + `pg_trgm` fuzzy suggestions, platform caveats, and LIKE escaping.
 - Rollback: `schema/ves5_search_rollback.sql` (drops `public.vessel_search(text, integer)`; safe to re-run; touches no V1–V4 data).
 - Local ZZ-only SQL tests: `schema/tests/ves5_search.test.sql` (refuses without `ves.local_test = yes`).
+
+## Vessels V6 — Customers landing, Vessels search screen, and search RPC edge-case fixes
+
+- Adds a thin Customers landing inside the existing `#customers` panel (`src/customers.js`) with **Customers** (unchanged) and **Vessels** (`src/vessels.js`, `src/vessels.css`). Bottom bar and `VIEW_NAMES` are unchanged.
+- `src/vessels.js` calls `public.vessel_search(p_q, p_limit)` with a 250 ms debounce, groups results into colorblind-safe tiers (`✓ Exact`, `◆ Same base part`, `△ Did you mean`) plus explicit `No match / unknown vessel`, shows `Matched on` and `Original` part/ref values, and links each hit to a V6 selection view showing `vessel_key` / `vessel_id` (full vessel detail lands in V7). Manual typing only; no web-request reading.
+- `schema/ves6_search_fixes.sql` replaces `public.vessel_search` (same signature, `SECURITY INVOKER`, pinned `search_path`, authenticated-only `EXECUTE`) to fix single-digit platform tokens (`DDG 1`, `DDG 0`, `FRC 2`, `T-AKE 1`), selective vessel exemption when remaining words match a vessel name/alias, and hyphenless `TAKE` / `TAO` codes. Rollback: `schema/ves6_search_fixes_rollback.sql` restores the exact V5 body.
