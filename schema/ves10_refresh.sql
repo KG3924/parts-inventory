@@ -24,8 +24,9 @@
 --         size exceeds max_db_bytes (default 470 MB = 492,830,720 bytes).
 --   * Staff-owned rows (staff_edited_at, origin = 'staff', possible_duplicate
 --     decisions, saved_document_id links, vessel_org.customer_id) are never
---     deleted or overwritten. Staff aliases copied into search_term during a V4
---     build are tagged origin = 'staff' so refresh/rollback never remove them.
+--     deleted or overwritten. ves10_search_term_staff_guard quietly rewrites
+--     matching origin = 'import' inserts to origin = 'staff', batch_id = null
+--     instead of raising, so refresh/rollback never remove staff aliases.
 --   * Import-only checksum (vessels.ves10_state_checksum()) hashes only
 --     import-owned rows/columns so later staff edits do not invalidate
 --     rollback's checksum_matched.
@@ -191,6 +192,26 @@ declare
   v_row jsonb;
 begin
   if v_batch_txt is null or v_batch_txt = '' then
+    return null;
+  end if;
+  -- Unfakeable gate: require table owner AND this backend holding the
+  -- exclusive transaction-level ves10_refresh advisory lock.
+  if not pg_catalog.pg_has_role(
+       current_user,
+       (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.refresh_snapshot_row'::regclass),
+       'USAGE'
+     )
+     or not exists (
+       select 1
+       from pg_catalog.pg_locks l
+       where l.pid = pg_catalog.pg_backend_pid()
+         and l.locktype = 'advisory'
+         and l.objsubid = 1
+         and l.mode = 'ExclusiveLock'
+         and l.granted
+         and ((l.classid::bigint << 32) | (l.objid::bigint & x'ffffffff'::bigint))
+               = pg_catalog.hashtext('ves10_refresh')::bigint
+     ) then
     return null;
   end if;
   v_batch_id := v_batch_txt::uuid;
@@ -922,9 +943,31 @@ begin
       using errcode = '55P03';
   end if;
 
-  -- Bounded timeouts for Supabase SQL Editor safety.
+  -- Lock timeout applies to subsequent lock acquisitions inside this call.
+  -- Callers must set statement_timeout and lock_timeout as separate statements
+  -- BEFORE calling ves10_run_refresh (set_config('statement_timeout', ...)
+  -- inside a function does not cap the already-running outer statement).
   perform pg_catalog.set_config('lock_timeout', v_lock_timeout, true);
-  perform pg_catalog.set_config('statement_timeout', v_stmt_timeout, true);
+
+  -- Refresh planner statistics on staging tables before validate/apply so
+  -- newly staged batch_id UUIDs never misestimate rows=1 -> Nested Loop stalls.
+  if not v_dry_run and pg_catalog.pg_has_role(
+       current_user,
+       (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.stg_vessels_summary'::regclass),
+       'USAGE'
+     ) then
+    analyze
+      vessels.stg_vessels_summary,
+      vessels.stg_dropped_entries,
+      vessels.stg_equipment,
+      vessels.stg_drawings,
+      vessels.stg_emails,
+      vessels.stg_possible_duplicates,
+      vessels.stg_cleanup_log,
+      vessels.stg_reference_extract,
+      vessels.stg_v4_alias_extra,
+      vessels.stg_v4_org_alias;
+  end if;
 
   -- Fast idempotent path: re-applying an already-applied batch_id changes nothing.
   select status into v_batch_status
@@ -1228,10 +1271,38 @@ begin
   from _ves10_missing_exec;
 
   -- Step 5: Optional V3 and V4 sub-applies if staged in the same batch.
+  -- Analyze touched live tables between phases so V3/V4 joins plan with fresh stats.
   if v_apply_v3 and coalesce((v_val -> 'counts' ->> 'staged_v3')::integer, 0) > 0 then
+    if pg_catalog.pg_has_role(
+         current_user,
+         (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.vessel'::regclass),
+         'USAGE'
+       ) then
+      analyze
+        vessels.vessel,
+        vessels.vessel_alias,
+        vessels.document,
+        vessels.vessel_document,
+        vessels.vessel_key_redirect,
+        vessels.equipment,
+        vessels.vessel_org;
+    end if;
     v_v3_res := vessels.ves3_apply_ref_batch(p_batch_id, v_expected_v3);
   end if;
   if v_apply_v4 and coalesce((v_val -> 'counts' ->> 'staged_v4')::integer, 0) > 0 then
+    if pg_catalog.pg_has_role(
+         current_user,
+         (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.vessel_ref'::regclass),
+         'USAGE'
+       ) then
+      analyze
+        vessels.vessel,
+        vessels.vessel_alias,
+        vessels.equipment,
+        vessels.vessel_org,
+        vessels.vessel_ref,
+        vessels.part_reference;
+    end if;
     v_v4_res := vessels.ves4_apply_batch(p_batch_id, v_expected_v4);
   end if;
 
@@ -1413,7 +1484,6 @@ begin
   end if;
 
   perform pg_catalog.set_config('lock_timeout', '10s', true);
-  perform pg_catalog.set_config('statement_timeout', '120s', true);
   perform pg_catalog.set_config('ves10.capture_batch_id', '', true);
 
   if v_batch_id is null then

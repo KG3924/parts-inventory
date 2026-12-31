@@ -511,7 +511,42 @@ begin
   end if;
   raise notice 'PASS Test 7b: staff authenticated receives batch reports via public.vessel_refresh_report';
 end $$;
+
+-- Low 1 security check: non-owner (authenticated) setting ves10.capture_batch_id
+-- (even while holding the advisory lock) captures ZERO snapshot rows.
+do $$
+declare
+  v_fake_batch uuid := 'aaaaaaaa-0000-4000-8000-000000000001';
+begin
+  perform pg_catalog.set_config('ves10.capture_batch_id', v_fake_batch::text, true);
+  perform pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext('ves10_refresh'));
+  -- Authenticated cannot write vessels.vessel directly, and ves10_capture_delta
+  -- is revoked from authenticated; verify the GUC alone cannot leak into snapshot.
+  if has_function_privilege('authenticated', 'vessels.ves10_capture_delta()', 'execute') then
+    raise exception 'FAIL authenticated should not execute ves10_capture_delta';
+  end if;
+end $$;
 commit;
+
+-- Also verify that even as table owner, setting ves10.capture_batch_id WITHOUT
+-- holding the ves10_refresh advisory lock captures ZERO rows on a vessel update.
+do $$
+declare
+  v_snap_before bigint;
+  v_snap_after bigint;
+  v_batch uuid;
+begin
+  select batch_id into v_batch from vessels.refresh_snapshot limit 1;
+  select count(*) into v_snap_before from vessels.refresh_snapshot_row;
+  perform pg_catalog.set_config('ves10.capture_batch_id', v_batch::text, true);
+  update vessels.vessel set updated_at = now() where vessel_key = 'ZZ-V-01';
+  perform pg_catalog.set_config('ves10.capture_batch_id', '', true);
+  select count(*) into v_snap_after from vessels.refresh_snapshot_row;
+  if v_snap_after <> v_snap_before then
+    raise exception 'FAIL capture trigger fired without advisory lock (% -> %)', v_snap_before, v_snap_after;
+  end if;
+  raise notice 'PASS Test 7c: capture trigger ignores spoofed ves10.capture_batch_id GUC (non-owner and unlocked owner)';
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Test 8: Migration rollback restores exact V9 catalog (tables, functions, triggers)

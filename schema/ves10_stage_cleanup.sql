@@ -8,7 +8,9 @@
 -- Safety guard: refuses to run unless the latest vessels.import_batch row has
 -- status = 'applied' and no batch is currently staged/validated/applying.
 --
--- Run as-is in the Supabase SQL Editor after QA pass and owner approval.
+-- Kyle runs this script himself (in the Supabase SQL Editor or via psql from
+-- his Mac) after QA pass. A bot runs nothing on live without Kyle's own direct
+-- approval.
 -- =============================================================================
 
 begin;

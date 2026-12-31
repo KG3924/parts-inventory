@@ -3,6 +3,8 @@
 --
 -- Restores the exact V9 schema state atomically and idempotently.
 -- Does not touch any V1-V9 table, data, or function.
+-- Note: dropping vessels.refresh_snapshot and vessels.refresh_snapshot_row
+-- permanently deletes any retained V10 rollback snapshot.
 -- =============================================================================
 
 begin;
