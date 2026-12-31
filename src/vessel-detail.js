@@ -112,6 +112,21 @@ export function buildSharePointUrl(base, path, mapping) {
 const IOS_HINT_KEY = "ves-ios-document-hint-dismissed";
 let iosHintDismissed = false;
 
+// Outlook on the web has no documented URL that runs a search, so this opens
+// Outlook mail. The search text is shown beside it with Copy search.
+export const OUTLOOK_MAIL_URL = "https://outlook.office.com/mail/";
+
+// Search text for an Outlook-only record. Uses the stored query when present,
+// otherwise subject:"<subject>". Returns null when there is nothing to search.
+export function outlookSearchText(d) {
+  if (!d) return null;
+  const q = d.outlook_query == null ? "" : String(d.outlook_query).trim();
+  if (q) return q;
+  const subject = d.title == null ? "" : String(d.title).trim();
+  if (!subject) return null;
+  return 'subject:"' + subject.replace(/"/g, "") + '"';
+}
+
 // Display only: this does not change how document links open.
 function showIosDocumentHint() {
   if (iosHintDismissed) return false;
@@ -174,18 +189,46 @@ function renderDocumentsHtml(data, expanded, esc) {
     parts.push('<h4 class="ves-subhead">' + esc(label) + ' (' + esc(rows.length) + ')</h4>');
     parts.push('<ul class="ves-doc-list">');
     for (const d of shown) {
-      const title = d.title || d.doc_number || (d.path ? String(d.path).split("/").filter(Boolean).pop() : "") || "Untitled";
+      const outlook = String(d.doc_kind) === "outlook_only";
+      const title = outlook
+        ? (d.title ? String(d.title) : "Not recorded")
+        : (d.title || d.doc_number || (d.path ? String(d.path).split("/").filter(Boolean).pop() : "") || "Untitled");
       const date = d.doc_date ? String(d.doc_date) : "Not recorded";
       const sources = Array.isArray(d.link_sources) ? d.link_sources.filter(Boolean).join(", ") : "";
       const source = sources || d.library || "Not recorded";
       parts.push('<li class="ves-doc-item">');
       parts.push('<div class="ves-doc-title"><span class="ves-pill">' + esc(docKindLabel(d.doc_kind)) + '</span> <strong>' + esc(title) + '</strong></div>');
       parts.push('<div class="ves-meta">Date: ' + esc(date) + ' · Source: ' + esc(source) + '</div>');
-      if (String(d.doc_kind) === "outlook_only") {
+      if (outlook) {
+        parts.push('<div class="ves-meta">Subject: ' + esc(d.title ? String(d.title) : "Not recorded") + '</div>');
         parts.push('<div class="ves-meta">Sender company: ' + esc(recorded(d.sender_company)) + '</div>');
         parts.push('<div class="ves-meta">Summary: ' + esc(recorded(d.summary)) + '</div>');
         parts.push('<div class="ves-meta">Mailbox: ' + esc(recorded(d.mailbox)) + '</div>');
-        parts.push('<p class="hint">Outlook email record. Not a file link.</p>');
+        const saved = d.saved_document && typeof d.saved_document === "object" ? d.saved_document : null;
+        const savedHref = saved && saved.path ? buildSharePointUrl(base, saved.path, data.sharepoint_library_map) : null;
+        if (saved && saved.path) {
+          parts.push('<div class="ves-doc-path"><code>' + esc(saved.path) + '</code></div>');
+          if (savedHref) {
+            parts.push('<a class="ves-doc-link tap" href="' + esc(savedHref) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
+          } else if (base == null) {
+            parts.push('<p class="hint">Link not set up yet</p>');
+          } else {
+            parts.push('<p class="hint">Link unavailable</p>');
+          }
+          parts.push('<button type="button" class="secondary tap ves-copy-btn" data-ves-copy-path="' + esc(saved.path) + '">Copy path</button>');
+          if (savedHref) {
+            parts.push(' <button type="button" class="secondary tap ves-copy-btn" data-ves-copy-link="' + esc(savedHref) + '">Copy link</button>');
+          }
+        }
+        const search = outlookSearchText(d);
+        if (search) {
+          parts.push('<div class="ves-meta ves-outlook-search">Search text: <code>' + esc(search) + '</code></div>');
+          parts.push('<a class="ves-doc-link tap" href="' + OUTLOOK_MAIL_URL + '" target="_blank" rel="noopener noreferrer">Search in Outlook</a>');
+          parts.push(' <button type="button" class="secondary tap ves-copy-btn" data-ves-copy-search="' + esc(search) + '">Copy search</button>');
+          parts.push('<p class="hint">Opens Outlook on the web. Paste the search text into its search box.</p>');
+        } else {
+          parts.push('<p class="hint">No subject recorded, so there is no Outlook search.</p>');
+        }
       } else if (!d.path) {
         parts.push('<p class="hint">No file link. Archive record only.</p>');
       } else {
