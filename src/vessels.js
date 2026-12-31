@@ -521,6 +521,17 @@ export function installVessels(opts) {
       if (currentDetailId) loadDetailById(currentDetailId, currentDetailFallbackRow);
       return;
     }
+    const copyBtn = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-copy-path]") : null;
+    if (copyBtn && copyBtn.dataset && copyBtn.dataset.vesCopyPath) {
+      const path = copyBtn.dataset.vesCopyPath;
+      const done = () => { copyBtn.textContent = "Path copied"; };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(path).then(done).catch(() => { copyBtn.textContent = "Copy failed"; });
+      } else {
+        copyBtn.textContent = "Copy failed";
+      }
+      return;
+    }
     const expBtn = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-expand]") : null;
     if (expBtn && expBtn.dataset && expBtn.dataset.vesExpand) {
       detailExpanded[expBtn.dataset.vesExpand] = true;

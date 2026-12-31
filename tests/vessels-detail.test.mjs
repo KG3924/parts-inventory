@@ -317,3 +317,161 @@ test("detail renders truncated references and unresolved redirects", () => {
   assert.ok(renderVesselDetailHtml({ found: false, redirect_incomplete: true }).includes(notice));
   assert.equal(renderVesselDetailHtml({ ...base, redirect_incomplete: false }).includes(notice), false);
 });
+
+import { buildSharePointUrl } from "../src/vessel-detail.js";
+
+const ZZ_BASE = "https://inmarsystems.sharepoint.com";
+const ZZ_MAP = [
+  { prefix: "ZZ Library", site_path: "sites/ZZSiteA", library_segment: "ZZ Shared A" },
+  { prefix: "ZZ Second Library", site_path: "sites/ZZSiteB", library_segment: "ZZ Shared B" }
+];
+
+function docPayload(extra) {
+  return {
+    found: true,
+    vessel: { id: "zz", name: "ZZ Vessel", level: "vessel" },
+    document_count: 4,
+    documents_total: 4,
+    sharepoint_base_url: ZZ_BASE,
+    sharepoint_library_map: ZZ_MAP,
+    documents: [
+      { id: "d1", doc_kind: "quote", doc_number: "ZZ-Q-1", title: "ZZ Quote <b>One</b>", doc_date: "2026-09-30", library: "ZZ Library", path: "ZZ Library/Quotes/ZZ Quote #1 & more.pdf", link_sources: ["import"] },
+      { id: "d2", doc_kind: "email", title: "ZZ Saved email", doc_date: "2026-09-01", path: "ZZ Library/Mail/ZZ saved.msg", link_sources: ["import"] },
+      { id: "d3", doc_kind: "outlook_only", title: "ZZ Outlook subject", doc_date: "2026-08-01", sender_company: "ZZ Sender Co", summary: "ZZ summary", mailbox: "ZZ mailbox", link_sources: ["import"] },
+      { id: "d4", doc_kind: "archive_record", title: "ZZ Archive", doc_date: null, path: null, link_sources: ["archive"] }
+    ],
+    ...extra
+  };
+}
+
+test("documents list renders kinds, links, Outlook-only records, and escapes values", () => {
+  const html = renderVesselDetailHtml(docPayload({}));
+  assert.ok(html.includes("Quotes (1)"));
+  assert.ok(html.includes("Saved emails (1)"));
+  assert.ok(html.includes("Outlook emails (1)"));
+  assert.ok(html.includes("Other files (1)"));
+  assert.ok(html.includes("Open in SharePoint"));
+  assert.ok(html.includes('rel="noopener noreferrer"'));
+  assert.ok(html.includes('target="_blank"'));
+  assert.ok(html.includes("ZZ%20Quote%20%231%20%26%20more.pdf"));
+  assert.equal(html.includes("<b>One</b>"), false);
+  assert.ok(html.includes("&lt;b&gt;One&lt;/b&gt;"));
+  assert.ok(html.includes("Sender company: ZZ Sender Co"));
+  assert.ok(html.includes("Outlook email record. Not a file link."));
+  assert.ok(html.includes("No file link. Archive record only."));
+  assert.ok(html.includes("Copy path"));
+  assert.equal(html.includes("Search in Outlook"), false);
+  assert.equal(/href="javascript:/i.test(html), false);
+});
+
+test("null base, null path, and malicious paths stay plain text", () => {
+  const noBase = renderVesselDetailHtml(docPayload({ sharepoint_base_url: null }));
+  assert.ok(noBase.includes("Link not set up yet"));
+  assert.equal(noBase.includes("Open in SharePoint"), false);
+  assert.ok(noBase.includes("ZZ Library/Quotes/ZZ Quote #1 &amp; more.pdf"));
+
+  assert.equal(buildSharePointUrl(null, "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, null, ZZ_MAP), null);
+  assert.equal(buildSharePointUrl("http://inmarsystems.sharepoint.com", "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl("javascript:alert(1)", "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "javascript:alert(1)", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "../secret.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "ZZ Library/../../secret.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "//evil.example.test/x", ZZ_MAP), null);
+
+  const bad = docPayload({});
+  bad.documents = [
+    { id: "b1", doc_kind: "quote", title: "ZZ Bad", path: "javascript:alert(1)", link_sources: ["import"] },
+    { id: "b2", doc_kind: "drawing", title: "ZZ Up", path: "../ZZ/secret.pdf", link_sources: ["import"] }
+  ];
+  const html = renderVesselDetailHtml(bad);
+  assert.equal(html.includes("Open in SharePoint"), false);
+  assert.equal(/href="javascript:/i.test(html), false);
+  assert.equal(html.includes("Link not set up yet"), false);
+  assert.equal((html.match(/Link unavailable/g) || []).length, 2);
+  assert.ok(html.includes("javascript:alert(1)"));
+});
+
+test("document groups page at 25 and note a server cap", () => {
+  const docs = Array.from({ length: 30 }, (_, i) => ({
+    id: "q" + i,
+    doc_kind: "quote",
+    title: "ZZ Quote " + i,
+    doc_date: "2026-01-01",
+    path: "ZZ Library/q" + i + ".pdf",
+    link_sources: ["import"]
+  }));
+  const html = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 30, document_count: 30 }));
+  assert.ok(html.includes("Show all 30"));
+  assert.equal(html.includes("ZZ Quote 29"), false);
+  const all = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 30, document_count: 30 }), { expanded: { "docs:quote": true } });
+  assert.ok(all.includes("ZZ Quote 29"));
+  const capped = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 640, document_count: 640 }));
+  assert.ok(capped.includes("Showing 30 of 640 documents."));
+});
+
+test("before V8 SQL, documents stay count-only", () => {
+  const html = renderVesselDetailHtml({ found: true, vessel: { id: "zz", name: "ZZ Vessel" }, document_count: 5 });
+  assert.ok(html.includes("Documents (5)"));
+  assert.ok(html.includes("Document list appears once the Vessels V8 SQL step is applied."));
+});
+
+test("unpaired surrogate in a document path renders plain text and Link unavailable", () => {
+  const badPath = "ZZ Library/ZZ <bad> \uD800.pdf";
+  assert.equal(buildSharePointUrl(ZZ_BASE, badPath, ZZ_MAP), null);
+  const payload = docPayload({
+    documents: [
+      { id: "s1", doc_kind: "quote", title: "ZZ Broken path", path: badPath, link_sources: ["import"] },
+      { id: "s2", doc_kind: "quote", title: "ZZ Good path", path: "ZZ Library/good.pdf", link_sources: ["import"] }
+    ],
+    documents_total: 2,
+    document_count: 2
+  });
+  let html;
+  assert.doesNotThrow(() => { html = renderVesselDetailHtml(payload); });
+  assert.ok(html.includes("ZZ Library/ZZ &lt;bad&gt; \uD800.pdf"));
+  assert.ok(html.includes("Link unavailable"));
+  assert.equal(html.includes("Link not set up yet"), false);
+  assert.equal((html.match(/Open in SharePoint/g) || []).length, 1);
+});
+
+test("library prefixes map to separate sites; unknown, ambiguous, and wrong-host links stay copyable text", () => {
+  const a = buildSharePointUrl(ZZ_BASE, "ZZ Library/ZZ Folder/a #1.pdf", ZZ_MAP);
+  const b = buildSharePointUrl(ZZ_BASE, "ZZ Second Library/ZZ Folder/b.pdf", ZZ_MAP);
+  assert.equal(a, "https://inmarsystems.sharepoint.com/sites/ZZSiteA/ZZ%20Shared%20A/ZZ%20Folder/a%20%231.pdf");
+  assert.equal(b, "https://inmarsystems.sharepoint.com/sites/ZZSiteB/ZZ%20Shared%20B/ZZ%20Folder/b.pdf");
+
+  for (const wrong of [
+    "https://other.example.test",
+    "https://inmarsystems.sharepoint.com.evil.example.test",
+    "https://other.inmarsystems.sharepoint.com",
+    "http://inmarsystems.sharepoint.com",
+    "https://user@inmarsystems.sharepoint.com",
+    "https://inmarsystems.sharepoint.com:443",
+    "https://inmarsystems.sharepoint.com?x=1",
+    "https://inmarsystems.sharepoint.com#x",
+    "https://inmarsystems.sharepoint.com/sites/ZZSiteA"
+  ]) {
+    assert.equal(buildSharePointUrl(wrong, "ZZ Library/a.pdf", ZZ_MAP), null, wrong);
+  }
+
+  const renderOne = (path, mapping = ZZ_MAP, base = ZZ_BASE) => renderVesselDetailHtml(docPayload({
+    documents: [{ id: "x", doc_kind: "quote", title: "ZZ Doc", path, link_sources: ["import"] }],
+    documents_total: 1, document_count: 1,
+    sharepoint_library_map: mapping, sharepoint_base_url: base
+  }));
+  assert.ok(renderOne("ZZ Library/a.pdf").includes("/sites/ZZSiteA/"));
+  assert.ok(renderOne("ZZ Second Library/a.pdf").includes("/sites/ZZSiteB/"));
+  for (const html of [
+    renderOne("ZZ Unknown Library/a.pdf"),
+    renderOne("ZZ Library/a.pdf", [...ZZ_MAP, { ...ZZ_MAP[0], site_path: "sites/ZZSiteB" }]),
+    renderOne("ZZ Library/a.pdf", [{ ...ZZ_MAP[0], library_segment: null }]),
+    renderOne("ZZ Library/a.pdf", null),
+    renderOne("ZZ Library/a.pdf", ZZ_MAP, "https://other.example.test")
+  ]) {
+    assert.equal(html.includes("Open in SharePoint"), false);
+    assert.ok(html.includes("Link unavailable"));
+    assert.ok(html.includes("Copy path"));
+    assert.equal(html.includes("Link not set up yet"), false);
+  }
+});

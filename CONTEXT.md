@@ -687,3 +687,12 @@ unset PGURI
 - Shows header, level tag, record confidence in words, last contact date and basis in words, aliases, merged-ID redirects, possible duplicates, dropped-entry suggested vessels, platform links, equipment grouped by brand (largest first, `Non-equipment` last, 25 items + `Show all N`, brand confidence in words, `Shared document` text), references, organizations with doc counts, and recorded contacts (names & companies only). Documents list and SharePoint links remain in V8.
 - `schema/ves7_detail.sql` adds `public.vessel_detail(uuid)` and updates `public.vessel_search(text, integer)` so multi-platform queries (e.g. `CVN DDG`) downgrade members of all mentioned platforms unless specifically identified. Both are `SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, staff-gated via `public.profiles`, `EXECUTE` granted only to `authenticated`. Rollback: `schema/ves7_detail_rollback.sql` drops `vessel_detail` and restores the exact V6 `vessel_search` body (MD5 `8d2cd9c35530621c7246379c7b5fb13d`).
 - Apply `schema/ves7_detail.sql` after merging, Pages green, and hard-refreshing phones. **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it. **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
+
+
+## Vessels V8 — Documents list and SharePoint links
+
+- The vessel detail Documents section lists documents grouped by type, with kind, title or file name, date, and source.
+- SharePoint links use `vessels.app_setting.sharepoint_base_url`, restricted to `https://inmarsystems.sharepoint.com`, and the configured `sharepoint_library_map`. Both start null.
+- Each link requires exactly one library-prefix mapping with a confirmed library URL segment. Otherwise the document shows its path as plain text.
+- Outlook-only records are shown without a link. Search in Outlook is V9.
+- `schema/ves8_documents.sql` adds the setting and replaces `public.vessel_detail(uuid)`. `vessels.mask_contact_text` masks contacts and document email metadata.

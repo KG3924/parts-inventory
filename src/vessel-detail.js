@@ -1,11 +1,157 @@
 // Vessels V7 read-only vessel detail renderer and pure helpers.
 // Displays header, aliases, possible duplicates, dropped-entry suggestions,
 // platform links, equipment grouped by brand (paged at 25), references,
-// organizations, and contacts (names & companies only). Documents list is V8.
+// organizations, and contacts (names & companies only). Documents list is added in V8.
 // Colorblind-safe: text labels and symbols only, never color alone.
 // Every dynamic value is HTML-escaped.
 
 export const DETAIL_PAGE_SIZE = 25;
+
+const DOC_GROUPS = [
+  ["quote", "Quotes"],
+  ["invoice", "Invoices"],
+  ["ack", "Acknowledgements"],
+  ["drawing", "Drawings"],
+  ["email", "Saved emails"],
+  ["outlook_only", "Outlook emails"],
+  ["other", "Other files"]
+];
+
+function docGroupKey(kind) {
+  const k = String(kind || "");
+  if (k === "quote" || k === "invoice" || k === "ack" || k === "drawing" || k === "email" || k === "outlook_only") return k;
+  return "other";
+}
+
+function docKindLabel(kind) {
+  const k = String(kind || "");
+  if (k === "quote") return "Quote";
+  if (k === "invoice") return "Invoice";
+  if (k === "ack") return "Acknowledgement";
+  if (k === "drawing") return "Drawing";
+  if (k === "email") return "Saved email";
+  if (k === "outlook_only") return "Outlook email";
+  if (k === "folder") return "Folder";
+  if (k === "archive_record") return "Archive record";
+  return "Other file";
+}
+
+function recorded(value) {
+  const s = value == null ? "" : String(value).trim();
+  return s ? s : "Not recorded";
+}
+
+// Build a SharePoint URL only from an https base and a relative path.
+// Returns null when the base or path is missing or unsafe. Never guesses a URL.
+const SHAREPOINT_BASE = "https://inmarsystems.sharepoint.com";
+
+// Generic rule: the first path segment must match exactly one configured library mapping.
+// Mapping entries are [{ prefix, site_path, library_segment }], stored with the setting.
+// Returns null when anything is missing, unknown, ambiguous, or unsafe. Never guesses a URL.
+export function buildSharePointUrl(base, path, mapping) {
+  try {
+    if (base == null || path == null || !Array.isArray(mapping)) return null;
+    if (base !== SHAREPOINT_BASE) return null;
+    const p = String(path);
+    if (!p || p !== p.trim()) return null;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)) return null;
+    if (p.startsWith("/") || p.startsWith("\\") || p.includes("\\")) return null;
+    const origin = new URL(base);
+    if (origin.protocol !== "https:" || origin.hostname !== "inmarsystems.sharepoint.com"
+        || origin.port || origin.username || origin.password || origin.search || origin.hash
+        || origin.pathname !== "/") return null;
+
+    const segs = p.split("/");
+    if (segs.length < 2 || segs.some(seg => seg === "" || seg === "." || seg === "..")) return null;
+    const matches = mapping.filter(m => m && typeof m === "object"
+      && typeof m.prefix === "string" && m.prefix.toLowerCase() === segs[0].toLowerCase());
+    if (matches.length !== 1 || matches[0].prefix !== segs[0]) return null;
+    const m = matches[0];
+    if (typeof m.site_path !== "string" || !/^(sites|teams)\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(m.site_path)) return null;
+    const site = m.site_path.split("/");
+    if (site.some(seg => seg === "." || seg === "..")) return null;
+    if (typeof m.library_segment !== "string" || !m.library_segment.trim()
+        || /[/\\]/.test(m.library_segment) || m.library_segment === "." || m.library_segment === "..") return null;
+
+    const encoded = [...site, m.library_segment, ...segs.slice(1)].map(seg => encodeURIComponent(seg)).join("/");
+    const href = SHAREPOINT_BASE + "/" + encoded;
+    const out = new URL(href);
+    if (out.protocol !== "https:" || out.host !== origin.host || out.username || out.password
+        || out.search || out.hash) return null;
+    return href;
+  } catch (e) {
+    return null;
+  }
+}
+
+function renderDocumentsHtml(data, expanded, esc) {
+  const docCount = Number(data.document_count || 0);
+  if (!Array.isArray(data.documents)) {
+    return '<section class="ves-section" aria-label="Documents"><h3>Documents (' + esc(docCount) + ')</h3><p class="hint">Document list appears once the Vessels V8 SQL step is applied.</p></section>';
+  }
+  const docs = data.documents;
+  const total = Number(data.documents_total != null ? data.documents_total : docs.length);
+  const base = data.sharepoint_base_url;
+  const parts = [];
+  parts.push('<section class="ves-section" aria-label="Documents"><h3>Documents (' + esc(total) + ')</h3>');
+  if (!docs.length) {
+    parts.push('<p class="hint">No documents recorded.</p></section>');
+    return parts.join("");
+  }
+  const buckets = new Map(DOC_GROUPS.map(([k]) => [k, []]));
+  for (const d of docs) {
+    if (!d) continue;
+    buckets.get(docGroupKey(d.doc_kind)).push(d);
+  }
+  for (const [key, label] of DOC_GROUPS) {
+    const rows = buckets.get(key) || [];
+    if (!rows.length) continue;
+    const expandKey = "docs:" + key;
+    const showAll = Boolean(expanded[expandKey]);
+    const shown = showAll ? rows : rows.slice(0, DETAIL_PAGE_SIZE);
+    parts.push('<h4 class="ves-subhead">' + esc(label) + ' (' + esc(rows.length) + ')</h4>');
+    parts.push('<ul class="ves-doc-list">');
+    for (const d of shown) {
+      const title = d.title || d.doc_number || (d.path ? String(d.path).split("/").filter(Boolean).pop() : "") || "Untitled";
+      const date = d.doc_date ? String(d.doc_date) : "Not recorded";
+      const sources = Array.isArray(d.link_sources) ? d.link_sources.filter(Boolean).join(", ") : "";
+      const source = sources || d.library || "Not recorded";
+      parts.push('<li class="ves-doc-item">');
+      parts.push('<div class="ves-doc-title"><span class="ves-pill">' + esc(docKindLabel(d.doc_kind)) + '</span> <strong>' + esc(title) + '</strong></div>');
+      parts.push('<div class="ves-meta">Date: ' + esc(date) + ' · Source: ' + esc(source) + '</div>');
+      if (String(d.doc_kind) === "outlook_only") {
+        parts.push('<div class="ves-meta">Sender company: ' + esc(recorded(d.sender_company)) + '</div>');
+        parts.push('<div class="ves-meta">Summary: ' + esc(recorded(d.summary)) + '</div>');
+        parts.push('<div class="ves-meta">Mailbox: ' + esc(recorded(d.mailbox)) + '</div>');
+        parts.push('<p class="hint">Outlook email record. Not a file link.</p>');
+      } else if (!d.path) {
+        parts.push('<p class="hint">No file link. Archive record only.</p>');
+      } else {
+        const href = buildSharePointUrl(base, d.path, data.sharepoint_library_map);
+        parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
+        if (href) {
+          parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
+        } else if (base == null) {
+          parts.push('<p class="hint">Link not set up yet</p>');
+        } else {
+          parts.push('<p class="hint">Link unavailable</p>');
+        }
+        parts.push('<button type="button" class="secondary tap ves-copy-btn" data-ves-copy-path="' + esc(d.path) + '">Copy path</button>');
+      }
+      parts.push('</li>');
+    }
+    parts.push('</ul>');
+    if (!showAll && rows.length > DETAIL_PAGE_SIZE) {
+      parts.push('<button type="button" class="secondary tap ves-more-btn" data-ves-expand="' + esc(expandKey) + '">Show all ' + esc(rows.length) + '</button>');
+    }
+  }
+  if (total > docs.length) {
+    parts.push('<p class="hint">Showing ' + esc(docs.length) + ' of ' + esc(total) + ' documents.</p>');
+  }
+  parts.push('</section>');
+  return parts.join("");
+}
+
 
 export function defaultEsc(s) {
   return String(s == null ? "" : s)
@@ -340,11 +486,7 @@ export function renderVesselDetailHtml(data, opts, escFn) {
     parts.push("</section>");
   }
 
-  // Documents count only (SharePoint links & Copy path are V8)
-  const docCount = Number(data.document_count || 0);
-  parts.push(
-    `<section class="ves-section" aria-label="Documents"><h3>Documents (${esc(docCount)})</h3><p class="hint">Document list and SharePoint links arrive in the next update (V8).</p></section>`
-  );
+  parts.push(renderDocumentsHtml(data, expanded, esc));
 
   return parts.join("");
 }

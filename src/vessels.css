@@ -268,3 +268,31 @@ a.ves-hit:focus-visible {
   width: 100%;
   margin-top: 0.5rem;
 }
+
+/* Vessels V8 documents list */
+.ves-doc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ves-doc-item {
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ves-doc-item:last-child { border-bottom: none; }
+.ves-doc-title { margin-bottom: 0.2rem; }
+.ves-doc-path { margin: 0.25rem 0; }
+.ves-doc-path code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+.ves-doc-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0.2rem 0.4rem 0.2rem 0;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.ves-copy-btn { margin-top: 0.25rem; }
