@@ -197,10 +197,10 @@ test("date and search inputs are exactly the listed set", () => {
     while ((m = searchRe.exec(text))) searches.push({ file, tag: m[0].replace(/\\"/g, '"') });
   }
   assert.equal(dates.length, 12, dates.join("\n"));
-  assert.equal(searches.length, 10, searches.map(s => s.tag).join("\n"));
+  assert.equal(searches.length, 11, searches.map(s => s.tag).join("\n"));
   const names = searches.map(s => (s.tag.match(/name="([^"]+)"/) || [])[1]);
   const ids = searches.map(s => (s.tag.match(/id="([^"]+)"/) || [])[1]).sort();
-  assert.deepEqual(ids, ["cust-search", "find-q", "label-search", "po-picker-q", "po-search", "price-hist-q", "quote-part-search", "quotes-search", "search", "search-q"].sort());
+  assert.deepEqual(ids, ["cust-search", "find-q", "label-search", "po-picker-q", "po-search", "price-hist-q", "quote-part-search", "quotes-search", "search", "search-q", "ves-search"].sort());
   for (const tag of searches) {
     for (const attr of ["autocomplete=\"off\"", "autocorrect=\"off\"", "autocapitalize=\"off\"", "spellcheck=\"false\"", "enterkeyhint=\"search\""]) {
       assert.ok(tag.tag.includes(attr), tag.file + " " + tag.tag);
@@ -209,7 +209,7 @@ test("date and search inputs are exactly the listed set", () => {
     assert.ok(name, tag.tag);
     assert.equal(/user|login|email|pass|name/i.test(name), false, name);
   }
-  assert.equal(new Set(names).size, 10);
+  assert.equal(new Set(names).size, 11);
 });
 
 test("window.open is gone from src and index.html", () => {

@@ -285,3 +285,116 @@ test("Customers landing switches between Customers and Vessels, and Vessels hand
   await new Promise(r => setTimeout(r, VESSEL_DEBOUNCE_MS + 40));
   assert.match(vesResults.innerHTML, /Vessels isn't set up yet/);
 });
+
+test("stale delayed responses do not repaint after clearing or changing the search", async () => {
+  const { byId } = installDomStub();
+  installCustomers();
+  byId.get("cust-open-vessels").dispatch("click");
+  const input = byId.get("ves-search");
+  const results = byId.get("ves-results");
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const row = name => ({
+    vessel_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    vessel_key: "ZZ-V6-ONE",
+    name,
+    level: "vessel",
+    match_tier: "exact",
+    match_kind: "name_exact",
+    matched_on: "Matched on vessel name: " + name,
+    original_value: name,
+    is_suggestion: false
+  });
+  const pending = [];
+  window.InmarShop.supabaseClient.rpc = (name, args) =>
+    new Promise((resolve, reject) => pending.push({ q: args.p_q, resolve, reject }));
+
+  async function start(q) {
+    input.value = q;
+    input.dispatch("input");
+    await wait(VESSEL_DEBOUNCE_MS + 40);
+  }
+
+  await start("ZZ old");
+  assert.equal(pending.length, 1);
+  input.value = "";
+  input.dispatch("input");
+  pending.shift().resolve({ data: [row("ZZ old")], error: null });
+  await wait(20);
+  assert.equal(input.value, "");
+  assert.equal(results.innerHTML, "");
+  assert.equal(results.getAttribute("aria-busy"), "false");
+
+  await start("ZZ older");
+  await start("ZZ newer");
+  assert.equal(pending.length, 2);
+  pending[1].resolve({ data: [row("ZZ newer")], error: null });
+  await wait(20);
+  pending[0].reject(new Error("ZZ delayed error"));
+  await wait(20);
+  assert.ok(results.innerHTML.includes("ZZ newer"));
+  assert.equal(results.innerHTML.includes("ZZ older"), false);
+  assert.equal(results.innerHTML.includes("Couldn't search"), false);
+  pending.length = 0;
+
+  // A new edit also invalidates a response before the next debounce fires.
+  await start("ZZ pending");
+  input.value = "ZZ next";
+  input.dispatch("input");
+  pending.shift().resolve({ data: [row("ZZ pending")], error: null });
+  await wait(20);
+  assert.equal(results.innerHTML.includes("ZZ pending"), false);
+  input.value = "";
+  input.dispatch("input");
+});
+
+test("vessel search caps input at 100 characters and moves focus between results and selection", async () => {
+  const { byId } = installDomStub();
+  installCustomers();
+  byId.get("cust-open-vessels").dispatch("click");
+  let focused = null;
+  for (const el of byId.values()) el.focus = () => { focused = el; };
+  const input = byId.get("ves-search");
+  const results = byId.get("ves-results");
+  const calls = [];
+  window.InmarShop.supabaseClient.rpc = async (name, args) => {
+    calls.push(args.p_q);
+    return { data: [{
+      vessel_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+      vessel_key: "ZZ-V6-ONE",
+      name: "ZZ One",
+      level: "vessel",
+      match_tier: "exact",
+      match_kind: "name_exact",
+      is_suggestion: false
+    }], error: null };
+  };
+
+  input.value = "x".repeat(101);
+  input.dispatch("input");
+  await new Promise(r => setTimeout(r, VESSEL_DEBOUNCE_MS + 40));
+  assert.equal(calls.length, 0);
+  assert.ok(results.innerHTML.includes("Search text is too long; use 100 characters or fewer"));
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+
+  input.value = "x".repeat(100);
+  input.dispatch("input");
+  assert.equal(input.getAttribute("aria-invalid"), "false");
+  await new Promise(r => setTimeout(r, VESSEL_DEBOUNCE_MS + 40));
+  assert.equal(calls.length, 1);
+
+  const hit = makeElement("a", "");
+  hit.dataset.vesI = "0";
+  hit.focus = () => { focused = hit; };
+  let present = true;
+  results.contains = el => present && el === hit;
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  assert.equal(focused, byId.get("ves-detail-title"));
+  byId.get("ves-detail-back").dispatch("click");
+  assert.equal(focused, hit);
+  assert.equal(input.value.length, 100);
+
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  present = false;
+  byId.get("ves-detail-back").dispatch("click");
+  assert.equal(focused, input);
+});

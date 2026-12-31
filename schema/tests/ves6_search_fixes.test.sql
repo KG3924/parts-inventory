@@ -258,6 +258,92 @@ begin
 end $$;
 
 reset role;
+
+-- Full names and aliases containing platform codes, and program-level members
+do $$
+declare
+  b_seed uuid := '77777777-0000-4000-8000-000000000006';
+  v_ddg uuid := (select id from vessels.vessel where vessel_key = 'ZZ-V6-DDG-CLS');
+  v_take uuid := (select id from vessels.vessel where vessel_key = 'ZZ-V6-TAKE-CLS');
+  v_a uuid;
+  v_b uuid;
+  v_program uuid;
+  v_other uuid;
+begin
+  insert into vessels.vessel(vessel_key,name,level,class_type,batch_id)
+  values ('ZZ-V6-FULL-A','DDG 1000 - ZZ Harbor','vessel','DDG',b_seed) returning id into v_a;
+  insert into vessels.vessel(vessel_key,name,level,class_type,batch_id)
+  values ('ZZ-V6-FULL-B','T-AKE 476 - USNS ZZ Vessel','vessel','T-AKE',b_seed) returning id into v_b;
+  insert into vessels.vessel(vessel_key,name,level,class_type,batch_id)
+  values ('ZZ-V6-PROGRAM','DDG 1000 - ZZ Program','program','DDG',b_seed) returning id into v_program;
+  insert into vessels.vessel(vessel_key,name,level,class_type,batch_id)
+  values ('ZZ-V6-PROGRAM-OTHER','ZZ DDG 1000 - ZZ Harbor extension','program','DDG',b_seed) returning id into v_other;
+
+  insert into vessels.vessel_alias(vessel_id,alias,alias_norm,alias_kind,batch_id)
+  values (v_a,'DDG 1000 - ZZ Former Name','ddg 1000 zz former name','name',b_seed),
+         (v_program,'DDG ZZ Program Alias','ddg zz program alias','name',b_seed);
+
+  insert into vessels.search_term(vessel_id,term_kind,term_text,batch_id)
+  values (v_a,'name','DDG 1000 - ZZ Former Name',b_seed),
+         (v_program,'program','DDG ZZ Program Alias',b_seed);
+
+  insert into vessels.platform_map(platform_code,platform_id,vessel_id,relation,confidence,batch_id)
+  values ('DDG',v_ddg,v_a,'class','high',b_seed),
+         ('T-AKE',v_take,v_b,'class','high',b_seed),
+         ('DDG',v_ddg,v_program,'class','high',b_seed),
+         ('DDG',v_ddg,v_other,'class','high',b_seed);
+
+  insert into vessels.search_term(vessel_id,term_kind,term_text,batch_id)
+  select v.id,'name',v.name,b_seed from vessels.vessel v
+  where v.id in (v_a,v_b,v_program,v_other);
+end $$;
+
+set local role authenticated;
+do $$
+declare
+  tc record;
+  v_failures text[] := array[]::text[];
+begin
+  for tc in select * from (values
+    ('DDG DDG 1000 - ZZ Harbor','ZZ-V6-FULL-A'),
+    ('DDG ZZ DDG 1000','ZZ-V6-DDG-OTHER'),
+    ('T-AKE T-AKE 476 - USNS ZZ Vessel','ZZ-V6-FULL-B'),
+    ('DDG DDG 1000 - ZZ Former Name','ZZ-V6-FULL-A'),
+    ('DDG DDG 1000 - ZZ Program','ZZ-V6-PROGRAM'),
+    ('DDG DDG ZZ Program Alias','ZZ-V6-PROGRAM')
+  ) as t(q,k)
+  loop
+    if not exists (
+      select 1 from public.vessel_search(tc.q,100)
+      where vessel_key=tc.k and match_tier='exact' and not is_suggestion
+    ) then
+      v_failures := array_append(v_failures,tc.q);
+      raise notice 'FAIL full name or alias should stay exact: %',tc.q;
+    else
+      raise notice 'PASS full name or alias stays exact: %',tc.q;
+    end if;
+  end loop;
+
+  if exists (
+    select 1 from public.vessel_search('DDG DDG 1000 - ZZ Harbor',100)
+    where vessel_key='ZZ-V6-PROGRAM-OTHER'
+      and (match_tier='exact' or not is_suggestion)
+  ) or not exists (
+    select 1 from public.vessel_search('DDG DDG 1000 - ZZ Harbor',100)
+    where vessel_key='ZZ-V6-PROGRAM-OTHER'
+      and match_tier='did_you_mean' and is_suggestion
+  ) then
+    v_failures := array_append(v_failures,'other program member downgrade');
+  else
+    raise notice 'PASS other program member is still a suggestion';
+  end if;
+
+  if cardinality(v_failures)>0 then
+    raise exception 'FAIL V6 full-name checks: %',array_to_string(v_failures,', ');
+  end if;
+end $$;
+
+reset role;
 rollback;
 
 -- 3. V6 rollback restores V5 body cleanly and re-apply works

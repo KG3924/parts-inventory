@@ -83,6 +83,9 @@ declare
   v_plat_add_root boolean := false;
   v_plat_expand boolean := false;
   v_platform_exempt uuid[] := array[]::uuid[];
+  v_plat_labels text[] := array[]::text[];
+  v_plat_span integer := 0;
+  v_plat_without text;
   v_hull_lo integer := null;
   v_hull_hi integer := null;
   v_found integer := 0;
@@ -297,7 +300,25 @@ begin
         v_plat_candidate := upper(v_words[v_i]);
       end if;
 
+      v_plat_span := case
+        when v_plat_candidate is null then 0
+        when v_i > 1 and v_words[v_i - 1] = 't'
+             and v_words[v_i] in ('ake','ao') then 2
+        else 1
+      end;
+
       if v_plat_candidate is not null then
+        -- Remove only one occurrence of the search's platform code. The
+        -- vessel's own name or alias may itself contain that code.
+        if v_i - v_plat_span >= 0 then
+          v_plat_without := btrim(array_to_string(
+            coalesce(v_words[1:v_i - v_plat_span], array[]::text[])
+            || coalesce(v_words[v_i + 1:v_word_count], array[]::text[]), ' '));
+          if v_plat_without <> '' then
+            v_plat_labels := array_append(v_plat_labels, v_plat_without);
+          end if;
+        end if;
+
         if not (v_plat_candidate = any(v_plat_found)) then
           v_plat_found := array_append(v_plat_found, v_plat_candidate);
         end if;
@@ -310,39 +331,42 @@ begin
     if cardinality(v_plat_found) = 1 then
       v_plat_code := v_plat_found[1];
 
-      -- Identify any specific vessel named by the full query or remaining
-      -- words. Only those specific vessels are exempt from the platform
-      -- member downgrade; all other members remain suggestions.
+      -- Exempt only the vessels and programs whose own name or alias
+      -- matches the full query or the remaining words. The remaining words
+      -- can themselves contain the platform code.
       if cardinality(v_plat_rest) > 0 then
+        v_plat_labels := array_cat(v_plat_labels,
+          array[array_to_string(v_plat_rest, ' '), v_clean, v_clean_no_type]);
+
         select coalesce(array_agg(distinct nv.id), array[]::uuid[])
           into v_platform_exempt
         from (
-          select v.id, lower(btrim(regexp_replace(v.name, '[^a-zA-Z0-9]+', ' ', 'g'))) as label
+          select v.id
           from vessels.vessel v
-          where v.level = 'vessel' and v.merged_into is null
-            and lower(v.name) like '%' || replace(replace(replace(v_plat_rest[1], '\', '\\'), '%', '\%'), '_', '\_') || '%' escape '\'
+          where v.level in ('vessel','program') and v.merged_into is null
+            and lower(btrim(regexp_replace(v.name, '[^a-zA-Z0-9]+', ' ', 'g'))) = any(v_plat_labels)
           union all
-          select a.vessel_id, a.alias_norm
+          select a.vessel_id
           from vessels.vessel_alias a
-          where a.alias_norm in (array_to_string(v_plat_rest, ' '), v_clean, v_clean_no_type)
+          where a.alias_norm = any(v_plat_labels)
           union all
-          select ae.vessel_id, ae.alias_norm
+          select ae.vessel_id
           from vessels.vessel_alias_extra ae
           where ae.review_state <> 'rejected'
-            and ae.alias_norm in (array_to_string(v_plat_rest, ' '), v_clean, v_clean_no_type)
+            and ae.alias_norm = any(v_plat_labels)
           union all
-          select vh.id, v_clean as label
+          select vh.id
           from vessels.vessel vh
           cross join lateral unnest(string_to_array(vh.hull_no, ';')) as h
           where v_has_digit
-            and vh.level = 'vessel' and vh.merged_into is null
+            and vh.level in ('vessel','program') and vh.merged_into is null
             and vh.hull_no is not null
             and length(v_code) >= 2
             and upper(regexp_replace(btrim(h), '[^A-Za-z0-9]', '', 'g')) = v_code
+            and v_hull_lo is null
         ) named
         join vessels.vessel nv on nv.id = named.id
-        where nv.level = 'vessel' and nv.merged_into is null
-          and named.label in (array_to_string(v_plat_rest, ' '), v_clean, v_clean_no_type)
+        where nv.level in ('vessel','program') and nv.merged_into is null
           and not exists (
             select 1 from vessels.platform_map root
             where root.platform_code = v_plat_code and root.platform_id = nv.id

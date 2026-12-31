@@ -200,13 +200,13 @@ export const vesselsMarkup = `
   <h2>Vessels</h2>
   <label for="ves-search">Find a vessel</label>
   <input type="search" id="ves-search" name="vessel-lookup" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-describedby="ves-help" placeholder="Name, keyword, hull, customer, part #, NSN, serial, PO, quote, invoice or FFS ref">
-  <p class="hint" id="ves-help">Type a name, keyword, part number or reference. You can also type 'vessel: &lt;name&gt;' or '&lt;company&gt; FOR &lt;vessel&gt;'.</p>
+  <p class="hint" id="ves-help">Type a name, keyword, part number or reference. You can also type 'vessel: &lt;name&gt;' or '&lt;company&gt; FOR &lt;vessel&gt;'. Use 100 characters or fewer.</p>
   <div id="ves-results" aria-live="polite" aria-busy="false"></div>
   <div id="ves-recent" class="ves-recent" hidden></div>
 </div>
 <div class="card" id="ves-detail-view" hidden>
   <div class="btn-group"><button type="button" class="secondary tap" id="ves-detail-back">‹ Back</button></div>
-  <h2 id="ves-detail-title">Vessel</h2>
+  <h2 id="ves-detail-title" tabindex="-1">Vessel</h2>
   <div id="ves-detail-body"></div>
 </div>`;
 
@@ -226,6 +226,11 @@ export function installVessels(opts) {
   let recent = [];
   let searchSeq = 0;
   let searchTimer = null;
+  let selectedHit = null;
+
+  function focusElement(el) {
+    if (el && typeof el.focus === "function") el.focus();
+  }
 
   function renderRecent() {
     if (!recentBox) return;
@@ -258,7 +263,7 @@ export function installVessels(opts) {
     renderRecent();
   }
 
-  function openDetail(row) {
+  function openDetail(row, hit) {
     if (!row) return;
     rememberRecent(row);
     const esc = getEsc();
@@ -278,19 +283,41 @@ export function installVessels(opts) {
       + (row.matched_on ? `<dt>Matched on</dt><dd>${esc(row.matched_on)}</dd>` : "")
       + (row.original_value ? `<dt>Original</dt><dd><code>${esc(row.original_value)}</code></dd>` : "")
       + `</dl><p class="hint" style="margin-top:0.85rem;">Full vessel details (equipment, documents, contacts) open here in the next update (V7).</p>`;
+    selectedHit = hit || null;
     searchView.hidden = true;
     detailView.hidden = false;
     if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
+    focusElement($("ves-detail-title"));
+  }
+
+  function showTooLong() {
+    setResults("list", input.value, [{
+      vessel_id: null,
+      match_tier: "no_match",
+      match_kind: "no_match",
+      matched_on: "Search text is too long; use 100 characters or fewer",
+      original_value: null,
+      is_suggestion: false
+    }]);
+    input.setAttribute("aria-invalid", "true");
   }
 
   async function runSearch() {
     clearTimeout(searchTimer);
+    const seq = ++searchSeq;
     if (suggestIsClosed(input)) {
       setResults("empty");
       return;
     }
     const q = input.value.trim();
-    const seq = ++searchSeq;
+    input.setAttribute("aria-invalid", "false");
+    if (Array.from(input.value).length > VESSEL_SEARCH_MAX_CHARS) {
+      let current;
+      try { current = shop(); } catch (e) { current = null; }
+      if (!current || !current.supabaseClient || !current.currentUser || !current.currentUser()) setResults("signin");
+      else showTooLong();
+      return;
+    }
     if (!q) {
       setResults("empty");
       return;
@@ -345,15 +372,24 @@ export function installVessels(opts) {
 
   function hideAll() {
     clearTimeout(searchTimer);
+    searchSeq++;
     searchView.hidden = true;
     detailView.hidden = true;
   }
 
   input.addEventListener("input", () => {
     clearTimeout(searchTimer);
+    searchSeq++;
+    input.setAttribute("aria-invalid", "false");
     const q = input.value.trim();
     if (!q) {
       setResults("empty");
+      return;
+    }
+    // Clear earlier results so they cannot be opened for a different search.
+    setResults("empty");
+    if (Array.from(input.value).length > VESSEL_SEARCH_MAX_CHARS) {
+      runSearch();
       return;
     }
     searchTimer = setTimeout(runSearch, VESSEL_DEBOUNCE_MS);
@@ -368,7 +404,7 @@ export function installVessels(opts) {
     if (!hit) return;
     ev.preventDefault();
     const row = flatHits[Number(hit.dataset.vesI)];
-    if (row) openDetail(row);
+    if (row) openDetail(row, hit);
   });
 
   if (recentBox) {
@@ -377,7 +413,7 @@ export function installVessels(opts) {
       if (!hit) return;
       ev.preventDefault();
       const row = recent[Number(hit.dataset.vesRecent)];
-      if (row) openDetail(row);
+      if (row) openDetail(row, hit);
     });
   }
 
@@ -389,6 +425,10 @@ export function installVessels(opts) {
   $("ves-detail-back").addEventListener("click", () => {
     detailView.hidden = true;
     searchView.hidden = false;
+    const container = resultsBox.contains && selectedHit && resultsBox.contains(selectedHit) ? resultsBox
+      : recentBox && !recentBox.hidden && recentBox.contains && selectedHit && recentBox.contains(selectedHit) ? recentBox : null;
+    focusElement(container ? selectedHit : input);
+    selectedHit = null;
   });
 
   return { openSearch, hideAll, runSearch };
