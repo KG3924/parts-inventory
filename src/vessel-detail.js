@@ -1,11 +1,140 @@
 // Vessels V7 read-only vessel detail renderer and pure helpers.
 // Displays header, aliases, possible duplicates, dropped-entry suggestions,
 // platform links, equipment grouped by brand (paged at 25), references,
-// organizations, and contacts (names & companies only). Documents list is V8.
+// organizations, and contacts (names & companies only). Documents list is added in V8.
 // Colorblind-safe: text labels and symbols only, never color alone.
 // Every dynamic value is HTML-escaped.
 
 export const DETAIL_PAGE_SIZE = 25;
+
+const DOC_GROUPS = [
+  ["quote", "Quotes"],
+  ["invoice", "Invoices"],
+  ["ack", "Acknowledgements"],
+  ["drawing", "Drawings"],
+  ["email", "Saved emails"],
+  ["outlook_only", "Outlook emails"],
+  ["other", "Other files"]
+];
+
+function docGroupKey(kind) {
+  const k = String(kind || "");
+  if (k === "quote" || k === "invoice" || k === "ack" || k === "drawing" || k === "email" || k === "outlook_only") return k;
+  return "other";
+}
+
+function docKindLabel(kind) {
+  const k = String(kind || "");
+  if (k === "quote") return "Quote";
+  if (k === "invoice") return "Invoice";
+  if (k === "ack") return "Acknowledgement";
+  if (k === "drawing") return "Drawing";
+  if (k === "email") return "Saved email";
+  if (k === "outlook_only") return "Outlook email";
+  if (k === "folder") return "Folder";
+  if (k === "archive_record") return "Archive record";
+  return "Other file";
+}
+
+function recorded(value) {
+  const s = value == null ? "" : String(value).trim();
+  return s ? s : "Not recorded";
+}
+
+// Build a SharePoint URL only from an https base and a relative path.
+// Returns null when the base or path is missing or unsafe. Never guesses a URL.
+export function buildSharePointUrl(base, path) {
+  if (base == null || path == null) return null;
+  const b = String(base).trim();
+  const p = String(path).trim();
+  if (!b || !p) return null;
+  if (!/^https:\/\//i.test(b)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)) return null;
+  if (p.startsWith("//") || p.startsWith("\\")) return null;
+  let origin;
+  try { origin = new URL(b); } catch (e) { return null; }
+  if (origin.protocol !== "https:") return null;
+  if (origin.username || origin.password) return null;
+  if (!origin.hostname) return null;
+  const segs = p.replace(/\\/g, "/").split("/").filter(seg => seg !== "");
+  if (!segs.length) return null;
+  if (segs.some(seg => seg === "." || seg === "..")) return null;
+  const encoded = segs.map(seg => encodeURIComponent(seg)).join("/");
+  const href = b.replace(/\/+$/, "") + "/" + encoded;
+  let out;
+  try { out = new URL(href); } catch (e) { return null; }
+  if (out.protocol !== "https:") return null;
+  if (out.host !== origin.host) return null;
+  if (out.username || out.password) return null;
+  return href;
+}
+
+function renderDocumentsHtml(data, expanded, esc) {
+  const docCount = Number(data.document_count || 0);
+  if (!Array.isArray(data.documents)) {
+    return '<section class="ves-section" aria-label="Documents"><h3>Documents (' + esc(docCount) + ')</h3><p class="hint">Document list appears once the Vessels V8 SQL step is applied.</p></section>';
+  }
+  const docs = data.documents;
+  const total = Number(data.documents_total != null ? data.documents_total : docs.length);
+  const base = data.sharepoint_base_url;
+  const parts = [];
+  parts.push('<section class="ves-section" aria-label="Documents"><h3>Documents (' + esc(total) + ')</h3>');
+  if (!docs.length) {
+    parts.push('<p class="hint">No documents recorded.</p></section>');
+    return parts.join("");
+  }
+  const buckets = new Map(DOC_GROUPS.map(([k]) => [k, []]));
+  for (const d of docs) {
+    if (!d) continue;
+    buckets.get(docGroupKey(d.doc_kind)).push(d);
+  }
+  for (const [key, label] of DOC_GROUPS) {
+    const rows = buckets.get(key) || [];
+    if (!rows.length) continue;
+    const expandKey = "docs:" + key;
+    const showAll = Boolean(expanded[expandKey]);
+    const shown = showAll ? rows : rows.slice(0, DETAIL_PAGE_SIZE);
+    parts.push('<h4 class="ves-subhead">' + esc(label) + ' (' + esc(rows.length) + ')</h4>');
+    parts.push('<ul class="ves-doc-list">');
+    for (const d of shown) {
+      const title = d.title || d.doc_number || (d.path ? String(d.path).split("/").filter(Boolean).pop() : "") || "Untitled";
+      const date = d.doc_date ? String(d.doc_date) : "Not recorded";
+      const sources = Array.isArray(d.link_sources) ? d.link_sources.filter(Boolean).join(", ") : "";
+      const source = sources || d.library || "Not recorded";
+      parts.push('<li class="ves-doc-item">');
+      parts.push('<div class="ves-doc-title"><span class="ves-pill">' + esc(docKindLabel(d.doc_kind)) + '</span> <strong>' + esc(title) + '</strong></div>');
+      parts.push('<div class="ves-meta">Date: ' + esc(date) + ' · Source: ' + esc(source) + '</div>');
+      if (String(d.doc_kind) === "outlook_only") {
+        parts.push('<div class="ves-meta">Sender company: ' + esc(recorded(d.sender_company)) + '</div>');
+        parts.push('<div class="ves-meta">Summary: ' + esc(recorded(d.summary)) + '</div>');
+        parts.push('<div class="ves-meta">Mailbox: ' + esc(recorded(d.mailbox)) + '</div>');
+        parts.push('<p class="hint">Outlook email record. Not a file link.</p>');
+      } else if (!d.path) {
+        parts.push('<p class="hint">No file link. Archive record only.</p>');
+      } else {
+        const href = buildSharePointUrl(base, d.path);
+        parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
+        if (href) {
+          parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
+        } else {
+          parts.push('<p class="hint">Link not set up yet</p>');
+        }
+        parts.push('<button type="button" class="secondary tap ves-copy-btn" data-ves-copy-path="' + esc(d.path) + '">Copy path</button>');
+      }
+      parts.push('</li>');
+    }
+    parts.push('</ul>');
+    if (!showAll && rows.length > DETAIL_PAGE_SIZE) {
+      parts.push('<button type="button" class="secondary tap ves-more-btn" data-ves-expand="' + esc(expandKey) + '">Show all ' + esc(rows.length) + '</button>');
+    }
+  }
+  if (total > docs.length) {
+    parts.push('<p class="hint">Showing ' + esc(docs.length) + ' of ' + esc(total) + ' documents.</p>');
+  }
+  parts.push('</section>');
+  return parts.join("");
+}
+
 
 export function defaultEsc(s) {
   return String(s == null ? "" : s)
@@ -340,11 +469,7 @@ export function renderVesselDetailHtml(data, opts, escFn) {
     parts.push("</section>");
   }
 
-  // Documents count only (SharePoint links & Copy path are V8)
-  const docCount = Number(data.document_count || 0);
-  parts.push(
-    `<section class="ves-section" aria-label="Documents"><h3>Documents (${esc(docCount)})</h3><p class="hint">Document list and SharePoint links arrive in the next update (V8).</p></section>`
-  );
+  parts.push(renderDocumentsHtml(data, expanded, esc));
 
   return parts.join("");
 }

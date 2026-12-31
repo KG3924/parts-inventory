@@ -405,3 +405,25 @@ select jsonb_pretty(jsonb_build_object(
 4. Confirm the after-check returns 2 rows (`vessel_detail` and `vessel_search`), both with `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
 
 Local testing note: the V5 and V6 SQL test suites leave their own `vessel_search` installed. On a throwaway local database, re-apply `schema/ves7_detail.sql` after running either suite and before running the V7 tests or another suite against V7.
+
+
+## Vessels V8 run steps (Documents list and SharePoint links)
+
+1. **[Approval]** After QA Sentinel passes the PR, Kyle merges it. Merging deploys the UI; it does not run SQL.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones. Before V8 SQL is applied, the vessel detail page keeps the V7 document count and says the document list appears once the Vessels V8 SQL step is applied.
+3. **[Approval] Apply `schema/ves8_documents.sql`.**
+   - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
+   - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing after-check SELECT.
+4. Confirm the after-check shows `vessel_detail` with `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, and `setting_rows = 1` with `base_is_null = true`.
+5. **Later, separate approved step.** After Kyle has the SharePoint site address, set the base. Replace the placeholder with that https address. Do not run this until Kyle approves that exact step.
+
+```sql
+update vessels.app_setting
+set sharepoint_base_url = 'https://<sharepoint-host>/<site-path>',
+    updated_at = now()
+where id;
+```
+
+Until that base is set, each document with a path shows the path as plain text and "Link not set up yet". Outlook-only email records are listed as non-link records. Search in Outlook stays in V9.
+
+Rollback: `schema/ves8_documents_rollback.sql` restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).

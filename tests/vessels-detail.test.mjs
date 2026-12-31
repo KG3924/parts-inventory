@@ -317,3 +317,95 @@ test("detail renders truncated references and unresolved redirects", () => {
   assert.ok(renderVesselDetailHtml({ found: false, redirect_incomplete: true }).includes(notice));
   assert.equal(renderVesselDetailHtml({ ...base, redirect_incomplete: false }).includes(notice), false);
 });
+
+import { buildSharePointUrl } from "../src/vessel-detail.js";
+
+const ZZ_BASE = "https://sharepoint.example.test/sites/ZZSite";
+
+function docPayload(extra) {
+  return {
+    found: true,
+    vessel: { id: "zz", name: "ZZ Vessel", level: "vessel" },
+    document_count: 4,
+    documents_total: 4,
+    sharepoint_base_url: ZZ_BASE,
+    documents: [
+      { id: "d1", doc_kind: "quote", doc_number: "ZZ-Q-1", title: "ZZ Quote <b>One</b>", doc_date: "2026-09-30", library: "ZZ Library", path: "ZZ Library/Quotes/ZZ Quote #1 & more.pdf", link_sources: ["import"] },
+      { id: "d2", doc_kind: "email", title: "ZZ Saved email", doc_date: "2026-09-01", path: "ZZ Library/Mail/ZZ saved.msg", link_sources: ["import"] },
+      { id: "d3", doc_kind: "outlook_only", title: "ZZ Outlook subject", doc_date: "2026-08-01", sender_company: "ZZ Sender Co", summary: "ZZ summary", mailbox: "ZZ mailbox", link_sources: ["import"] },
+      { id: "d4", doc_kind: "archive_record", title: "ZZ Archive", doc_date: null, path: null, link_sources: ["archive"] }
+    ],
+    ...extra
+  };
+}
+
+test("documents list renders kinds, links, Outlook-only records, and escapes values", () => {
+  const html = renderVesselDetailHtml(docPayload({}));
+  assert.ok(html.includes("Quotes (1)"));
+  assert.ok(html.includes("Saved emails (1)"));
+  assert.ok(html.includes("Outlook emails (1)"));
+  assert.ok(html.includes("Other files (1)"));
+  assert.ok(html.includes("Open in SharePoint"));
+  assert.ok(html.includes('rel="noopener noreferrer"'));
+  assert.ok(html.includes('target="_blank"'));
+  assert.ok(html.includes("ZZ%20Quote%20%231%20%26%20more.pdf"));
+  assert.equal(html.includes("<b>One</b>"), false);
+  assert.ok(html.includes("&lt;b&gt;One&lt;/b&gt;"));
+  assert.ok(html.includes("Sender company: ZZ Sender Co"));
+  assert.ok(html.includes("Outlook email record. Not a file link."));
+  assert.ok(html.includes("No file link. Archive record only."));
+  assert.ok(html.includes("Copy path"));
+  assert.equal(html.includes("Search in Outlook"), false);
+  assert.equal(/href="javascript:/i.test(html), false);
+});
+
+test("null base, null path, and malicious paths stay plain text", () => {
+  const noBase = renderVesselDetailHtml(docPayload({ sharepoint_base_url: null }));
+  assert.ok(noBase.includes("Link not set up yet"));
+  assert.equal(noBase.includes("Open in SharePoint"), false);
+  assert.ok(noBase.includes("ZZ Library/Quotes/ZZ Quote #1 &amp; more.pdf"));
+
+  assert.equal(buildSharePointUrl(null, "ZZ Library/a.pdf"), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, null), null);
+  assert.equal(buildSharePointUrl("http://sharepoint.example.test/sites/ZZSite", "ZZ Library/a.pdf"), null);
+  assert.equal(buildSharePointUrl("javascript:alert(1)", "ZZ Library/a.pdf"), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "javascript:alert(1)"), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "../secret.pdf"), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "ZZ Library/../../secret.pdf"), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "//evil.example.test/x"), null);
+
+  const bad = docPayload({});
+  bad.documents = [
+    { id: "b1", doc_kind: "quote", title: "ZZ Bad", path: "javascript:alert(1)", link_sources: ["import"] },
+    { id: "b2", doc_kind: "drawing", title: "ZZ Up", path: "../ZZ/secret.pdf", link_sources: ["import"] }
+  ];
+  const html = renderVesselDetailHtml(bad);
+  assert.equal(html.includes("Open in SharePoint"), false);
+  assert.equal(/href="javascript:/i.test(html), false);
+  assert.ok(html.includes("Link not set up yet"));
+  assert.ok(html.includes("javascript:alert(1)"));
+});
+
+test("document groups page at 25 and note a server cap", () => {
+  const docs = Array.from({ length: 30 }, (_, i) => ({
+    id: "q" + i,
+    doc_kind: "quote",
+    title: "ZZ Quote " + i,
+    doc_date: "2026-01-01",
+    path: "ZZ Library/q" + i + ".pdf",
+    link_sources: ["import"]
+  }));
+  const html = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 30, document_count: 30 }));
+  assert.ok(html.includes("Show all 30"));
+  assert.equal(html.includes("ZZ Quote 29"), false);
+  const all = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 30, document_count: 30 }), { expanded: { "docs:quote": true } });
+  assert.ok(all.includes("ZZ Quote 29"));
+  const capped = renderVesselDetailHtml(docPayload({ documents: docs, documents_total: 640, document_count: 640 }));
+  assert.ok(capped.includes("Showing 30 of 640 documents."));
+});
+
+test("before V8 SQL, documents stay count-only", () => {
+  const html = renderVesselDetailHtml({ found: true, vessel: { id: "zz", name: "ZZ Vessel" }, document_count: 5 });
+  assert.ok(html.includes("Documents (5)"));
+  assert.ok(html.includes("Document list appears once the Vessels V8 SQL step is applied."));
+});
