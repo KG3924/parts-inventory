@@ -333,7 +333,12 @@ begin
 
   -- With a larger limit, check the 2,000-character raw bound as well.
   actual := vessels.mask_contact_text(repeat('a',1994) || ' zz.rawboundary@example.test end', 3000);
-  if actual is distinct from repeat('a',1994) || ' ' then
+  -- V8 retains the trailing space; V8b trims it. Check the exact result for each version.
+  if actual is distinct from (
+       repeat('a',1994)
+       || case when to_regprocedure('vessels.valid_sharepoint_library_map(jsonb)') is null
+               then ' ' else '' end
+     ) then
     raise exception 'FAIL raw 2000 boundary: %', right(actual,60);
   end if;
 
@@ -387,6 +392,12 @@ end $$;
 
 rollback;
 
+-- Roll back V8b first when this suite is run on V8b, and restore it afterward.
+select to_regprocedure('vessels.valid_sharepoint_library_map(jsonb)') is not null as zz_restore_v8b \gset
+\if :zz_restore_v8b
+\i schema/ves8b_mapping_masking_rollback.sql
+\endif
+
 \i schema/ves8_documents_rollback.sql
 do $$
 declare
@@ -411,4 +422,8 @@ begin
 end $$;
 
 \i schema/ves8_documents.sql
+
+\if :zz_restore_v8b
+\i schema/ves8b_mapping_masking.sql
+\endif
 \echo VES8 tests finished

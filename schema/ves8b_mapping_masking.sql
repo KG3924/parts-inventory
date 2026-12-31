@@ -19,11 +19,21 @@ as $valid$
 declare
   e jsonb;
   v_library text;
+  v_prefix text;
+  v_seen text[] := array[]::text[];
+  v_ws text := '[' || chr(9) || '-' || chr(13) || chr(32) || chr(133) || chr(160)
+    || chr(5760) || chr(8192) || '-' || chr(8202) || chr(8232) || chr(8233)
+    || chr(8239) || chr(8287) || chr(12288) || chr(65279) || ']';
+  v_ctrl text := '[' || chr(1) || '-' || chr(31) || chr(127) || '-' || chr(159)
+    || chr(8232) || chr(8233) || ']';
 begin
   if p_map is null then
     return true;
   end if;
   if jsonb_typeof(p_map) <> 'array' then
+    return false;
+  end if;
+  if jsonb_array_length(p_map) > 50 then
     return false;
   end if;
 
@@ -37,16 +47,26 @@ begin
                   where k not in ('prefix', 'site_path', 'library_segment')) then
       return false;
     end if;
-    if jsonb_typeof(e->'prefix') <> 'string' or btrim(e->>'prefix') = '' then
+    if jsonb_typeof(e->'prefix') <> 'string' then
       return false;
     end if;
+    v_prefix := e->>'prefix';
+    if v_prefix = '' or regexp_replace(v_prefix, v_ws, '', 'g') = ''
+       or strpos(v_prefix, '/') > 0 or v_prefix ~ v_ctrl then
+      return false;
+    end if;
+    if lower(v_prefix) = any(v_seen) then
+      return false;
+    end if;
+    v_seen := array_append(v_seen, lower(v_prefix));
     if jsonb_typeof(e->'site_path') <> 'string'
        or (e->>'site_path') !~ '^(sites|teams)/[A-Za-z0-9_-][A-Za-z0-9._-]*$' then
       return false;
     end if;
     if jsonb_typeof(e->'library_segment') = 'string' then
       v_library := e->>'library_segment';
-      if btrim(v_library) = '' or v_library ~ '^[[:space:]]*$'
+      if v_library = '' or regexp_replace(v_library, v_ws, '', 'g') = ''
+         or v_library ~ v_ctrl
          or strpos(v_library, '/') > 0 or strpos(v_library, chr(92)) > 0
          or v_library in ('.', '..') then
         return false;
@@ -105,14 +125,27 @@ declare
   v_dcode integer;
   v_k integer;
   v_cut text;
+  v_removed text := '';
+  v_cross text;
+  v_after text := '';
+  v_unbroken boolean := false;
   v_phone_pat constant text := '(?:\+[[:space:]]*\(?)?(?:\()?[0-9]+(?:(?:[[:space:]]*[-./–—_,][[:space:]]*|[[:space:]]+|\)[[:space:]]*\(?[[:space:]]*|[[:space:]]+\([[:space:]]*)[0-9]+)*';
 begin
   if p_text is null then
     return null;
   end if;
     v_work := left(p_text, 2000);
-    if length(p_text) > 2000 and substr(p_text, 2001, 1) !~ '[[:space:]]' then
-      v_work := regexp_replace(v_work, '[^[:space:]]+$', '');
+    if length(p_text) > 2000 then
+      v_after := substr(p_text, 2001, 200);
+      if regexp_replace(v_work, '^[[:space:]]+', '') !~ '[[:space:]]'
+         and regexp_replace(v_work, '^[[:space:]]+', '') <> '' then
+        -- Retain one bounded unbroken token; it is masked below and ends in an ellipsis.
+        v_unbroken := true;
+        v_work := regexp_replace(v_work, '^[[:space:]]+', '');
+      elsif substr(p_text, 2001, 1) !~ '[[:space:]]' then
+        v_removed := coalesce(substring(v_work from '([^[:space:]]+)$'), '');
+        v_work := regexp_replace(v_work, '[^[:space:]]+$', '');
+      end if;
     end if;
     v_work := normalize(v_work, NFKC);
     v_work := regexp_replace(v_work,
@@ -257,6 +290,26 @@ begin
   -- a multiword email or phone number. Complete contacts are already masked.
   if length(p_text) > 2000 then
     v_out := regexp_replace(v_out, '[[:space:]]+$', '');
+
+    -- Remove the preceding name when the discarded boundary starts an email marker.
+    if not v_unbroken then
+      v_cross := normalize(v_removed || coalesce(substring(v_after from '^([^[:space:]]+)'), ''), NFKC);
+      if v_removed <> '' and (
+           v_cross ~* '^at$'
+           or lower(v_removed) = 'at'
+           or v_cross ~* '^(?:@|[\[(]at[\])])'
+         )
+         or (substr(p_text, 2001, 1) ~ '[[:space:]]'
+             and v_after ~* '^[[:space:]]+(?:at(?:[[:space:]]|$)|[\[(]at[\])]|@)')
+      then
+        v_out := regexp_replace(v_out, '[[:alnum:]._%+-]+$', '');
+        v_out := regexp_replace(v_out, '[[:space:]]+$', '');
+      end if;
+    else
+      -- Mask an unfinished email at the end of an unbroken token.
+      v_out := regexp_replace(v_out,
+        '[[:alnum:]._%+-]*(?:@|[(]at[)]|[[]at[]]).*$', '[email]', 'i');
+    end if;
     v_out := regexp_replace(v_out,
       '[[:alnum:]._%+-]+(?:[[:space:]]*(?:[(]at[)]|[[]at[]])|[[:space:]]+at(?=[[:space:]]|$))[[:space:]]*(?:[[:alnum:]_-]+[.]?(?:(?:[[:space:]]*(?:[.]|[(]dot[)]|[[]dot[]])|[[:space:]]+dot)[[:space:]]*[[:alnum:]_-]*)*)?[[:space:]]*$',
       '', 'gi');
@@ -267,13 +320,33 @@ begin
         '', 'g');
     end if;
     v_out := regexp_replace(v_out, '[[:space:]]+$', '');
+    if v_unbroken and v_out = '' then
+      v_out := '[phone]';
+    end if;
   end if;
 
   if length(p_text) <= 2000 and v_out = normalize(p_text, NFKC) then
     v_out := p_text;
   end if;
 
-  if p_limit is not null and length(v_out) > p_limit then
+  if v_unbroken and (p_limit is null or length(v_out) <= p_limit) then
+    if p_limit is not null and length(v_out) = p_limit then
+      if p_limit <= 0 then
+        v_out := '';
+      elsif p_limit = 1 then
+        v_out := '…';
+      else
+        v_cut := left(v_out, p_limit - 1);
+        -- Do not leave a partial masking token.
+        if v_cut ~ '[[][a-z]*$' then
+          v_cut := regexp_replace(v_cut, '[[][a-z]*$', '');
+        end if;
+        v_out := v_cut || '…';
+      end if;
+    else
+      v_out := v_out || '…';
+    end if;
+  elsif p_limit is not null and length(v_out) > p_limit then
     if substr(v_out, p_limit + 1, 1) ~ '[[:space:]]' then
       v_cut := left(v_out, p_limit);
     else

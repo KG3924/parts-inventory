@@ -24,6 +24,7 @@ select
 
 
 \i schema/ves8b_mapping_masking.sql
+\i schema/ves8b_mapping_masking.sql
 
 do $$
 declare
@@ -34,6 +35,9 @@ declare
   actual text;
   prefix text;
   tail text;
+  v_field text;
+  v_char integer;
+  v_pair jsonb;
   fn regprocedure;
   t0 timestamptz;
   ms numeric;
@@ -104,6 +108,100 @@ begin
   if (select sharepoint_library_map from vessels.app_setting where id) is distinct from saved then
     raise exception 'FAIL rejected mapping changed saved setting';
   end if;
+
+  -- Live-shaped mapping, using synthetic library and site names.
+  if not vessels.valid_sharepoint_library_map('[
+    {"prefix":"ZZ Alpha - Documents","site_path":"sites/zzalpha","library_segment":"ZZ Shared Documents"},
+    {"prefix":"ZZ Beta - Documents","site_path":"sites/zzbeta","library_segment":"ZZ Shared Documents"}
+  ]'::jsonb) then
+    raise exception 'FAIL live-shaped mapping rejected';
+  end if;
+
+  for v_pair in
+    select value from jsonb_array_elements(jsonb_build_array(
+      jsonb_build_object('name','duplicate prefix','map',jsonb_build_array(good, good || '{"prefix":"zz alpha - documents"}'::jsonb)),
+      jsonb_build_object('name','Unicode duplicate prefix','map',jsonb_build_array(good || '{"prefix":"ZZ Ä - Documents"}'::jsonb, good || '{"prefix":"zz ä - documents"}'::jsonb)),
+      jsonb_build_object('name','slash in prefix','map',jsonb_build_array(good || '{"prefix":"ZZ/Other"}'::jsonb)),
+      jsonb_build_object('name','extra key','map',jsonb_build_array(good || '{"extra":"ZZ"}'::jsonb)),
+      jsonb_build_object('name','51 entries','map',(select jsonb_agg(good || jsonb_build_object('prefix','ZZ Library ' || n)) from generate_series(1,51) n))
+    ))
+  loop
+    begin
+      update vessels.app_setting set sharepoint_library_map=v_pair->'map' where id;
+      raise exception 'FAIL accepted %',v_pair->>'name';
+    exception when check_violation then null;
+    end;
+  end loop;
+
+  foreach v_field in array array['prefix','library_segment'] loop
+    foreach v_char in array array[1,9,10,13,31,127,133,159,8232,8233] loop
+      begin
+        update vessels.app_setting
+        set sharepoint_library_map=jsonb_build_array(good || jsonb_build_object(v_field,'ZZ'||chr(v_char)||'Other'))
+        where id;
+        raise exception 'FAIL accepted control character % in %',v_char,v_field;
+      exception when check_violation then null;
+      end;
+    end loop;
+    foreach v_char in array array[9,32,133,160,5760,8192,8202,8232,8233,8239,8287,12288,65279] loop
+      begin
+        update vessels.app_setting
+        set sharepoint_library_map=jsonb_build_array(good || jsonb_build_object(v_field,chr(v_char)||chr(v_char)))
+        where id;
+        raise exception 'FAIL accepted whitespace % in %',v_char,v_field;
+      exception when check_violation then null;
+      end;
+    end loop;
+  end loop;
+
+  begin
+    update vessels.app_setting
+    set sharepoint_library_map=(select jsonb_agg(good || jsonb_build_object('prefix','ZZ Library ' || n)) from generate_series(1,50) n)
+    where id;
+    raise exception 'ZZ restore' using errcode='Z0001';
+  exception when sqlstate 'Z0001' then null;
+  end;
+  if (select sharepoint_library_map from vessels.app_setting where id) is distinct from saved then
+    raise exception 'FAIL additional validation changed saved setting';
+  end if;
+  raise notice 'PASS duplicate prefixes, slashes, control characters, Unicode whitespace, extra keys, and map size rejected';
+
+
+  foreach tail in array array['john at','john a','john'] loop
+    prefix := left(repeat('word ',400),1990);
+    prefix := prefix || repeat(' ',2000-length(prefix)-length(tail));
+    if tail = 'john at' then
+      actual := vessels.mask_contact_text(prefix || tail || ' XYZ continuation',2000);
+      if actual is distinct from rtrim(prefix) then
+        raise exception 'FAIL name before at, got %',right(actual,60);
+      end if;
+      actual := vessels.mask_contact_text(prefix || tail || 'XYZ continuation',2000);
+    elsif tail = 'john a' then
+      actual := vessels.mask_contact_text(prefix || tail || 't example dot com',2000);
+    else
+      actual := vessels.mask_contact_text(prefix || tail || ' at example dot com',2000);
+    end if;
+    if actual is distinct from rtrim(prefix) then
+      raise exception 'FAIL bare name before email marker %, got %',tail,right(actual,60);
+    end if;
+  end loop;
+
+  prefix := repeat('word ',398) || '    '; -- 1,994 characters
+  actual := vessels.mask_contact_text(prefix || 'john a' || 'pple continuation',2000);
+  if actual is distinct from prefix || 'john' then
+    raise exception 'FAIL ordinary word changed: %',right(actual,60);
+  end if;
+
+  if vessels.mask_contact_text(repeat('a',2500)) is distinct from repeat('a',499)||'…'
+     or vessels.mask_contact_text(repeat('a',2500),2000) is distinct from repeat('a',1999)||'…'
+     or vessels.mask_contact_text(repeat('a',2500),null) is distinct from repeat('a',2000)||'…'
+     or vessels.mask_contact_text(repeat('1',20000)) is distinct from '[phone]…'
+     or vessels.mask_contact_text(repeat('a',1995)||'555123456789',2000) is distinct from repeat('a',1995)||'…'
+     or vessels.mask_contact_text('zz@'||repeat('a',2500),2000) is distinct from '[email]…' then
+    raise exception 'FAIL unbroken text over 2000 characters';
+  end if;
+  raise notice 'PASS bare names at raw cut and unbroken text over 2000 characters';
+
   raise notice 'PASS valid library mappings accepted and invalid entries rejected';
 
   foreach fn in array array[

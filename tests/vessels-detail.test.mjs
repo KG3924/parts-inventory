@@ -486,7 +486,7 @@ function documentAnchors(html) {
     });
 }
 
-const ZZ_IOS_HINT = "On iPhone, if a document opens to a blank page, tap the Safari button in that window, or use Copy path.";
+const ZZ_IOS_HINT = "On iPhone, if a document opens to a blank page, tap Copy link and paste it into Safari, or tap the Safari button in that window.";
 
 test("two consecutive document taps keep independent native links and Copy path", async () => {
   const { byId, panel } = installDomStub();
@@ -577,7 +577,7 @@ test("iPhone document hint appears once only in a home-screen app", () => {
     };
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
-      value: { standalone: standaloneNavigator }
+      value: { standalone: standaloneNavigator, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" }
     });
     return renderVesselDetailHtml(docPayload({}));
   };
@@ -601,4 +601,219 @@ test("iPhone document hint appears once only in a home-screen app", () => {
     if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
     else delete globalThis.navigator;
   }
+});
+
+import { isValidSharePointLibraryMap } from "../src/vessel-detail.js";
+
+test("SharePoint library mapping validation rejects unsafe entries on the client", () => {
+  const good = { prefix: "ZZ Alpha - Documents", site_path: "sites/zzalpha", library_segment: "ZZ Shared Documents" };
+  const second = { prefix: "ZZ Beta - Documents", site_path: "sites/zzbeta", library_segment: "ZZ Shared Documents" };
+  const path = "ZZ Alpha - Documents/ZZ file.pdf";
+  assert.equal(isValidSharePointLibraryMap([good, second]), true);
+  assert.equal(buildSharePointUrl(ZZ_BASE, path, [good, second]),
+    ZZ_BASE + "/sites/zzalpha/ZZ%20Shared%20Documents/ZZ%20file.pdf");
+  assert.equal(isValidSharePointLibraryMap(null), true);
+  assert.equal(isValidSharePointLibraryMap([]), true);
+  assert.equal(isValidSharePointLibraryMap([{ ...good, library_segment: null }]), true);
+
+  const many = n => [good, ...Array.from({ length: n - 1 }, (_, i) => ({ ...second, prefix: "ZZ Library " + i }))];
+  assert.equal(isValidSharePointLibraryMap(many(50)), true);
+
+  const invalid = {
+    "duplicate prefix": [good, { ...second, prefix: "zz alpha - documents" }],
+    "Unicode duplicate prefix": [{ ...good, prefix: "ZZ Ä - Documents" }, { ...second, prefix: "zz ä - documents" }],
+    "slash in prefix": [good, { ...second, prefix: "ZZ/Beta" }],
+    "extra key": [good, { ...second, extra: "ZZ" }],
+    "too many entries": many(51)
+  };
+  for (const field of ["prefix", "library_segment"]) {
+    for (const ch of ["\n", "\r", "\t", "\u0000", "\u001f", "\u007f", "\u0085", "\u009f", "\u2028", "\u2029"]) {
+      invalid[field + " control " + ch.charCodeAt(0)] = [good, { ...second, [field]: "ZZ" + ch + "Other" }];
+    }
+    for (const blank of ["", " ", "\u00a0", "\u1680", "\u2003", "\u202f", "\u205f", "\u3000", "\ufeff"]) {
+      invalid[field + " blank " + JSON.stringify(blank)] = [good, { ...second, [field]: blank }];
+    }
+  }
+  for (const [name, mapping] of Object.entries(invalid)) {
+    assert.equal(isValidSharePointLibraryMap(mapping), false, name);
+    assert.equal(buildSharePointUrl(ZZ_BASE, path, mapping), null, name);
+  }
+});
+
+test("Copy link appears only for safe document links", () => {
+  const payload = docPayload({});
+  const html = renderVesselDetailHtml(payload);
+  const copies = [...html.matchAll(/data-ves-copy-link="([^"]*)">Copy link<\/button>/g)].map(m => m[1]);
+  assert.deepEqual(copies, documentAnchors(html).map(a => a.href));
+  assert.equal(copies.length, 2);
+  for (const a of documentAnchors(html)) assert.equal(a.rel, "noopener noreferrer");
+
+  for (const extra of [
+    { sharepoint_base_url: null },
+    { sharepoint_base_url: "https://other.example.test" },
+    { sharepoint_library_map: null },
+    { documents: [{ id: "x", doc_kind: "quote", path: "ZZ Unknown/ZZ file.pdf" }] },
+    { documents: [{ id: "x", doc_kind: "quote", path: "../ZZ file.pdf" }] },
+    { documents: [{ id: "x", doc_kind: "outlook_only", path: "ZZ Library/ZZ file.pdf" }] }
+  ]) {
+    const out = renderVesselDetailHtml(docPayload(extra));
+    assert.equal(out.includes("data-ves-copy-link"), false);
+  }
+});
+
+const ZZ_IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", maxTouchPoints: 5 };
+
+async function withDocumentPage(options, run) {
+  const saved = new Map();
+  for (const key of ["navigator", "localStorage", "window", "document"]) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const set = (key, value) => Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  try {
+    const { byId, panel } = installDomStub();
+    panel.innerHTML = vesselsMarkup;
+    const stored = new Map(Object.entries(options.storage || {}));
+    const storage = {
+      getItem(key) {
+        if (options.storageFails) throw new Error("ZZ storage blocked");
+        return stored.has(key) ? stored.get(key) : null;
+      },
+      setItem(key, value) {
+        if (options.storageFails) throw new Error("ZZ storage blocked");
+        stored.set(key, String(value));
+      }
+    };
+    set("localStorage", storage);
+    set("navigator", { ...(options.navigator || {}), clipboard: options.clipboard });
+    window.matchMedia = () => ({ matches: Boolean(options.standalone) });
+    const payload = docPayload({});
+    window.InmarShop.supabaseClient.rpc = async fn => {
+      if (fn === "vessel_search") return { data: [{ vessel_id: "zz", vessel_key: "ZZ-1", name: "ZZ Vessel" }], error: null };
+      if (fn === "vessel_detail") return { data: payload, error: null };
+      return { data: null, error: null };
+    };
+    const detailModule = await import("../src/vessel-detail.js?zz=" + (++zzPageNumber));
+    installVessels();
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const input = byId.get("ves-search");
+    input.value = "ZZ";
+    input.dispatch("input");
+    await wait(VESSEL_DEBOUNCE_MS + 40);
+    const hit = makeElement("a", "");
+    hit.dataset.vesI = "0";
+    byId.get("ves-results").contains = el => el === hit;
+    byId.get("ves-results").dispatch("click", { target: hit, preventDefault() {} });
+    await wait(20);
+    await run({ body: byId.get("ves-detail-body"), stored, payload, wait, detailModule });
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+}
+let zzPageNumber = 0;
+
+function fakeButton(attr, data = {}) {
+  const button = makeElement("button", "");
+  Object.assign(button.dataset, data);
+  const hint = makeElement("p", "");
+  const item = makeElement("li", "");
+  const children = [];
+  item.appendChild = child => { children.push(child); return child; };
+  item.querySelector = () => children[0] || null;
+  item.children = children;
+  button.closest = sel => {
+    if (sel === "button[" + attr + "]") return button;
+    if (sel === ".ves-ios-doc-hint") return hint;
+    if (sel === "li") return item;
+    return null;
+  };
+  button.testHint = hint;
+  button.testItem = item;
+  return button;
+}
+
+test("hint is limited to iOS and iPadOS home-screen apps", async () => {
+  const cases = [
+    [{ ...ZZ_IPHONE, standalone: true }, false, true],
+    [ZZ_IPHONE, true, true],
+    [ZZ_IPHONE, false, false],
+    [{ userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)" }, true, true],
+    [{ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", platform: "MacIntel", maxTouchPoints: 5 }, true, true],
+    [{ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)", platform: "MacIntel", maxTouchPoints: 0 }, true, false],
+    [{ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" }, true, false],
+    [{ userAgent: "Mozilla/5.0 (Linux; Android 15)" }, true, false]
+  ];
+  for (const [nav, standalone, expected] of cases) {
+    await withDocumentPage({ navigator: nav, standalone }, async ({ body }) => {
+      assert.equal(body.innerHTML.includes(ZZ_IOS_HINT), expected, JSON.stringify(nav));
+      assert.equal(body.innerHTML.includes("data-ves-dismiss-ios-hint"), expected);
+    });
+  }
+});
+
+test("Copy link copies the anchor URL and provides a manual fallback", async () => {
+  const copied = [];
+  await withDocumentPage({ clipboard: { writeText: async value => { copied.push(value); } } }, async ({ body, wait }) => {
+    const href = documentAnchors(body.innerHTML)[0].href;
+    const button = fakeButton("data-ves-copy-link", { vesCopyLink: href });
+    body.dispatch("click", { target: button, preventDefault() {} });
+    await wait(0);
+    assert.deepEqual(copied, [href]);
+    assert.equal(button.textContent, "Link copied");
+    assert.ok(body.innerHTML.includes('rel="noopener noreferrer"'));
+  });
+
+  for (const clipboard of [
+    undefined,
+    { writeText: async () => { throw new Error("ZZ denied"); } },
+    { get writeText() { throw new Error("ZZ unavailable"); } },
+    { writeText() { throw new Error("ZZ synchronous failure"); } }
+  ]) {
+    await withDocumentPage({ clipboard }, async ({ body, wait }) => {
+      document.createElement = tag => makeElement(tag, "");
+      const href = documentAnchors(body.innerHTML)[0].href;
+      const button = fakeButton("data-ves-copy-link", { vesCopyLink: href });
+      body.dispatch("click", { target: button, preventDefault() {} });
+      await wait(0);
+      assert.equal(button.textContent, "Copy failed");
+      assert.equal(button.testItem.children.length, 1);
+      assert.equal(button.testItem.children[0].value, href);
+      assert.equal(button.testItem.children[0].readOnly, true);
+      body.dispatch("click", { target: button, preventDefault() {} });
+      await wait(0);
+      assert.equal(button.testItem.children.length, 1);
+    });
+  }
+});
+
+test("dismissing the iPhone hint persists and survives storage failures", async () => {
+  let savedStorage;
+  await withDocumentPage({ navigator: ZZ_IPHONE, standalone: true }, async ({ body, stored, payload }) => {
+    const button = fakeButton("data-ves-dismiss-ios-hint");
+    body.dispatch("click", { target: button, preventDefault() {} });
+    assert.equal(button.testHint.hidden, true);
+    assert.equal(stored.size, 1);
+    savedStorage = Object.fromEntries(stored);
+    assert.equal(renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), false);
+  });
+
+  await withDocumentPage({ navigator: ZZ_IPHONE, standalone: true, storage: savedStorage }, async ({ body, detailModule, payload }) => {
+    assert.equal(body.innerHTML.includes(ZZ_IOS_HINT), false);
+    assert.equal(detailModule.renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), false);
+  });
+
+  await withDocumentPage({ navigator: ZZ_IPHONE, standalone: true, storageFails: true }, async ({ body, payload }) => {
+    // A fresh module has no in-memory dismissal.
+    const fresh = await import("../src/vessel-detail.js?zz=blocked");
+    assert.equal(fresh.renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), true);
+    fresh.dismissIosDocumentHint();
+    assert.equal(fresh.renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), false);
+
+    const button = fakeButton("data-ves-dismiss-ios-hint");
+    assert.doesNotThrow(() => body.dispatch("click", { target: button, preventDefault() {} }));
+    assert.equal(button.testHint.hidden, true);
+    assert.equal(renderVesselDetailHtml(payload).includes(ZZ_IOS_HINT), false);
+  });
 });

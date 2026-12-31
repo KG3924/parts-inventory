@@ -430,16 +430,20 @@ where id;
 
 The base is restricted to `https://inmarsystems.sharepoint.com`. Both settings start empty. A document links only when its first path segment matches exactly one mapping entry with a library segment. Unknown or ambiguous prefixes show the path as plain text with Copy path and "Link unavailable". When the base is null, documents show "Link not set up yet". Outlook-only email records are listed as non-link records. Search in Outlook stays in V9.
 
-Rollback: `schema/ves8_documents_rollback.sql` restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).
+Rollback: if V8b is installed, first run `schema/ves8b_mapping_masking_rollback.sql`, then run `schema/ves8_documents_rollback.sql`. The V8 rollback restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).
 
 ### V8b: library mapping validation and masking changes
 
 After merging and waiting for GitHub Pages, hard-refresh phones. After QA, Kyle runs `schema/ves8b_mapping_masking.sql` himself, as-is, in the Supabase SQL Editor. It preserves the existing SharePoint settings. The after-check should return `validator_exists = true` and `library_map_valid = true`. No further set-base update is needed.
 
-Each mapping entry must have exactly `prefix`, `site_path`, and `library_segment`. Use JSON null for an unconfirmed library segment.
+Each mapping entry must have exactly `prefix`, `site_path`, and `library_segment`. Use JSON null for an unconfirmed library segment. A map can contain at most 50 entries. Prefixes must be unique regardless of case and cannot contain a slash. Prefixes and library segments cannot be blank or contain control characters or newlines.
 
 Accepted masking tradeoff: numbers labeled as identifiers remain visible even if they look like phone numbers, for example `Part 555-123-4567` and `PO 555-123-4567`.
 
-To undo V8b, run `schema/ves8b_mapping_masking_rollback.sql`. Run this before any V8 rollback. V8b tests: `schema/tests/ves8b_mapping_masking.test.sql`, starting from V8 state.
+**Rollback order (required):**
+1. First run `schema/ves8b_mapping_masking_rollback.sql`. This restores V8 and preserves the saved SharePoint settings.
+2. Only if you also need to return to V7, run `schema/ves8_documents_rollback.sql`. This drops `vessels.app_setting`, including its saved settings.
+
+To undo only V8b, stop after step 1. V8b tests: `schema/tests/ves8b_mapping_masking.test.sql`, starting from V8 state.
 
 Local testing note: the V5 and V6 SQL test suites replace `public.vessel_search` with their own versions. On a throwaway local database, after running either suite, restore `schema/ves7_detail.sql` and then `schema/ves8_documents.sql`, in that order, before running the next suite or the V8 tests.
