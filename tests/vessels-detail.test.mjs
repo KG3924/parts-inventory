@@ -1,0 +1,319 @@
+// Vessels V7 detail page UI tests (synthetic ZZ fixtures, stubbed Supabase RPC).
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DETAIL_PAGE_SIZE,
+  groupEquipmentByBrand,
+  renderVesselDetailHtml,
+  formatRecordConfidence,
+  formatBrandConfidence,
+  formatContactBasis,
+  isDetailSqlMissing
+} from "../src/vessel-detail.js";
+import { VESSEL_DEBOUNCE_MS } from "../src/vessels.js";
+import { installCustomers } from "../src/customers.js";
+
+function makeElement(tag, id, attrs = {}) {
+  const listeners = new Map();
+  return {
+    tagName: String(tag || "div").toUpperCase(),
+    id: id || "",
+    hidden: Boolean(attrs.hidden),
+    disabled: false,
+    value: "",
+    textContent: "",
+    dataset: {},
+    attrs: { ...attrs },
+    _innerHTML: "",
+    set innerHTML(v) { this._innerHTML = String(v || ""); },
+    get innerHTML() { return this._innerHTML; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatch(type, ev = {}) {
+      for (const fn of (listeners.get(type) || [])) fn(ev);
+    },
+    querySelectorAll() { return []; },
+    blur() {},
+    focus() {},
+    closest(sel) {
+      if (sel === "#" + this.id) return this;
+      if (sel === "a.ves-hit" && this.tagName === "A") return this;
+      if (sel === "button[data-ves-expand]" && this.dataset && this.dataset.vesExpand) return this;
+      if (sel === "a[data-ves-open-id]" && this.dataset && this.dataset.vesOpenId) return this;
+      return null;
+    }
+  };
+}
+
+function installDomStub() {
+  const byId = new Map();
+  const panel = makeElement("div", "customers");
+  Object.defineProperty(panel, "innerHTML", {
+    set(html) {
+      panel._innerHTML = String(html || "");
+      const re = new RegExp('<([a-z0-9-]+)([^>]*?)\\bid="([^"]+)"([^>]*)>', "gi");
+      let m;
+      while ((m = re.exec(panel._innerHTML)) !== null) {
+        const attrsStr = (m[2] || "") + " " + (m[4] || "");
+        const hidden = new RegExp("\\bhidden\\b", "i").test(attrsStr);
+        byId.set(m[3], makeElement(m[1], m[3], { hidden }));
+      }
+    },
+    get() { return panel._innerHTML; }
+  });
+  byId.set("customers", panel);
+  globalThis.document = { getElementById: id => byId.get(id) || null };
+  globalThis.window = {
+    scrollTo() {},
+    InmarShop: {
+      escapeHtml(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      },
+      currentUser: () => "ZZ Test Staff",
+      requireUser: () => true,
+      showStatus() {},
+      plainDbError: () => "Error",
+      supabaseClient: { rpc: async () => ({ data: [], error: null }) }
+    }
+  };
+  return { byId, panel };
+}
+
+test("equipment grouping sorts largest brand first, puts Non-equipment last, and formats confidence in words", () => {
+  assert.equal(formatRecordConfidence("high"), "High");
+  assert.equal(formatRecordConfidence("medium"), "Medium");
+  assert.equal(formatRecordConfidence("low"), "Low");
+  assert.equal(formatBrandConfidence("high"), "Brand: confirmed");
+  assert.equal(formatBrandConfidence("medium"), "Brand: likely");
+  assert.equal(formatBrandConfidence("low"), "Brand: guessed");
+  assert.equal(formatContactBasis("document or email date"), "from a document or email");
+  assert.equal(formatContactBasis("folder modified date only"), "folder date only");
+
+  const rows = [
+    { brand_manufacturer: "ZZ Small", record_type: "equipment", doc_date: "2026-01-01", model_or_part_no: "P1" },
+    { brand_manufacturer: "ZZ Big", record_type: "equipment", doc_date: "2026-05-01", model_or_part_no: "P2" },
+    { brand_manufacturer: "ZZ Big", record_type: "equipment", doc_date: "2026-09-30", model_or_part_no: "P3" },
+    { brand_manufacturer: "ZZ Big", record_type: "non-equipment", doc_date: "2026-10-01", model_or_part_no: "FREIGHT" }
+  ];
+  const groups = groupEquipmentByBrand(rows);
+  assert.deepEqual(groups.map(g => g.brand), ["ZZ Big", "ZZ Small", "Non-equipment"]);
+  assert.equal(groups[0].count, 2);
+  assert.equal(groups[0].lastDate, "2026-09-30");
+  assert.equal(groups[2].isNonEquip, true);
+});
+
+test("renderVesselDetailHtml escapes untrusted text, renders all V7 sections, pages 25+ items, and handles redirects and not-found", () => {
+  const notFound = renderVesselDetailHtml({ found: false });
+  assert.ok(notFound.includes("Vessel not found"));
+
+  const manyEquip = Array.from({ length: 30 }, (_, i) => ({
+    brand_manufacturer: "ZZ Brand",
+    product_family: "Wipers",
+    brand_confidence: "high",
+    record_type: "equipment",
+    model_or_part_no: "ZZ-P-" + i,
+    qty: "1",
+    doc_date: "2026-09-30",
+    doc_type: "quote",
+    doc_number: "ZZ-Q-" + i,
+    shared_document_vessels: i === 0 ? 2 : null
+  }));
+  const payload = {
+    found: true,
+    redirected_from: { id: "old-id", vessel_key: "ZZ-OLD", name: "ZZ <script>Old</script>" },
+    vessel: {
+      id: "new-id",
+      vessel_key: "ZZ-NEW",
+      name: "ZZ <img src=x onerror=alert(1)> Vessel",
+      level: "vessel",
+      is_dropped: false,
+      hull_no: "140",
+      class_type: "Tug",
+      builder: "ZZ Yard",
+      confidence: "high",
+      last_contact: "2026-09-30",
+      last_contact_basis: "document or email date"
+    },
+    aliases: [{ alias: "ZZ <b>Alias</b>" }],
+    parent_platforms: [{ platform_code: "FRC", platform_id: "p1", platform_key: "ZZ-FRC", platform_name: "FRC", platform_level: "class", relation: "class" }],
+    members: [],
+    members_total: 0,
+    equipment: manyEquip,
+    equipment_total: 30,
+    refs: [{ ref_type: "ffs_order", ref_value: "ZZ105024", company: "Solutions" }],
+    refs_total: 1,
+    orgs: [{ org_name: "ZZ Marine", role: "operator", doc_count: 3 }],
+    contacts: [{ contact_text: "ZZ Pat (ZZ Marine)" }],
+    possible_duplicates: [{ other_id: "d1", other_key: "ZZ-DUP", other_name: "ZZ Dup Vessel", decision: null, reason: "shared hull" }],
+    redirects: [{ old_key: "ZZ-OLD-KEY", action: "rename" }],
+    suggested_vessels: [],
+    document_count: 5
+  };
+
+  const html = renderVesselDetailHtml(payload, { expanded: {} });
+  // XSS escaping check: raw <script> or <img must never appear
+  assert.equal(html.includes("<script>"), false);
+  assert.equal(html.includes("<img "), false);
+  assert.ok(html.includes("&lt;script&gt;Old&lt;/script&gt;"));
+  assert.ok(html.includes("Redirected from merged entry"));
+  assert.ok(html.includes("Record confidence: High"));
+  assert.ok(html.includes("from a document or email"));
+  assert.ok(html.includes("Possible duplicate:"));
+  assert.ok(html.includes("(not reviewed)"));
+  assert.ok(html.includes("ZZ Brand · 30 items · last 2026-09-30"));
+  assert.ok(html.includes("Brand: confirmed"));
+  assert.ok(html.includes("Shared document"));
+  assert.ok(html.includes("Show all 30"));
+  assert.equal(html.includes("ZZ-P-29"), false);
+  assert.ok(html.includes("ZZ105024"));
+  assert.ok(html.includes("ZZ Pat (ZZ Marine)"));
+  assert.ok(html.includes("Documents (5)"));
+
+  const htmlExpanded = renderVesselDetailHtml(payload, { expanded: { "brand:0": true } });
+  assert.ok(htmlExpanded.includes("ZZ-P-29"));
+  assert.equal(htmlExpanded.includes("Show all 30"), false);
+});
+
+test("interactive detail flow handles vessel_detail RPC, not-found, redirect, Back keeping search text and focus, and non-staff NULL", async () => {
+  const { byId } = installDomStub();
+  installCustomers();
+  byId.get("cust-open-vessels").dispatch("click");
+  let focused = null;
+  for (const el of byId.values()) el.focus = () => { focused = el; };
+
+  const input = byId.get("ves-search");
+  const results = byId.get("ves-results");
+  const detailTitle = byId.get("ves-detail-title");
+  const detailBody = byId.get("ves-detail-body");
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  const searchRow = {
+    vessel_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+    vessel_key: "ZZ-V7-OLD",
+    name: "ZZ Old",
+    level: "vessel",
+    match_tier: "exact",
+    match_kind: "name_exact",
+    matched_on: "Matched on vessel name: ZZ Old",
+    original_value: "ZZ Old",
+    is_suggestion: false
+  };
+
+  window.InmarShop.supabaseClient.rpc = async (fn, args) => {
+    if (fn === "vessel_search") return { data: [searchRow], error: null };
+    if (fn === "vessel_detail") {
+      return {
+        data: {
+          found: true,
+          redirected_from: { id: args.p_vessel_id, vessel_key: "ZZ-V7-OLD", name: "ZZ Old" },
+          vessel: { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", vessel_key: "ZZ-V7-TARGET", name: "ZZ Target", level: "vessel", confidence: "medium" },
+          aliases: [], parent_platforms: [], members: [], members_total: 0,
+          equipment: [], equipment_total: 0, refs: [], refs_total: 0,
+          orgs: [], contacts: [], possible_duplicates: [], redirects: [], suggested_vessels: [], document_count: 0
+        },
+        error: null
+      };
+    }
+    return { data: null, error: null };
+  };
+
+  input.value = "ZZ Old";
+  input.dispatch("input");
+  await wait(VESSEL_DEBOUNCE_MS + 40);
+
+  const hit = makeElement("a", "");
+  hit.dataset.vesI = "0";
+  hit.focus = () => { focused = hit; };
+  results.contains = el => el === hit;
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+
+  assert.equal(focused, detailTitle);
+  assert.equal(detailTitle.textContent, "ZZ Target");
+  assert.ok(detailBody.innerHTML.includes("Redirected from merged entry"));
+  assert.ok(detailBody.innerHTML.includes("ZZ-V7-TARGET"));
+
+  // Back returns to search with query text and focus preserved
+  byId.get("ves-detail-back").dispatch("click");
+  assert.equal(byId.get("ves-search-view").hidden, false);
+  assert.equal(byId.get("ves-detail-view").hidden, true);
+  assert.equal(input.value, "ZZ Old");
+  assert.equal(focused, hit);
+
+  // Non-staff receives NULL -> renders nothing
+  window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error: null });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.equal(detailBody.innerHTML, "");
+
+
+  // Generic errors must not trigger the pre-migration fallback.
+  for (const error of [
+    { code: "42501", message: "permission denied; related code 42883" },
+    { message: "Network error: could not find the function public.vessel_detail" },
+    { message: "Network error", details: "PGRST202 42883" },
+    { code: "42501", message: "permission denied", details: "42883" }
+  ]) {
+    assert.equal(isDetailSqlMissing(error), false);
+    window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error });
+    results.dispatch("click", { target: hit, preventDefault() {} });
+    await wait(20);
+    assert.ok(detailBody.innerHTML.includes("Couldn't load vessel details — try again.") ||
+              detailBody.innerHTML.includes("Couldn&#39;t load vessel details — try again."));
+    assert.ok(detailBody.innerHTML.includes("Try again"));
+    assert.equal(detailBody.innerHTML.includes("Vessels V7 SQL step"), false);
+    assert.equal(detailBody.innerHTML.includes("ZZ-V7-OLD"), false);
+  }
+  assert.equal(isDetailSqlMissing({ code: "PGRST202" }), true);
+  assert.equal(isDetailSqlMissing({ code: "42883" }), true);
+
+  window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error: null });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.equal(detailTitle.textContent, "Not available");
+  assert.equal(detailBody.innerHTML, "");
+
+  window.InmarShop.supabaseClient.rpc = async () => ({
+    data: {
+      found: true,
+      redirect_incomplete: true,
+      redirected_from: { id: searchRow.vessel_id, vessel_key: "ZZ-V7-OLD", name: "ZZ Old" },
+      vessel: { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", vessel_key: "ZZ-V7-MID", name: "ZZ Middle", level: "vessel" }
+    },
+    error: null
+  });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.ok(detailBody.innerHTML.includes("This record was merged, but its final target could not be resolved."));
+  assert.equal(detailBody.innerHTML.includes("Redirected from merged entry"), false);
+
+  // SQL not installed -> graceful fallback to V6 search row metadata
+  window.InmarShop.supabaseClient.rpc = async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function public.vessel_detail" } });
+  results.dispatch("click", { target: hit, preventDefault() {} });
+  await wait(20);
+  assert.ok(detailBody.innerHTML.includes("ZZ-V7-OLD"));
+  assert.ok(detailBody.innerHTML.includes("Vessels V7 SQL step"));
+});
+
+test("detail renders truncated references and unresolved redirects", () => {
+  const base = { found: true, vessel: { id: "zz", name: "ZZ Vessel", level: "vessel" } };
+  const refs = Array.from({ length: 200 }, (_, i) => ({ ref_type: "other", ref_value: "ZZ-R-" + i }));
+  for (const expanded of [{}, { refs: true }]) {
+    const html = renderVesselDetailHtml({ ...base, refs, refs_total: 503 }, { expanded });
+    assert.ok(html.includes("Showing 200 of 503 references."));
+  }
+  const full = renderVesselDetailHtml({ ...base, refs: refs.slice(0, 2), refs_total: 2 });
+  assert.equal(full.includes("of 2 references."), false);
+  assert.equal(full.includes("final target could not be resolved"), false);
+
+  const notice = "This record was merged, but its final target could not be resolved.";
+  assert.ok(renderVesselDetailHtml({ ...base, redirect_incomplete: true }).includes(notice));
+  assert.ok(renderVesselDetailHtml({ found: false, redirect_incomplete: true }).includes(notice));
+  assert.equal(renderVesselDetailHtml({ ...base, redirect_incomplete: false }).includes(notice), false);
+});

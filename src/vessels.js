@@ -3,6 +3,7 @@
 // Colorblind-safe: every tier uses an explicit text label, distinct symbol, and border style.
 
 import { suggestIsClosed } from "./search-clear.js";
+import { formatDetailHeading, isDetailSqlMissing, renderVesselDetailHtml } from "./vessel-detail.js";
 
 export const VESSEL_SEARCH_CAP = 20;
 export const VESSEL_SEARCH_MAX_CHARS = 100;
@@ -225,8 +226,13 @@ export function installVessels(opts) {
   let flatHits = [];
   let recent = [];
   let searchSeq = 0;
+  let detailSeq = 0;
   let searchTimer = null;
   let selectedHit = null;
+  let currentDetail = null;
+  let currentDetailId = null;
+  let currentDetailFallbackRow = null;
+  let detailExpanded = {};
 
   function focusElement(el) {
     if (el && typeof el.focus === "function") el.focus();
@@ -263,9 +269,7 @@ export function installVessels(opts) {
     renderRecent();
   }
 
-  function openDetail(row, hit) {
-    if (!row) return;
-    rememberRecent(row);
+  function renderFallbackDetail(row, note) {
     const esc = getEsc();
     const tag = levelTag(row);
     const tierKey = row.match_tier && TIER_META[row.match_tier] ? row.match_tier : (row.is_suggestion ? "did_you_mean" : "exact");
@@ -282,12 +286,101 @@ export function installVessels(opts) {
       + (row.last_contact ? `<dt>Last contact</dt><dd>${esc(row.last_contact)}</dd>` : "")
       + (row.matched_on ? `<dt>Matched on</dt><dd>${esc(row.matched_on)}</dd>` : "")
       + (row.original_value ? `<dt>Original</dt><dd><code>${esc(row.original_value)}</code></dd>` : "")
-      + `</dl><p class="hint" style="margin-top:0.85rem;">Full vessel details (equipment, documents, contacts) open here in the next update (V7).</p>`;
-    selectedHit = hit || null;
+      + `</dl><p class="hint" style="margin-top:0.85rem;">${esc(note)}</p>`;
+  }
+
+  function paintLoadedDetail() {
+    const body = $("ves-detail-body");
+    body.setAttribute("aria-busy", "false");
+    if (!currentDetail) {
+      body.innerHTML = "";
+      return;
+    }
+    if (currentDetail.found === false) {
+      $("ves-detail-title").textContent = "Vessel not found";
+    } else if (currentDetail.vessel) {
+      $("ves-detail-title").textContent = formatDetailHeading(currentDetail.vessel);
+    }
+    body.innerHTML = renderVesselDetailHtml(currentDetail, { expanded: detailExpanded }, getEsc());
+  }
+
+  async function loadDetailById(vesselId, fallbackRow, hit) {
+    const seq = ++detailSeq;
+    currentDetail = null;
+    currentDetailId = vesselId;
+    currentDetailFallbackRow = fallbackRow || null;
+    detailExpanded = {};
+    if (hit !== undefined) selectedHit = hit || null;
+    if (fallbackRow) rememberRecent(fallbackRow);
+
+    const titleEl = $("ves-detail-title");
+    const bodyEl = $("ves-detail-body");
+    titleEl.textContent = fallbackRow ? displayVesselTitle(fallbackRow) : "Vessel";
     searchView.hidden = true;
     detailView.hidden = false;
     if (typeof window.scrollTo === "function") window.scrollTo(0, 0);
-    focusElement($("ves-detail-title"));
+    focusElement(titleEl);
+
+    let api;
+    try { api = shop(); } catch (e) { api = null; }
+    if (!api || !api.supabaseClient || !api.currentUser || !api.currentUser()) {
+      bodyEl.setAttribute("aria-busy", "false");
+      bodyEl.innerHTML = '<div class="ves-state-box" role="status"><p>Sign in to see vessels.</p></div>';
+      return;
+    }
+
+    bodyEl.setAttribute("aria-busy", "true");
+    bodyEl.innerHTML = '<p class="hint">Loading vessel details…</p>';
+
+    let res;
+    try {
+      res = await api.supabaseClient.rpc("vessel_detail", { p_vessel_id: vesselId });
+    } catch (e) {
+      if (seq !== detailSeq) return;
+      bodyEl.setAttribute("aria-busy", "false");
+      bodyEl.innerHTML = `<div class="ves-state-box" role="alert"><p class="cust-error">Couldn't load vessel details — try again.</p><button type="button" class="secondary tap" id="ves-detail-retry">Try again</button></div>`;
+      return;
+    }
+    if (seq !== detailSeq) return;
+
+    if (res && res.error) {
+      bodyEl.setAttribute("aria-busy", "false");
+      if (isDetailSqlMissing(res.error) && fallbackRow) {
+        renderFallbackDetail(fallbackRow, "Full vessel details aren't set up yet. The Vessels V7 SQL step hasn't been run.");
+        return;
+      }
+      if (isDetailSqlMissing(res.error)) {
+        bodyEl.innerHTML = `<div class="ves-state-box" role="alert"><h3>Vessel details aren't set up yet</h3><p>The Vessels V7 SQL step hasn't been run.</p></div>`;
+        return;
+      }
+      bodyEl.innerHTML = `<div class="ves-state-box" role="alert"><p class="cust-error">Couldn't load vessel details — try again.</p><button type="button" class="secondary tap" id="ves-detail-retry">Try again</button></div>`;
+      return;
+    }
+
+    const payload = res ? res.data : null;
+    // Authenticated non-staff receive NULL from public.vessel_detail: show nothing identifying.
+    if (payload == null) {
+      bodyEl.setAttribute("aria-busy", "false");
+      titleEl.textContent = "Not available";
+      bodyEl.innerHTML = "";
+      return;
+    }
+    currentDetail = payload;
+    if (payload.vessel && payload.vessel.id) {
+      rememberRecent({
+        vessel_id: payload.vessel.id,
+        vessel_key: payload.vessel.vessel_key,
+        name: payload.vessel.name,
+        level: payload.vessel.level,
+        is_dropped: payload.vessel.is_dropped
+      });
+    }
+    paintLoadedDetail();
+  }
+
+  function openDetail(row, hit) {
+    if (!row || !row.vessel_id) return;
+    loadDetailById(row.vessel_id, row, hit);
   }
 
   function showTooLong() {
@@ -373,6 +466,7 @@ export function installVessels(opts) {
   function hideAll() {
     clearTimeout(searchTimer);
     searchSeq++;
+    detailSeq++;
     searchView.hidden = true;
     detailView.hidden = true;
   }
@@ -422,7 +516,26 @@ export function installVessels(opts) {
     if (onBackToLanding) onBackToLanding();
   });
 
+  $("ves-detail-body").addEventListener("click", ev => {
+    if (ev.target && ev.target.closest && ev.target.closest("#ves-detail-retry")) {
+      if (currentDetailId) loadDetailById(currentDetailId, currentDetailFallbackRow);
+      return;
+    }
+    const expBtn = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-expand]") : null;
+    if (expBtn && expBtn.dataset && expBtn.dataset.vesExpand) {
+      detailExpanded[expBtn.dataset.vesExpand] = true;
+      paintLoadedDetail();
+      return;
+    }
+    const openLink = ev.target && ev.target.closest ? ev.target.closest("a[data-ves-open-id]") : null;
+    if (openLink && openLink.dataset && openLink.dataset.vesOpenId) {
+      ev.preventDefault();
+      loadDetailById(openLink.dataset.vesOpenId, null);
+    }
+  });
+
   $("ves-detail-back").addEventListener("click", () => {
+    detailSeq++;
     detailView.hidden = true;
     searchView.hidden = false;
     const container = resultsBox.contains && selectedHit && resultsBox.contains(selectedHit) ? resultsBox

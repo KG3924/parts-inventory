@@ -394,3 +394,14 @@ select jsonb_pretty(jsonb_build_object(
    - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
    - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
 4. Confirm the after-check returns 1 row: `vessel_search`, `prosecdef = false`, `anon_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
+
+## Vessels V7 run steps (Vessel detail page and multi-platform search fix)
+
+1. **[Approval]** After QA Sentinel passes the PR, Kyle merges it. Merging deploys the UI; it does not run SQL.
+2. Wait for GitHub Pages to be green, then hard-refresh the phones. Before V7 SQL is applied, Customers -> Vessels search continues to work and opening a hit falls back cleanly to the basic V6 metadata view until V7 SQL is run.
+3. **[Approval] Apply `schema/ves7_detail.sql`.**
+   - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
+   - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing after-check SELECT.
+4. Confirm the after-check returns 2 rows (`vessel_detail` and `vessel_search`), both with `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
+
+Local testing note: the V5 and V6 SQL test suites leave their own `vessel_search` installed. On a throwaway local database, re-apply `schema/ves7_detail.sql` after running either suite and before running the V7 tests or another suite against V7.

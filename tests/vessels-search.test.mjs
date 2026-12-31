@@ -213,7 +213,9 @@ test("Customers landing switches between Customers and Vessels, and Vessels hand
       is_suggestion: false
     }
   ];
-  window.InmarShop.supabaseClient.rpc = async () => ({ data: stubRows, error: null });
+  window.InmarShop.supabaseClient.rpc = async (fn) => fn === "vessel_detail"
+    ? { data: { found: true, vessel: { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", vessel_key: "ZZ-V6-KRAMER", name: "ZZ Edward V Kramer", level: "vessel", confidence: "high" }, aliases: [], parent_platforms: [], members: [], members_total: 0, equipment: [], equipment_total: 0, refs: [], refs_total: 0, orgs: [], contacts: [], possible_duplicates: [], redirects: [], suggested_vessels: [], document_count: 0 }, error: null }
+    : { data: stubRows, error: null };
   vesInput.value = "ZZ Kramer";
   vesInput.dispatch("input");
   await new Promise(r => setTimeout(r, VESSEL_DEBOUNCE_MS + 40));
@@ -227,11 +229,11 @@ test("Customers landing switches between Customers and Vessels, and Vessels hand
   fakeAnchor.dataset.vesI = "0";
   let prevented = false;
   vesResults.dispatch("click", { target: fakeAnchor, preventDefault() { prevented = true; } });
+  await new Promise(r => setTimeout(r, 20));
   assert.equal(prevented, true);
   assert.equal(vesSearch.hidden, true);
   assert.equal(vesDetail.hidden, false);
   assert.match(byId.get("ves-detail-body").innerHTML, /ZZ-V6-KRAMER/);
-  assert.match(byId.get("ves-detail-body").innerHTML, /aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/);
 
   // Back from detail keeps search text
   byId.get("ves-detail-back").dispatch("click");
