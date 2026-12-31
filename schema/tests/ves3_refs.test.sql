@@ -124,19 +124,19 @@ begin
   insert into vessels.vessel (vessel_key, name, level, batch_id)
   values ('ZZ-V3-01', 'M/V ZZ Ref Boat', 'vessel', b_v2) returning id into v_id;
   insert into vessels.document (doc_kind, company, path, batch_id)
-  values ('quote', 'S', 'In-Mar Systems - Documents/Quotes/ZZ-Q100.pdf', b_v2) returning id into d_id;
+  values ('quote', 'S', 'ZZ Alpha - Documents/Quotes/ZZ-Q100.pdf', b_v2) returning id into d_id;
   insert into vessels.vessel_document (vessel_id, document_id, link_source) values (v_id, d_id, 'equipment');
 
   -- Stage V3 refs covering NSN (with leading zero + conflicting part mapping), FFS suffix, solicitation, drawing, quote
   insert into vessels.import_batch (id, source_label, status) values (b_v3, 'ZZ V3 ref batch', 'staged');
   insert into vessels.stg_reference_extract (batch_id, row_no, path, ref_type, ref_value, company, vessel_hint, source_kind, part_code, confidence, vessel_id)
   values
-    (b_v3, 1, 'In-Mar Systems - Documents/Quotes/ZZ-Q100.pdf', 'nsn', '3020-01-618-8813', 'S', '', 'raw_quote', 'ZZ-PULLEY-1', 'high', 'ZZ-V3-01'),
-    (b_v3, 2, 'In-Mar Solutions - Documents/Quotes/ZZ-Q200.pdf', 'nsn', '6105-01-505-7609', 'L', '', 'raw_quote', 'ZZ-MOTOR-A', 'high', ''),
-    (b_v3, 3, 'In-Mar Solutions - Documents/Quotes/ZZ-Q201.pdf', 'niin', '01-505-7609', 'L', '', 'nsn_crossref', 'ZZ-MOTOR-B', 'high', ''),
-    (b_v3, 4, 'In-Mar Systems - Documents/Quotes/ZZ-Q100.pdf', 'ffs_order', 'FFS Order No:A105024-1', 'S', '', 'file_name', '', 'high', 'ZZ-V3-01'),
-    (b_v3, 5, 'In-Mar Systems - Documents/Quotes/ZZ-Q100.pdf', 'solicitation', 'SPE7M4-27-T-9999', 'L', '', 'raw_quote', '', 'high', 'ZZ-V3-01'),
-    (b_v3, 6, 'In-Mar Systems - Documents/Quotes/ZZ-Q100.pdf', 'drawing', '140-08D', 'S', '', 'file_name', '', 'high', 'ZZ-V3-01');
+    (b_v3, 1, 'ZZ Alpha - Documents/Quotes/ZZ-Q100.pdf', 'nsn', '3020-01-618-8813', 'S', '', 'raw_quote', 'ZZ-PULLEY-1', 'high', 'ZZ-V3-01'),
+    (b_v3, 2, 'ZZ Beta - Documents/Quotes/ZZ-Q200.pdf', 'nsn', '6105-01-505-7609', 'L', '', 'raw_quote', 'ZZ-MOTOR-A', 'high', ''),
+    (b_v3, 3, 'ZZ Beta - Documents/Quotes/ZZ-Q201.pdf', 'niin', '01-505-7609', 'L', '', 'nsn_crossref', 'ZZ-MOTOR-B', 'high', ''),
+    (b_v3, 4, 'ZZ Alpha - Documents/Quotes/ZZ-Q100.pdf', 'ffs_order', 'FFS Order No:A105024-1', 'S', '', 'file_name', '', 'high', 'ZZ-V3-01'),
+    (b_v3, 5, 'ZZ Alpha - Documents/Quotes/ZZ-Q100.pdf', 'solicitation', 'SPE7M4-27-T-9999', 'L', '', 'raw_quote', '', 'high', 'ZZ-V3-01'),
+    (b_v3, 6, 'ZZ Alpha - Documents/Quotes/ZZ-Q100.pdf', 'drawing', '140-08D', 'S', '', 'file_name', '', 'high', 'ZZ-V3-01');
 
   r1 := vessels.ves3_apply_ref_batch(b_v3, '{"reference_extract": 6, "nsn": 2, "niin": 1, "ffs_order": 1, "solicitation": 1, "drawing": 1}'::jsonb);
 

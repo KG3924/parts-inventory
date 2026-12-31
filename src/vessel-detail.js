@@ -48,9 +48,34 @@ const SHAREPOINT_BASE = "https://inmarsystems.sharepoint.com";
 // Generic rule: the first path segment must match exactly one configured library mapping.
 // Mapping entries are [{ prefix, site_path, library_segment }], stored with the setting.
 // Returns null when anything is missing, unknown, ambiguous, or unsafe. Never guesses a URL.
+// Match the SQL constraint on vessels.app_setting.sharepoint_library_map.
+const MAP_WHITESPACE = /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$/;
+const MAP_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+export function isValidSharePointLibraryMap(mapping) {
+  if (mapping == null) return true;
+  if (!Array.isArray(mapping) || mapping.length > 50) return false;
+  const seen = new Set();
+  for (const entry of mapping) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const keys = Object.keys(entry);
+    if (keys.length !== 3 || !["prefix", "site_path", "library_segment"].every(k => Object.prototype.hasOwnProperty.call(entry, k))) return false;
+    const { prefix, site_path: site, library_segment: library } = entry;
+    if (typeof prefix !== "string" || MAP_WHITESPACE.test(prefix) || prefix.includes("/") || MAP_CONTROL.test(prefix)) return false;
+    const folded = prefix.toLowerCase();
+    if (seen.has(folded)) return false;
+    seen.add(folded);
+    if (typeof site !== "string" || !/^(sites|teams)\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(site)) return false;
+    if (library !== null && (typeof library !== "string" || MAP_WHITESPACE.test(library)
+        || MAP_CONTROL.test(library) || library.includes("/") || library.includes("\\")
+        || library === "." || library === "..")) return false;
+  }
+  return true;
+}
+
 export function buildSharePointUrl(base, path, mapping) {
   try {
-    if (base == null || path == null || !Array.isArray(mapping)) return null;
+    if (base == null || path == null || !Array.isArray(mapping) || !isValidSharePointLibraryMap(mapping)) return null;
     if (base !== SHAREPOINT_BASE) return null;
     const p = String(path);
     if (!p || p !== p.trim()) return null;
@@ -84,6 +109,39 @@ export function buildSharePointUrl(base, path, mapping) {
   }
 }
 
+const IOS_HINT_KEY = "ves-ios-document-hint-dismissed";
+let iosHintDismissed = false;
+
+// Display only: this does not change how document links open.
+function showIosDocumentHint() {
+  if (iosHintDismissed) return false;
+  try {
+    if (globalThis.localStorage && globalThis.localStorage.getItem(IOS_HINT_KEY) === "1") return false;
+  } catch (e) {
+    // Storage may be unavailable; the in-memory dismissal still applies.
+  }
+  if (typeof navigator === "undefined" || !navigator) return false;
+  if (navigator.standalone === true) return true;
+  const standalone = typeof window !== "undefined" && window
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(display-mode: standalone)").matches;
+  if (!standalone) return false;
+  const ua = String(navigator.userAgent || "");
+  const ios = /iPhone|iPad|iPod/i.test(ua);
+  const iPadDesktop = (/Macintosh|Mac OS X/i.test(ua) || navigator.platform === "MacIntel")
+    && Number(navigator.maxTouchPoints) > 1;
+  return ios || iPadDesktop;
+}
+
+export function dismissIosDocumentHint() {
+  iosHintDismissed = true;
+  try {
+    globalThis.localStorage.setItem(IOS_HINT_KEY, "1");
+  } catch (e) {
+    // Keep the dismissal for this page when storage is blocked.
+  }
+}
+
 function renderDocumentsHtml(data, expanded, esc) {
   const docCount = Number(data.document_count || 0);
   if (!Array.isArray(data.documents)) {
@@ -97,6 +155,10 @@ function renderDocumentsHtml(data, expanded, esc) {
   if (!docs.length) {
     parts.push('<p class="hint">No documents recorded.</p></section>');
     return parts.join("");
+  }
+  if (showIosDocumentHint() && docs.some(d => d && String(d.doc_kind) !== "outlook_only"
+      && d.path && buildSharePointUrl(base, d.path, data.sharepoint_library_map))) {
+    parts.push('<p class="hint ves-ios-doc-hint">On iPhone, if a document opens to a blank page, tap Copy link and paste it into Safari, or tap the Safari button in that window. <button type="button" class="secondary tap" data-ves-dismiss-ios-hint aria-label="Dismiss iPhone document hint">Dismiss</button></p>');
   }
   const buckets = new Map(DOC_GROUPS.map(([k]) => [k, []]));
   for (const d of docs) {
@@ -130,6 +192,7 @@ function renderDocumentsHtml(data, expanded, esc) {
         const href = buildSharePointUrl(base, d.path, data.sharepoint_library_map);
         parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
         if (href) {
+          // Leave navigation to the browser: a fresh context for every tap, with no click handler.
           parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
         } else if (base == null) {
           parts.push('<p class="hint">Link not set up yet</p>');
@@ -137,6 +200,9 @@ function renderDocumentsHtml(data, expanded, esc) {
           parts.push('<p class="hint">Link unavailable</p>');
         }
         parts.push('<button type="button" class="secondary tap ves-copy-btn" data-ves-copy-path="' + esc(d.path) + '">Copy path</button>');
+        if (href) {
+          parts.push(' <button type="button" class="secondary tap ves-copy-btn" data-ves-copy-link="' + esc(href) + '">Copy link</button>');
+        }
       }
       parts.push('</li>');
     }

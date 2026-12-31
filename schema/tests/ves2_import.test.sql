@@ -124,19 +124,19 @@ begin
     equipment_family, model_or_part_no, qty, doc_date, doc_type, evidence,
     confidence, shared_document_vessels, source_doc, source
   ) values
-  (b1, 1, 'vessel_equipment.csv', 'ZZ-V-01', 'Wynn', 'Wiper', 'Wipers', 'IM-1279-233', '2', '2026-12-01', 'quote', 'ZZ line', 'high', '1', 'In-Mar Solutions - Documents/Quotes/ZZ-Q1.pdf', 'SharePoint'),
-  (b1, 2, 'vessel_equipment.csv', 'ZZ-V-01', 'Wynn', 'Wiper', 'Wipers', 'IM-1279-233', '2', '2026-12-01', 'quote', 'ZZ line', 'high', '1', 'In-Mar Solutions - Documents/Quotes/ZZ-Q1.pdf', 'SharePoint'),
+  (b1, 1, 'vessel_equipment.csv', 'ZZ-V-01', 'Wynn', 'Wiper', 'Wipers', 'IM-1279-233', '2', '2026-12-01', 'quote', 'ZZ line', 'high', '1', 'ZZ Beta - Documents/Quotes/ZZ-Q1.pdf', 'SharePoint'),
+  (b1, 2, 'vessel_equipment.csv', 'ZZ-V-01', 'Wynn', 'Wiper', 'Wipers', 'IM-1279-233', '2', '2026-12-01', 'quote', 'ZZ line', 'high', '1', 'ZZ Beta - Documents/Quotes/ZZ-Q1.pdf', 'SharePoint'),
   (b1, 3, 'vessel_equipment.csv', 'ZZ-V-02', 'FFS', 'Monitor', 'Firefighting', 'ZZ-MON-1', '1', '2025-06-10', 'invoice', 'ZZ inv', 'high', '1', 'InMar Logs Systems Invoice 99999', 'InMar Logs'),
-  (b1, 1000001, 'dropped_equipment.csv', 'ZZ-DROP-FIFI', 'FFS', 'Monitor', 'Firefighting', 'ZZ-MON-2', '1', '2024-05-01', 'quote', 'ZZ drop', 'medium', '2', 'In-Mar Systems - Documents/Quotes/ZZ-Q2.pdf', 'SharePoint');
+  (b1, 1000001, 'dropped_equipment.csv', 'ZZ-DROP-FIFI', 'FFS', 'Monitor', 'Firefighting', 'ZZ-MON-2', '1', '2024-05-01', 'quote', 'ZZ drop', 'medium', '2', 'ZZ Alpha - Documents/Quotes/ZZ-Q2.pdf', 'SharePoint');
 
   insert into vessels.stg_drawings (batch_id, row_no, vessel_id, drawing_no, title_from_filename, file_date, drawing_path)
   values
-  (b1, 1, 'ZZ-V-01', 'ZZ-DWG-1', 'ZZ Wiper Layout', '2025-01-02', 'In-Mar Systems - Documents/Drawings/ZZ-DWG-1.dwg'),
-  (b1, 2, '', 'ZZ-DWG-GEN', 'ZZ Generic Drawing', '2024-01-01', 'In-Mar Systems - Documents/Drawings/ZZ-GEN.dwg');
+  (b1, 1, 'ZZ-V-01', 'ZZ-DWG-1', 'ZZ Wiper Layout', '2025-01-02', 'ZZ Alpha - Documents/Drawings/ZZ-DWG-1.dwg'),
+  (b1, 2, '', 'ZZ-DWG-GEN', 'ZZ Generic Drawing', '2024-01-01', 'ZZ Alpha - Documents/Drawings/ZZ-GEN.dwg');
 
   insert into vessels.stg_emails (batch_id, row_no, vessel_id, subject, first_date, last_date, saved_file_path, mailbox, sender_company)
   values
-  (b1, 1, 'ZZ-V-01', 'ZZ Saved Mail', '2026-11-01', '2026-11-02', 'In-Mar Systems - Documents/Mail/ZZ-1.msg', 'Saved SharePoint', ''),
+  (b1, 1, 'ZZ-V-01', 'ZZ Saved Mail', '2026-11-01', '2026-11-02', 'ZZ Alpha - Documents/Mail/ZZ-1.msg', 'Saved SharePoint', ''),
   (b1, 2, 'ZZ-V-01', 'ZZ Outlook Only Subject', '2026-12-01', '2026-12-02', '', 'ZZ Outlook', 'ZZ Towing Co');
 
   insert into vessels.stg_possible_duplicates (batch_id, row_no, vessel_id_a, vessel_id_b, reason, confidence, decision)

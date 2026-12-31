@@ -296,3 +296,4 @@ a.ves-hit:focus-visible {
   text-decoration: underline;
 }
 .ves-copy-btn { margin-top: 0.25rem; }
+.ves-manual-link { display: block; width: 100%; box-sizing: border-box; margin-top: 0.25rem; }

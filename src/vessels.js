@@ -3,7 +3,7 @@
 // Colorblind-safe: every tier uses an explicit text label, distinct symbol, and border style.
 
 import { suggestIsClosed } from "./search-clear.js";
-import { formatDetailHeading, isDetailSqlMissing, renderVesselDetailHtml } from "./vessel-detail.js";
+import { dismissIosDocumentHint, formatDetailHeading, isDetailSqlMissing, renderVesselDetailHtml } from "./vessel-detail.js";
 
 export const VESSEL_SEARCH_CAP = 20;
 export const VESSEL_SEARCH_MAX_CHARS = 100;
@@ -519,6 +519,47 @@ export function installVessels(opts) {
   $("ves-detail-body").addEventListener("click", ev => {
     if (ev.target && ev.target.closest && ev.target.closest("#ves-detail-retry")) {
       if (currentDetailId) loadDetailById(currentDetailId, currentDetailFallbackRow);
+      return;
+    }
+    const dismissBtn = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-dismiss-ios-hint]") : null;
+    if (dismissBtn) {
+      dismissIosDocumentHint();
+      const hint = dismissBtn.closest(".ves-ios-doc-hint");
+      if (hint) hint.hidden = true;
+      return;
+    }
+    const copyLink = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-copy-link]") : null;
+    if (copyLink && copyLink.dataset && copyLink.dataset.vesCopyLink) {
+      const url = copyLink.dataset.vesCopyLink;
+      const manualCopy = () => {
+        copyLink.textContent = "Copy failed";
+        const item = copyLink.closest("li");
+        if (!item || typeof document.createElement !== "function") return;
+        let field = item.querySelector ? item.querySelector("input[data-ves-manual-link]") : null;
+        if (!field) {
+          field = document.createElement("input");
+          field.type = "text";
+          field.readOnly = true;
+          field.className = "ves-manual-link";
+          field.setAttribute("data-ves-manual-link", "");
+          field.setAttribute("aria-label", "SharePoint link. Select and copy manually.");
+          item.appendChild(field);
+        }
+        field.value = url;
+        if (typeof field.focus === "function") field.focus();
+        if (typeof field.select === "function") field.select();
+      };
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          Promise.resolve(navigator.clipboard.writeText(url))
+            .then(() => { copyLink.textContent = "Link copied"; })
+            .catch(manualCopy);
+        } else {
+          manualCopy();
+        }
+      } catch (e) {
+        manualCopy();
+      }
       return;
     }
     const copyBtn = ev.target && ev.target.closest ? ev.target.closest("button[data-ves-copy-path]") : null;
