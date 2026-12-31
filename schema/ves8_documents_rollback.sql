@@ -470,6 +470,8 @@ $$;
 revoke execute on function public.vessel_detail(uuid) from public, anon, service_role;
 grant execute on function public.vessel_detail(uuid) to authenticated;
 
+drop function if exists vessels.mask_contact_text(text, integer);
+
 notify pgrst, 'reload schema';
 
 commit;

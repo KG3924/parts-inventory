@@ -320,7 +320,11 @@ test("detail renders truncated references and unresolved redirects", () => {
 
 import { buildSharePointUrl } from "../src/vessel-detail.js";
 
-const ZZ_BASE = "https://sharepoint.example.test/sites/ZZSite";
+const ZZ_BASE = "https://inmarsystems.sharepoint.com";
+const ZZ_MAP = [
+  { prefix: "ZZ Library", site_path: "sites/ZZSiteA", library_segment: "ZZ Shared A" },
+  { prefix: "ZZ Second Library", site_path: "sites/ZZSiteB", library_segment: "ZZ Shared B" }
+];
 
 function docPayload(extra) {
   return {
@@ -329,6 +333,7 @@ function docPayload(extra) {
     document_count: 4,
     documents_total: 4,
     sharepoint_base_url: ZZ_BASE,
+    sharepoint_library_map: ZZ_MAP,
     documents: [
       { id: "d1", doc_kind: "quote", doc_number: "ZZ-Q-1", title: "ZZ Quote <b>One</b>", doc_date: "2026-09-30", library: "ZZ Library", path: "ZZ Library/Quotes/ZZ Quote #1 & more.pdf", link_sources: ["import"] },
       { id: "d2", doc_kind: "email", title: "ZZ Saved email", doc_date: "2026-09-01", path: "ZZ Library/Mail/ZZ saved.msg", link_sources: ["import"] },
@@ -365,14 +370,14 @@ test("null base, null path, and malicious paths stay plain text", () => {
   assert.equal(noBase.includes("Open in SharePoint"), false);
   assert.ok(noBase.includes("ZZ Library/Quotes/ZZ Quote #1 &amp; more.pdf"));
 
-  assert.equal(buildSharePointUrl(null, "ZZ Library/a.pdf"), null);
-  assert.equal(buildSharePointUrl(ZZ_BASE, null), null);
-  assert.equal(buildSharePointUrl("http://sharepoint.example.test/sites/ZZSite", "ZZ Library/a.pdf"), null);
-  assert.equal(buildSharePointUrl("javascript:alert(1)", "ZZ Library/a.pdf"), null);
-  assert.equal(buildSharePointUrl(ZZ_BASE, "javascript:alert(1)"), null);
-  assert.equal(buildSharePointUrl(ZZ_BASE, "../secret.pdf"), null);
-  assert.equal(buildSharePointUrl(ZZ_BASE, "ZZ Library/../../secret.pdf"), null);
-  assert.equal(buildSharePointUrl(ZZ_BASE, "//evil.example.test/x"), null);
+  assert.equal(buildSharePointUrl(null, "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, null, ZZ_MAP), null);
+  assert.equal(buildSharePointUrl("http://inmarsystems.sharepoint.com", "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl("javascript:alert(1)", "ZZ Library/a.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "javascript:alert(1)", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "../secret.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "ZZ Library/../../secret.pdf", ZZ_MAP), null);
+  assert.equal(buildSharePointUrl(ZZ_BASE, "//evil.example.test/x", ZZ_MAP), null);
 
   const bad = docPayload({});
   bad.documents = [
@@ -382,7 +387,8 @@ test("null base, null path, and malicious paths stay plain text", () => {
   const html = renderVesselDetailHtml(bad);
   assert.equal(html.includes("Open in SharePoint"), false);
   assert.equal(/href="javascript:/i.test(html), false);
-  assert.ok(html.includes("Link not set up yet"));
+  assert.equal(html.includes("Link not set up yet"), false);
+  assert.equal((html.match(/Link unavailable/g) || []).length, 2);
   assert.ok(html.includes("javascript:alert(1)"));
 });
 
@@ -408,4 +414,64 @@ test("before V8 SQL, documents stay count-only", () => {
   const html = renderVesselDetailHtml({ found: true, vessel: { id: "zz", name: "ZZ Vessel" }, document_count: 5 });
   assert.ok(html.includes("Documents (5)"));
   assert.ok(html.includes("Document list appears once the Vessels V8 SQL step is applied."));
+});
+
+test("unpaired surrogate in a document path renders plain text and Link unavailable", () => {
+  const badPath = "ZZ Library/ZZ <bad> \uD800.pdf";
+  assert.equal(buildSharePointUrl(ZZ_BASE, badPath, ZZ_MAP), null);
+  const payload = docPayload({
+    documents: [
+      { id: "s1", doc_kind: "quote", title: "ZZ Broken path", path: badPath, link_sources: ["import"] },
+      { id: "s2", doc_kind: "quote", title: "ZZ Good path", path: "ZZ Library/good.pdf", link_sources: ["import"] }
+    ],
+    documents_total: 2,
+    document_count: 2
+  });
+  let html;
+  assert.doesNotThrow(() => { html = renderVesselDetailHtml(payload); });
+  assert.ok(html.includes("ZZ Library/ZZ &lt;bad&gt; \uD800.pdf"));
+  assert.ok(html.includes("Link unavailable"));
+  assert.equal(html.includes("Link not set up yet"), false);
+  assert.equal((html.match(/Open in SharePoint/g) || []).length, 1);
+});
+
+test("library prefixes map to separate sites; unknown, ambiguous, and wrong-host links stay copyable text", () => {
+  const a = buildSharePointUrl(ZZ_BASE, "ZZ Library/ZZ Folder/a #1.pdf", ZZ_MAP);
+  const b = buildSharePointUrl(ZZ_BASE, "ZZ Second Library/ZZ Folder/b.pdf", ZZ_MAP);
+  assert.equal(a, "https://inmarsystems.sharepoint.com/sites/ZZSiteA/ZZ%20Shared%20A/ZZ%20Folder/a%20%231.pdf");
+  assert.equal(b, "https://inmarsystems.sharepoint.com/sites/ZZSiteB/ZZ%20Shared%20B/ZZ%20Folder/b.pdf");
+
+  for (const wrong of [
+    "https://other.example.test",
+    "https://inmarsystems.sharepoint.com.evil.example.test",
+    "https://other.inmarsystems.sharepoint.com",
+    "http://inmarsystems.sharepoint.com",
+    "https://user@inmarsystems.sharepoint.com",
+    "https://inmarsystems.sharepoint.com:443",
+    "https://inmarsystems.sharepoint.com?x=1",
+    "https://inmarsystems.sharepoint.com#x",
+    "https://inmarsystems.sharepoint.com/sites/ZZSiteA"
+  ]) {
+    assert.equal(buildSharePointUrl(wrong, "ZZ Library/a.pdf", ZZ_MAP), null, wrong);
+  }
+
+  const renderOne = (path, mapping = ZZ_MAP, base = ZZ_BASE) => renderVesselDetailHtml(docPayload({
+    documents: [{ id: "x", doc_kind: "quote", title: "ZZ Doc", path, link_sources: ["import"] }],
+    documents_total: 1, document_count: 1,
+    sharepoint_library_map: mapping, sharepoint_base_url: base
+  }));
+  assert.ok(renderOne("ZZ Library/a.pdf").includes("/sites/ZZSiteA/"));
+  assert.ok(renderOne("ZZ Second Library/a.pdf").includes("/sites/ZZSiteB/"));
+  for (const html of [
+    renderOne("ZZ Unknown Library/a.pdf"),
+    renderOne("ZZ Library/a.pdf", [...ZZ_MAP, { ...ZZ_MAP[0], site_path: "sites/ZZSiteB" }]),
+    renderOne("ZZ Library/a.pdf", [{ ...ZZ_MAP[0], library_segment: null }]),
+    renderOne("ZZ Library/a.pdf", null),
+    renderOne("ZZ Library/a.pdf", ZZ_MAP, "https://other.example.test")
+  ]) {
+    assert.equal(html.includes("Open in SharePoint"), false);
+    assert.ok(html.includes("Link unavailable"));
+    assert.ok(html.includes("Copy path"));
+    assert.equal(html.includes("Link not set up yet"), false);
+  }
 });

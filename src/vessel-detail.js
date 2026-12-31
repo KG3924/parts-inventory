@@ -43,30 +43,45 @@ function recorded(value) {
 
 // Build a SharePoint URL only from an https base and a relative path.
 // Returns null when the base or path is missing or unsafe. Never guesses a URL.
-export function buildSharePointUrl(base, path) {
-  if (base == null || path == null) return null;
-  const b = String(base).trim();
-  const p = String(path).trim();
-  if (!b || !p) return null;
-  if (!/^https:\/\//i.test(b)) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)) return null;
-  if (p.startsWith("//") || p.startsWith("\\")) return null;
-  let origin;
-  try { origin = new URL(b); } catch (e) { return null; }
-  if (origin.protocol !== "https:") return null;
-  if (origin.username || origin.password) return null;
-  if (!origin.hostname) return null;
-  const segs = p.replace(/\\/g, "/").split("/").filter(seg => seg !== "");
-  if (!segs.length) return null;
-  if (segs.some(seg => seg === "." || seg === "..")) return null;
-  const encoded = segs.map(seg => encodeURIComponent(seg)).join("/");
-  const href = b.replace(/\/+$/, "") + "/" + encoded;
-  let out;
-  try { out = new URL(href); } catch (e) { return null; }
-  if (out.protocol !== "https:") return null;
-  if (out.host !== origin.host) return null;
-  if (out.username || out.password) return null;
-  return href;
+const SHAREPOINT_BASE = "https://inmarsystems.sharepoint.com";
+
+// Generic rule: the first path segment must match exactly one configured library mapping.
+// Mapping entries are [{ prefix, site_path, library_segment }], stored with the setting.
+// Returns null when anything is missing, unknown, ambiguous, or unsafe. Never guesses a URL.
+export function buildSharePointUrl(base, path, mapping) {
+  try {
+    if (base == null || path == null || !Array.isArray(mapping)) return null;
+    if (base !== SHAREPOINT_BASE) return null;
+    const p = String(path);
+    if (!p || p !== p.trim()) return null;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)) return null;
+    if (p.startsWith("/") || p.startsWith("\\") || p.includes("\\")) return null;
+    const origin = new URL(base);
+    if (origin.protocol !== "https:" || origin.hostname !== "inmarsystems.sharepoint.com"
+        || origin.port || origin.username || origin.password || origin.search || origin.hash
+        || origin.pathname !== "/") return null;
+
+    const segs = p.split("/");
+    if (segs.length < 2 || segs.some(seg => seg === "" || seg === "." || seg === "..")) return null;
+    const matches = mapping.filter(m => m && typeof m === "object"
+      && typeof m.prefix === "string" && m.prefix.toLowerCase() === segs[0].toLowerCase());
+    if (matches.length !== 1 || matches[0].prefix !== segs[0]) return null;
+    const m = matches[0];
+    if (typeof m.site_path !== "string" || !/^(sites|teams)\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(m.site_path)) return null;
+    const site = m.site_path.split("/");
+    if (site.some(seg => seg === "." || seg === "..")) return null;
+    if (typeof m.library_segment !== "string" || !m.library_segment.trim()
+        || /[/\\]/.test(m.library_segment) || m.library_segment === "." || m.library_segment === "..") return null;
+
+    const encoded = [...site, m.library_segment, ...segs.slice(1)].map(seg => encodeURIComponent(seg)).join("/");
+    const href = SHAREPOINT_BASE + "/" + encoded;
+    const out = new URL(href);
+    if (out.protocol !== "https:" || out.host !== origin.host || out.username || out.password
+        || out.search || out.hash) return null;
+    return href;
+  } catch (e) {
+    return null;
+  }
 }
 
 function renderDocumentsHtml(data, expanded, esc) {
@@ -112,12 +127,14 @@ function renderDocumentsHtml(data, expanded, esc) {
       } else if (!d.path) {
         parts.push('<p class="hint">No file link. Archive record only.</p>');
       } else {
-        const href = buildSharePointUrl(base, d.path);
+        const href = buildSharePointUrl(base, d.path, data.sharepoint_library_map);
         parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
         if (href) {
           parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
-        } else {
+        } else if (base == null) {
           parts.push('<p class="hint">Link not set up yet</p>');
+        } else {
+          parts.push('<p class="hint">Link unavailable</p>');
         }
         parts.push('<button type="button" class="secondary tap ves-copy-btn" data-ves-copy-path="' + esc(d.path) + '">Copy path</button>');
       }

@@ -404,7 +404,7 @@ select jsonb_pretty(jsonb_build_object(
    - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing after-check SELECT.
 4. Confirm the after-check returns 2 rows (`vessel_detail` and `vessel_search`), both with `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, `search_path=pg_catalog, pg_temp`. Never re-run `schema/ves1_vessels.sql`.
 
-Local testing note: the V5 and V6 SQL test suites leave their own `vessel_search` installed. On a throwaway local database, re-apply `schema/ves7_detail.sql` after running either suite and before running the V7 tests or another suite against V7.
+Local testing note: the V5 and V6 SQL test suites leave their own `vessel_search` installed. On a throwaway local database, re-apply `schema/ves7_detail.sql` after running either suite and before running the V7 tests or another suite against V7. If V8 is installed, then also re-apply `schema/ves8_documents.sql`.
 
 
 ## Vessels V8 run steps (Documents list and SharePoint links)
@@ -415,15 +415,20 @@ Local testing note: the V5 and V6 SQL test suites leave their own `vessel_search
    - **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it.
    - **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing after-check SELECT.
 4. Confirm the after-check shows `vessel_detail` with `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, and `setting_rows = 1` with `base_is_null = true`.
-5. **Later, separate approved step.** After Kyle has the SharePoint site address, set the base. Replace the placeholder with that https address. Do not run this until Kyle approves that exact step.
+5. **Later, separate approved step.** Kyle runs the following UPDATE himself in the Supabase SQL editor by default. Replace each placeholder only after confirming the library prefix, its site, and the library's URL segment. If a library URL segment is not confirmed, use JSON `null` for that entry; those documents stay as plain text with Copy path. Do not run this until Kyle approves that exact step.
 
 ```sql
 update vessels.app_setting
-set sharepoint_base_url = 'https://<sharepoint-host>/<site-path>',
+set sharepoint_base_url = 'https://inmarsystems.sharepoint.com',
+    sharepoint_library_map = '[
+      {"prefix": "<first library prefix>", "site_path": "sites/<first site>", "library_segment": "<confirmed first library URL segment>"},
+      {"prefix": "<second library prefix>", "site_path": "sites/<second site>", "library_segment": "<confirmed second library URL segment>"}
+    ]'::jsonb,
     updated_at = now()
-where id;
-```
+where id;```
 
-Until that base is set, each document with a path shows the path as plain text and "Link not set up yet". Outlook-only email records are listed as non-link records. Search in Outlook stays in V9.
+The base is restricted to `https://inmarsystems.sharepoint.com`. Both settings start empty. A document links only when its first path segment matches exactly one mapping entry with a library segment. Unknown or ambiguous prefixes show the path as plain text with Copy path and "Link unavailable". When the base is null, documents show "Link not set up yet". Outlook-only email records are listed as non-link records. Search in Outlook stays in V9.
 
 Rollback: `schema/ves8_documents_rollback.sql` restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).
+
+Local testing note: the V5 and V6 SQL test suites replace `public.vessel_search` with their own versions. On a throwaway local database, after running either suite, restore `schema/ves7_detail.sql` and then `schema/ves8_documents.sql`, in that order, before running the next suite or the V8 tests.

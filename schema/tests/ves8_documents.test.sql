@@ -180,13 +180,13 @@ end $$;
 reset role;
 
 -- Configured base is returned to staff, and rejected when not https.
-update vessels.app_setting set sharepoint_base_url = 'https://sharepoint.example.test/sites/ZZSite' where id;
+update vessels.app_setting set sharepoint_base_url = 'https://inmarsystems.sharepoint.com' where id;
 set local role authenticated;
 do $$
 declare v_d jsonb;
 begin
   v_d := public.vessel_detail((select id from vessels.vessel where vessel_key = 'ZZ-V8-DOCS'));
-  if v_d->>'sharepoint_base_url' is distinct from 'https://sharepoint.example.test/sites/ZZSite' then
+  if v_d->>'sharepoint_base_url' is distinct from 'https://inmarsystems.sharepoint.com' then
     raise exception 'FAIL configured base not returned: %', v_d->>'sharepoint_base_url';
   end if;
   if not exists (
@@ -203,14 +203,187 @@ end $$;
 reset role;
 
 do $$
+declare v_bad text;
 begin
+  for v_bad in select unnest(array[
+    'javascript:alert(1)',
+    'http://inmarsystems.sharepoint.com',
+    'https://other.example.test',
+    'https://inmarsystems.sharepoint.com.evil.example.test',
+    'https://user@inmarsystems.sharepoint.com',
+    'https://inmarsystems.sharepoint.com:443',
+    'https://inmarsystems.sharepoint.com?x=1',
+    'https://inmarsystems.sharepoint.com#x',
+    'https://inmarsystems.sharepoint.com/sites/ZZSiteA'
+  ]) loop
+    begin
+      update vessels.app_setting set sharepoint_base_url = v_bad where id;
+      raise exception 'FAIL invalid SharePoint base was accepted: %', v_bad;
+    exception when check_violation then
+      null;
+    end;
+  end loop;
+
   begin
-    update vessels.app_setting set sharepoint_base_url = 'javascript:alert(1)' where id;
-    raise exception 'FAIL javascript base was accepted';
+    update vessels.app_setting set sharepoint_library_map = '{}'::jsonb where id;
+    raise exception 'FAIL non-array library map was accepted';
   exception when check_violation then
-    raise notice 'PASS non-https SharePoint base is rejected';
+    null;
   end;
+
+  update vessels.app_setting set sharepoint_library_map =
+    '[{"prefix":"ZZ Library A","site_path":"sites/ZZSiteA","library_segment":"ZZ Library"},
+      {"prefix":"ZZ Library B","site_path":"sites/ZZSiteB","library_segment":null}]'::jsonb
+  where id;
+  raise notice 'PASS SharePoint base locked to the approved https host; library map is an array';
 end $$;
+
+reset role;
+do $$
+declare
+  v_ves uuid;
+  v_doc uuid;
+  b uuid := '88888888-0000-4000-8000-000000000008';
+begin
+  insert into vessels.vessel(vessel_key,name,level,batch_id)
+  values ('ZZ-V8-QA','ZZ QA Masking','vessel',b) returning id into v_ves;
+  insert into vessels.vessel_contact(vessel_id,contact_text,batch_id)
+  values (v_ves,'PO 4501234567',b),
+         (v_ves,'NSN 5935-01-123-4567',b);
+  insert into vessels.document(doc_kind,title,doc_date,sender_company,summary,mailbox,outlook_query,batch_id)
+  values ('outlook_only','ZZ QA email','2026-09-01',
+          'ZZ Sender zz.send@example.test',
+          'ZZ summary 555,123,4567; PO 4501234567; 12/31/2024',
+          'ZZ a at b dot com','ZZ query',b)
+  returning id into v_doc;
+  insert into vessels.vessel_document(vessel_id,document_id,link_source)
+  values(v_ves,v_doc,'import');
+  insert into vessels.document(doc_kind,title,doc_date,sender_company,summary,mailbox,batch_id)
+  values ('outlook_only','ZZ QA missing','2026-08-01',null,null,null,b)
+  returning id into v_doc;
+  insert into vessels.vessel_document(vessel_id,document_id,link_source)
+  values(v_ves,v_doc,'import');
+end $$;
+
+reset role;
+update vessels.app_setting set sharepoint_base_url = null where id;
+select set_config('request.jwt.claim.sub','77777777-0000-4000-8000-000000000097',true);
+set local role authenticated;
+do $$
+declare
+  c record;
+  actual text;
+  prefix text;
+  t0 timestamptz;
+  ms numeric;
+  d jsonb;
+  e jsonb;
+begin
+  for c in select * from (values
+    ('PO 4501234567','PO 4501234567'),
+    ('PO 1234567','PO 1234567'),
+    ('P/N 123-456-7890','P/N 123-456-7890'),
+    ('NSN 5935-01-123-4567','NSN 5935-01-123-4567'),
+    ('Part 1,234,567','Part 1,234,567'),
+    ('Invoice 2024-001234','Invoice 2024-001234'),
+    ('2024.01.15','2024.01.15'),
+    ('15/01/2024','15/01/2024'),
+    ('12/31/2024','12/31/2024'),
+    ('John at Alpha.Marine','John at Alpha.Marine'),
+    ('po: 4501234567','po: 4501234567'),
+    ('PN #1234567','PN #1234567'),
+    ('INV:4501234567','INV:4501234567'),
+    ('Quote #4501234567','Quote #4501234567'),
+    ('drawing: 4501234567','drawing: 4501234567'),
+    ('ZZ zz.qa@example.test','ZZ [email]'),
+    ('ZZ a at b dot com','ZZ [email]'),
+    ('ZZ a(at)b.com','ZZ [email]'),
+    ('ZZ a [at] b [dot] com','ZZ [email]'),
+    ('ZZ 555,123,4567','ZZ [phone]'),
+    ('ZZ +1 (555) 123-4567','ZZ [phone]'),
+    ('ZZ IMO 9123456','ZZ IMO 9123456'),
+    ('ZZ Hull 9123457','ZZ Hull 9123457'),
+    ('ZZ 2019-2021','ZZ 2019-2021'),
+    ('PO 4501234567 225-555-0100','PO 4501234567 [phone]')
+  ) v(input,expected)
+  loop
+    actual := vessels.mask_contact_text(c.input);
+    if actual is distinct from c.expected then
+      raise exception 'FAIL masking input %, expected %, got %', c.input, c.expected, actual;
+    end if;
+  end loop;
+  raise notice 'PASS masking preserves identifiers and dates and keeps existing masking cases';
+
+  prefix := repeat('a', 491) || ' '; -- 492 characters
+  actual := vessels.mask_contact_text(prefix || 'zz.boundary@example.test end');
+  if actual is distinct from prefix || '[email]' then
+    raise exception 'FAIL email across 500 boundary: %', actual;
+  end if;
+
+  actual := vessels.mask_contact_text(prefix || 'ZZBoundaryWord end');
+  if actual is distinct from repeat('a',491) then
+    raise exception 'FAIL word split at 500 boundary: %', actual;
+  end if;
+
+  prefix := repeat('a', 490) || ' ';
+  actual := vessels.mask_contact_text(prefix || '+1 (555) 123-4567 end');
+  if actual is distinct from prefix || '[phone]' then
+    raise exception 'FAIL phone across 500 boundary: %', actual;
+  end if;
+
+  -- With a larger limit, check the 2,000-character raw bound as well.
+  actual := vessels.mask_contact_text(repeat('a',1994) || ' zz.rawboundary@example.test end', 3000);
+  if actual is distinct from repeat('a',1994) || ' ' then
+    raise exception 'FAIL raw 2000 boundary: %', right(actual,60);
+  end if;
+
+  actual := vessels.mask_contact_text(repeat('a',493) || ' zz.boundary@example.test ' || repeat('b ',10000));
+  if length(actual) > 500 or actual ~ '@' or actual like '%zz.boundary%' then
+    raise exception 'FAIL bounded long contact: %', right(actual,80);
+  end if;
+
+  t0 := clock_timestamp();
+  actual := vessels.mask_contact_text(repeat('1',20000));
+  ms := extract(epoch from clock_timestamp()-t0)*1000;
+  if ms >= 100 or actual ~ '[0-9]' then
+    raise exception 'FAIL long unbroken contact: % ms, %', ms, left(actual,40);
+  end if;
+  raise notice 'PASS masking happens before cutting and cuts only at whitespace';
+
+  d := public.vessel_detail((select id from vessels.vessel where vessel_key='ZZ-V8-QA'));
+  select x into e from jsonb_array_elements(d->'documents') x where x->>'title'='ZZ QA email';
+  if e->>'sender_company' is distinct from 'ZZ Sender [email]'
+     or e->>'summary' is distinct from 'ZZ summary [phone]; PO 4501234567; 12/31/2024'
+     or e->>'mailbox' is distinct from 'ZZ [email]' then
+    raise exception 'FAIL document metadata masking: %', e;
+  end if;
+  select x into e from jsonb_array_elements(d->'documents') x where x->>'title'='ZZ QA missing';
+  if e->'sender_company' is distinct from 'null'::jsonb
+     or e->'summary' is distinct from 'null'::jsonb
+     or e->'mailbox' is distinct from 'null'::jsonb then
+    raise exception 'FAIL null document metadata changed: %', e;
+  end if;
+  if (select count(*) from jsonb_array_elements(d->'contacts') x
+      where x->>'contact_text' in ('PO 4501234567','NSN 5935-01-123-4567')) <> 2 then
+    raise exception 'FAIL contact payload lost identifiers: %', d->'contacts';
+  end if;
+
+  if has_function_privilege('public','vessels.mask_contact_text(text,integer)','execute')
+     or has_function_privilege('anon','vessels.mask_contact_text(text,integer)','execute')
+     or has_function_privilege('service_role','vessels.mask_contact_text(text,integer)','execute')
+     or not has_function_privilege('authenticated','vessels.mask_contact_text(text,integer)','execute') then
+    raise exception 'FAIL shared masking function ACLs';
+  end if;
+  if not exists (
+    select 1 from pg_proc
+    where oid='vessels.mask_contact_text(text,integer)'::regprocedure
+      and not prosecdef and 'search_path=pg_catalog, pg_temp' = any(proconfig)
+  ) then
+    raise exception 'FAIL shared masking function security';
+  end if;
+  raise notice 'PASS document metadata uses shared authenticated-only masking function';
+end $$;
+
 
 rollback;
 
@@ -220,6 +393,9 @@ declare
   v_detail text;
   v_search text;
 begin
+  if to_regprocedure('vessels.mask_contact_text(text,integer)') is not null then
+    raise exception 'FAIL rollback left shared masking function';
+  end if;
   if to_regclass('vessels.app_setting') is not null then
     raise exception 'FAIL rollback left vessels.app_setting';
   end if;

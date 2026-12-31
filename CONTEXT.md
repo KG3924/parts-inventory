@@ -692,6 +692,7 @@ unset PGURI
 ## Vessels V8 — Documents list and SharePoint links
 
 - The vessel detail Documents section lists documents grouped by type, with kind, title or file name, date, and source.
-- SharePoint links are built only from `vessels.app_setting.sharepoint_base_url`, which starts null. When the base or the path is missing, the path is plain text with "Link not set up yet".
+- SharePoint links use `vessels.app_setting.sharepoint_base_url`, restricted to `https://inmarsystems.sharepoint.com`, and the configured `sharepoint_library_map`. Both start null.
+- Each link requires exactly one library-prefix mapping with a confirmed library URL segment. Otherwise the document shows its path as plain text.
 - Outlook-only records are shown without a link. Search in Outlook is V9.
-- `schema/ves8_documents.sql` adds the setting and replaces `public.vessel_detail(uuid)`. Contact masking is capped at 500 characters.
+- `schema/ves8_documents.sql` adds the setting and replaces `public.vessel_detail(uuid)`. `vessels.mask_contact_text` masks contacts and document email metadata.
