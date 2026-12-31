@@ -447,3 +447,46 @@ Accepted masking tradeoff: numbers labeled as identifiers remain visible even if
 To undo only V8b, stop after step 1. V8b tests: `schema/tests/ves8b_mapping_masking.test.sql`, starting from V8 state.
 
 Local testing note: the V5 and V6 SQL test suites replace `public.vessel_search` with their own versions. On a throwaway local database, after running either suite, restore `schema/ves7_detail.sql` and then `schema/ves8_documents.sql`, in that order, before running the next suite or the V8 tests.
+
+### V10: Refresh procedure and batch report
+
+After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supabase SQL Editor (after QA pass). It is add-only and does not alter any V1–V9 table or function. The after-check should return one row: `v10_tables = 3`, `v10_functions = 7`, `report_rpc_auth_only = true`, and `refresh_report_rls = true`.
+
+#### Running a Vessels refresh
+
+1. **Rebuild CSVs:** Chief of Staff / the data owner reruns the rebuild (`bash logs/rebuild_all.sh`) and delivers the 8 base CSVs (`vessels_summary.csv`, `dropped_entries.csv`, `vessel_equipment.csv`, `dropped_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, `possible_duplicates.csv`, `cleanup_log.csv`) plus optional V3 reference and V4 alias/org extracts. Load files with real data are generated outside this repository and copied to the Mac mini; never commit them.
+2. **Generate staging SQL (outside the repo):**
+   ```bash
+   node scripts/vessels-v2-load.mjs --dir /path/to/rebuild-csvs --out /path/to/refresh-stage --label "Vessel_equipment YYYY-MM-DD"
+   ```
+   Note the generated batch UUID from the script output (or `00_create_batch.sql`). To stage without calling the older V2 apply directly, run `load_psql.sql` with the final `_validate_and_apply.sql` line omitted (for example, `grep -v '_validate_and_apply.sql' load_psql.sql > stage_only.sql`).
+3. **Load staging rows from the Mac mini** using the Supabase Session pooler (port 5432, `sslmode=require`, user `postgres.<project-ref>`):
+   ```bash
+   read -s PGURI
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f /path/to/refresh-stage/stage_only.sql
+   unset PGURI
+   ```
+   If refreshing V3 or V4 extracts in the same batch, stage them into `vessels.stg_reference_extract`, `vessels.stg_v4_alias_extra`, and `vessels.stg_v4_org_alias` under the same `batch_id`.
+4. **Validate (dry-run) in the Supabase SQL Editor:**
+   ```sql
+   select vessels.ves10_run_refresh('<batch-uuid>'::uuid, '{"dry_run": true}'::jsonb);
+   ```
+   Check `passed = true`, `validation_failures = []`, and review `counts` and `missing_vessels`. Default thresholds stop a batch if `staged_summary < 1` (`min_vessels`) or more than 10% of active non-staff-edited vessels go missing (`max_missing_fraction = 0.10`). Optional `max_missing_count` caps absolute missing vessels.
+5. **Apply in the Supabase SQL Editor:**
+   ```sql
+   select vessels.ves10_run_refresh('<batch-uuid>'::uuid);
+   ```
+   - Import-owned rows are upserted/replaced by stable keys; staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`) are never deleted or overwritten.
+   - Missing vessels are never deleted: if `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
+   - Re-applying the same batch (or identical CSVs under a new batch UUID) changes nothing (`before_checksum = after_checksum`).
+   - Validation or threshold failures reject the batch atomically with nothing applied and reasons recorded in `vessels.import_batch` and `vessels.refresh_report`.
+6. **Read the batch report:**
+   - Staff RPC (signed-in staff only; `anon` and non-staff are denied): `select public.vessel_refresh_report();` or `select public.vessel_refresh_report('<batch-uuid>'::uuid);`
+   - SQL Editor (operator): `select vessels.ves10_get_report();`
+7. **Roll back the latest applied refresh batch** (restores the previous batch's snapshotted import-owned rows while keeping all staff-owned rows):
+   ```sql
+   select vessels.ves10_rollback_refresh();
+   ```
+   Expect `status = 'rolled_back'` and `checksum_matched = true`.
+
+**Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`). V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
