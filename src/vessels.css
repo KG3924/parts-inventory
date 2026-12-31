@@ -183,3 +183,88 @@ a.ves-hit:focus-visible {
   color: var(--muted);
   margin: 0 0 0.35rem;
 }
+
+/* Vessels V7 detail sections */
+.ves-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.6rem;
+}
+.ves-notice {
+  margin: 0.5rem 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--warning, #d97706);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.ves-inline-link {
+  color: var(--accent, #2563eb);
+  font-weight: 600;
+  text-decoration: underline;
+}
+.ves-section {
+  margin-top: 1.1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.ves-section h3 {
+  margin: 0 0 0.45rem;
+  font-size: 1rem;
+}
+.ves-subhead {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0.6rem 0 0.35rem;
+}
+.ves-brand-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  margin-bottom: 0.55rem;
+  overflow: hidden;
+}
+.ves-brand-summary {
+  cursor: pointer;
+  padding: 0.7rem 0.8rem;
+  min-height: 44px;
+  font-weight: 600;
+  font-size: 0.95rem;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+.ves-eq-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.ves-eq-item {
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.ves-eq-item:last-child {
+  border-bottom: none;
+}
+.ves-eq-part code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ves-eq-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.25rem;
+}
+.ves-more-btn {
+  width: 100%;
+  margin-top: 0.5rem;
+}

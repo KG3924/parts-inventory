@@ -1,0 +1,341 @@
+// Vessels V7 read-only vessel detail renderer and pure helpers.
+// Displays header, aliases, possible duplicates, dropped-entry suggestions,
+// platform links, equipment grouped by brand (paged at 25), references,
+// organizations, and contacts (names & companies only). Documents list is V8.
+// Colorblind-safe: text labels and symbols only, never color alone.
+// Every dynamic value is HTML-escaped.
+
+export const DETAIL_PAGE_SIZE = 25;
+
+export function defaultEsc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function formatRecordConfidence(conf) {
+  const c = String(conf || "").toLowerCase().trim();
+  if (c === "high") return "High";
+  if (c === "medium") return "Medium";
+  if (c === "low") return "Low";
+  return "Not rated";
+}
+
+export function formatBrandConfidence(conf) {
+  const c = String(conf || "").toLowerCase().trim();
+  if (c === "high") return "Brand: confirmed";
+  if (c === "medium") return "Brand: likely";
+  if (c === "low") return "Brand: guessed";
+  return "";
+}
+
+export function formatContactBasis(basis) {
+  const b = String(basis || "").toLowerCase().trim();
+  if (!b) return "";
+  if (b.includes("folder")) return "folder date only";
+  if (b.includes("document") || b.includes("email")) return "from a document or email";
+  return basis;
+}
+
+export function formatLevelTag(vessel) {
+  if (!vessel) return "";
+  if (vessel.is_dropped || vessel.level === "non_vessel") return "Not a vessel";
+  if (vessel.level === "class") return "Class";
+  if (vessel.level === "program") return "Program";
+  if (vessel.level === "customer") return "Customer";
+  return "";
+}
+
+export function formatDetailHeading(vessel) {
+  if (!vessel) return "Vessel";
+  const name = vessel.name || vessel.vessel_key || "Unknown";
+  if (vessel.is_dropped || vessel.level === "non_vessel") {
+    return `Documents filed under ${name} (not a vessel)`;
+  }
+  return name;
+}
+
+export function isDetailSqlMissing(error) {
+  const raw = [error && error.code, error && error.message, error && error.details, error && error.hint]
+    .filter(Boolean).map(String).join(" ");
+  return /42883|PGRST202|could not find the function|vessel_detail.*does not exist/i.test(raw);
+}
+
+// Group equipment by brand (largest first), with non-equipment rows in their own group at the end.
+export function groupEquipmentByBrand(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const brandMap = new Map();
+  const nonEquip = [];
+
+  for (const row of list) {
+    if (!row) continue;
+    if (String(row.record_type || "").toLowerCase() === "non-equipment") {
+      nonEquip.push(row);
+      continue;
+    }
+    const brand = String(row.brand_manufacturer || "").trim() || "Unknown brand";
+    if (!brandMap.has(brand)) brandMap.set(brand, []);
+    brandMap.get(brand).push(row);
+  }
+
+  function makeGroup(brand, items, isNonEquip) {
+    let lastDate = "";
+    for (const it of items) {
+      const d = it.doc_date ? String(it.doc_date) : "";
+      if (d && (!lastDate || d > lastDate)) lastDate = d;
+    }
+    return { brand, items, count: items.length, lastDate, isNonEquip };
+  }
+
+  const groups = Array.from(brandMap.entries())
+    .map(([brand, items]) => makeGroup(brand, items, false))
+    .sort((a, b) => (b.count - a.count) || a.brand.localeCompare(b.brand));
+
+  if (nonEquip.length > 0) {
+    groups.push(makeGroup("Non-equipment", nonEquip, true));
+  }
+  return groups;
+}
+
+export function renderEquipmentItemHtml(item, escFn) {
+  const esc = escFn || defaultEsc;
+  const part = item.model_or_part_no || item.part_key || "—";
+  const family = item.product_family || item.equipment_family || "";
+  const docBits = [];
+  if (item.doc_type) docBits.push(item.doc_type);
+  if (item.doc_number) docBits.push(item.doc_number);
+  const brandConf = formatBrandConfidence(item.brand_confidence);
+
+  const meta = [];
+  if (family) meta.push(family);
+  if (item.qty != null && String(item.qty).trim() !== "") meta.push(`Qty: ${item.qty}`);
+  if (docBits.length) meta.push(docBits.join(" "));
+  if (item.doc_date) meta.push(String(item.doc_date));
+
+  const badges = [];
+  if (brandConf) badges.push(`<span class="ves-pill">${esc(brandConf)}</span>`);
+  if (item.shared_document_vessels) badges.push('<span class="ves-pill">Shared document</span>');
+
+  return `<li class="ves-eq-item"><div class="ves-eq-part"><code>${esc(part)}</code></div>`
+    + (meta.length ? `<div class="ves-meta">${esc(meta.join(" · "))}</div>` : "")
+    + (badges.length ? `<div class="ves-eq-badges">${badges.join(" ")}</div>` : "")
+    + "</li>";
+}
+
+export function renderVesselDetailHtml(data, opts, escFn) {
+  const esc = escFn || defaultEsc;
+  const expanded = (opts && opts.expanded) || {};
+
+  if (!data) return "";
+  if (data.found === false) {
+    return '<div class="ves-state-box" role="status"><h3><span aria-hidden="true">✕ </span>Vessel not found</h3><p>This vessel record could not be found.</p></div>';
+  }
+
+  const v = data.vessel || {};
+  const tag = formatLevelTag(v);
+  const confWord = formatRecordConfidence(v.confidence);
+  const basisWord = formatContactBasis(v.last_contact_basis);
+  const parts = [];
+
+  // Redirect notice for merged IDs
+  if (data.redirected_from) {
+    const rf = data.redirected_from;
+    parts.push(
+      `<div class="ves-notice" role="status"><span aria-hidden="true">↪ </span>Redirected from merged entry <strong>${esc(rf.name || rf.vessel_key || rf.id)}</strong> (${esc(rf.vessel_key || rf.id || "")}).</div>`
+    );
+  }
+
+  // Dropped / non-vessel notice
+  if (v.is_dropped || v.level === "non_vessel") {
+    parts.push(
+      '<div class="ves-notice" role="status"><span aria-hidden="true">⚠ </span><strong>Not a vessel:</strong> documents and references filed under a generic or dropped label.</div>'
+    );
+  }
+
+  // Header tags
+  const pills = [];
+  if (tag) pills.push(`<span class="ves-pill">${esc(tag)}</span>`);
+  pills.push(`<span class="ves-pill">Record confidence: ${esc(confWord)}</span>`);
+  if (v.is_active === false) pills.push('<span class="ves-pill">Inactive</span>');
+  parts.push(`<p class="ves-pill-row">${pills.join(" ")}</p>`);
+
+  // Header metadata list
+  const dl = [];
+  dl.push(`<dt>Vessel key</dt><dd><code>${esc(v.vessel_key || "—")}</code></dd>`);
+  if (v.hull_no) dl.push(`<dt>Hull</dt><dd>${esc(v.hull_no)}</dd>`);
+  if (v.builder) dl.push(`<dt>Builder</dt><dd>${esc(v.builder)}</dd>`);
+  if (v.class_type) dl.push(`<dt>Class / type</dt><dd>${esc(v.class_type)}</dd>`);
+  if (v.last_contact) {
+    const lc = basisWord ? `${v.last_contact} (${basisWord})` : String(v.last_contact);
+    dl.push(`<dt>Last contact</dt><dd>${esc(lc)}</dd>`);
+  }
+  const aliases = Array.isArray(data.aliases) ? data.aliases : [];
+  if (aliases.length) {
+    dl.push(`<dt>Also known as</dt><dd>${esc(aliases.map(a => a.alias).filter(Boolean).join("; "))}</dd>`);
+  }
+  const redirects = Array.isArray(data.redirects) ? data.redirects : [];
+  if (redirects.length) {
+    dl.push(`<dt>Previous keys</dt><dd>${esc(redirects.map(r => r.old_key).filter(Boolean).join(", "))}</dd>`);
+  }
+  parts.push(`<dl class="ves-detail-dl">${dl.join("")}</dl>`);
+
+  // Possible duplicates (text only, per scope 3.4)
+  const dups = Array.isArray(data.possible_duplicates) ? data.possible_duplicates : [];
+  if (dups.length) {
+    parts.push('<section class="ves-section" aria-label="Possible duplicates">');
+    for (const d of dups) {
+      const status = d.decision ? `(${d.decision})` : "(not reviewed)";
+      parts.push(
+        `<div class="ves-notice"><span aria-hidden="true">◇ </span>Possible duplicate: <a class="ves-inline-link" href="#vessel/${esc(encodeURIComponent(d.other_key || d.other_id || ""))}" data-ves-open-id="${esc(d.other_id || "")}">${esc(d.other_name || d.other_key || "Unknown")}</a> ${esc(status)}`
+        + (d.reason ? ` — ${esc(d.reason)}` : "")
+        + "</div>"
+      );
+    }
+    parts.push("</section>");
+  }
+
+  // Dropped-entry suggested vessels
+  const suggested = Array.isArray(data.suggested_vessels) ? data.suggested_vessels : [];
+  if (suggested.length) {
+    parts.push('<section class="ves-section" aria-label="Suggested vessels"><h3><span aria-hidden="true">△ </span>Suggested vessels</h3><ul class="ves-list">');
+    for (const sv of suggested) {
+      const meta = [sv.hull_no ? `Hull ${sv.hull_no}` : "", sv.builder || ""].filter(Boolean).join(" · ");
+      parts.push(
+        `<li><a class="ves-hit" href="#vessel/${esc(encodeURIComponent(sv.vessel_key || sv.vessel_id || ""))}" data-ves-open-id="${esc(sv.vessel_id || "")}">`
+        + `<div class="ves-hit-name">${esc(sv.name || sv.vessel_key || "Unknown")}</div>`
+        + (meta ? `<div class="ves-meta">${esc(meta)}</div>` : "")
+        + (sv.reason ? `<div class="ves-matched">${esc(sv.reason)}</div>` : "")
+        + "</a></li>"
+      );
+    }
+    parts.push("</ul></section>");
+  }
+
+  // Platform links (parent classes/programs + linked member vessels)
+  const parents = Array.isArray(data.parent_platforms) ? data.parent_platforms : [];
+  const members = Array.isArray(data.members) ? data.members : [];
+  const membersTotal = Number(data.members_total || members.length || 0);
+  if (parents.length || members.length) {
+    parts.push('<section class="ves-section" aria-label="Platform links"><h3>Platform links</h3>');
+    if (parents.length) {
+      parts.push('<ul class="ves-list">');
+      for (const p of parents) {
+        const kindWord = p.platform_level === "program" ? "In program" : "In class";
+        parts.push(
+          `<li><a class="ves-hit" href="#vessel/${esc(encodeURIComponent(p.platform_key || p.platform_id || ""))}" data-ves-open-id="${esc(p.platform_id || "")}">`
+          + `<div class="ves-hit-name">${esc(kindWord)} ${esc(p.platform_name || p.platform_code)}</div>`
+          + `<div class="ves-meta">${esc(p.platform_code || "")}${p.relation ? " · " + esc(p.relation) : ""}</div>`
+          + "</a></li>"
+        );
+      }
+      parts.push("</ul>");
+    }
+    if (members.length) {
+      const showAllMembers = Boolean(expanded.members);
+      const shown = showAllMembers ? members : members.slice(0, DETAIL_PAGE_SIZE);
+      parts.push(`<p class="ves-subhead">Linked vessels (${esc(membersTotal)})</p><ul class="ves-list">`);
+      for (const m of shown) {
+        const meta = [m.hull_no ? `Hull ${m.hull_no}` : "", m.builder || ""].filter(Boolean).join(" · ");
+        parts.push(
+          `<li><a class="ves-hit" href="#vessel/${esc(encodeURIComponent(m.vessel_key || m.vessel_id || ""))}" data-ves-open-id="${esc(m.vessel_id || "")}">`
+          + `<div class="ves-hit-name">${esc(m.name || m.vessel_key || "Unknown")}</div>`
+          + (meta ? `<div class="ves-meta">${esc(meta)}</div>` : "")
+          + "</a></li>"
+        );
+      }
+      parts.push("</ul>");
+      if (!showAllMembers && members.length > DETAIL_PAGE_SIZE) {
+        parts.push(`<button type="button" class="secondary tap ves-more-btn" data-ves-expand="members">Show all ${esc(members.length)}</button>`);
+      }
+      if (membersTotal > members.length) {
+        parts.push(`<p class="hint">Showing first ${esc(members.length)} of ${esc(membersTotal)} linked vessels.</p>`);
+      }
+    }
+    parts.push("</section>");
+  }
+
+  // Equipment grouped by brand (collapsible, largest first, 25 items + Show all N)
+  const equip = Array.isArray(data.equipment) ? data.equipment : [];
+  const equipTotal = Number(data.equipment_total || equip.length || 0);
+  parts.push(`<section class="ves-section" aria-label="Equipment by brand"><h3>Equipment (${esc(equipTotal)})</h3>`);
+  if (!equip.length) {
+    parts.push('<p class="hint">No equipment recorded.</p>');
+  } else {
+    const groups = groupEquipmentByBrand(equip);
+    groups.forEach((g, idx) => {
+      const key = "brand:" + idx;
+      const showAll = Boolean(expanded[key]);
+      const items = showAll ? g.items : g.items.slice(0, DETAIL_PAGE_SIZE);
+      const itemWord = g.count === 1 ? "item" : "items";
+      const header = `${g.brand} · ${g.count} ${itemWord}` + (g.lastDate ? ` · last ${g.lastDate}` : "");
+      parts.push(`<details class="ves-brand-group"${idx === 0 ? " open" : ""}><summary class="ves-brand-summary">${esc(header)}</summary><ul class="ves-eq-list">`);
+      for (const it of items) parts.push(renderEquipmentItemHtml(it, esc));
+      parts.push("</ul>");
+      if (!showAll && g.items.length > DETAIL_PAGE_SIZE) {
+        parts.push(`<button type="button" class="secondary tap ves-more-btn" data-ves-expand="${esc(key)}">Show all ${esc(g.items.length)}</button>`);
+      }
+      parts.push("</details>");
+    });
+    if (equipTotal > equip.length) {
+      parts.push(`<p class="hint">Showing first ${esc(equip.length)} of ${esc(equipTotal)} equipment rows.</p>`);
+    }
+  }
+  parts.push("</section>");
+
+  // References
+  const refs = Array.isArray(data.refs) ? data.refs : [];
+  const refsTotal = Number(data.refs_total || refs.length || 0);
+  if (refs.length) {
+    const showAllRefs = Boolean(expanded.refs);
+    const shownRefs = showAllRefs ? refs : refs.slice(0, DETAIL_PAGE_SIZE);
+    parts.push(`<section class="ves-section" aria-label="References"><h3>References (${esc(refsTotal)})</h3><ul class="ves-eq-list">`);
+    for (const r of shownRefs) {
+      const typeLabel = String(r.ref_type || "ref").replace(/_/g, " ");
+      parts.push(
+        `<li class="ves-eq-item"><span class="ves-pill">${esc(typeLabel)}</span> <code>${esc(r.ref_value || "")}</code>`
+        + (r.company ? ` <span class="ves-meta">(${esc(r.company)})</span>` : "")
+        + "</li>"
+      );
+    }
+    parts.push("</ul>");
+    if (!showAllRefs && refs.length > DETAIL_PAGE_SIZE) {
+      parts.push(`<button type="button" class="secondary tap ves-more-btn" data-ves-expand="refs">Show all ${esc(refs.length)}</button>`);
+    }
+    parts.push("</section>");
+  }
+
+  // Customers and contacts (names & companies only; contacts only where recorded)
+  const orgs = Array.isArray(data.orgs) ? data.orgs : [];
+  const contacts = Array.isArray(data.contacts) ? data.contacts : [];
+  if (orgs.length || contacts.length) {
+    parts.push('<section class="ves-section" aria-label="Customers and contacts"><h3>Customers and contacts</h3>');
+    if (orgs.length) {
+      parts.push('<ul class="ves-eq-list">');
+      for (const o of orgs) {
+        const dc = o.doc_count != null ? ` · ${o.doc_count} ${Number(o.doc_count) === 1 ? "doc" : "docs"}` : "";
+        const role = o.role ? ` (${o.role})` : "";
+        parts.push(`<li class="ves-eq-item"><strong>${esc(o.org_name || "")}</strong>${esc(role + dc)}</li>`);
+      }
+      parts.push("</ul>");
+    }
+    if (contacts.length) {
+      parts.push('<p class="ves-subhead">Contacts</p><ul class="ves-eq-list">');
+      for (const c of contacts) {
+        parts.push(`<li class="ves-eq-item">${esc(c.contact_text || "")}</li>`);
+      }
+      parts.push("</ul>");
+    }
+    parts.push("</section>");
+  }
+
+  // Documents count only (SharePoint links & Copy path are V8)
+  const docCount = Number(data.document_count || 0);
+  parts.push(
+    `<section class="ves-section" aria-label="Documents"><h3>Documents (${esc(docCount)})</h3><p class="hint">Document list and SharePoint links arrive in the next update (V8).</p></section>`
+  );
+
+  return parts.join("");
+}
