@@ -84,6 +84,16 @@ export function buildSharePointUrl(base, path, mapping) {
   }
 }
 
+// Display only: this does not change how document links open.
+function isStandaloneApp() {
+  const displayMatch = typeof window !== "undefined" && window
+    && typeof window.matchMedia === "function"
+    && window.matchMedia("(display-mode: standalone)").matches;
+  const iosStandalone = typeof navigator !== "undefined" && navigator
+    && navigator.standalone === true;
+  return Boolean(displayMatch || iosStandalone);
+}
+
 function renderDocumentsHtml(data, expanded, esc) {
   const docCount = Number(data.document_count || 0);
   if (!Array.isArray(data.documents)) {
@@ -97,6 +107,10 @@ function renderDocumentsHtml(data, expanded, esc) {
   if (!docs.length) {
     parts.push('<p class="hint">No documents recorded.</p></section>');
     return parts.join("");
+  }
+  if (isStandaloneApp() && docs.some(d => d && String(d.doc_kind) !== "outlook_only"
+      && d.path && buildSharePointUrl(base, d.path, data.sharepoint_library_map))) {
+    parts.push('<p class="hint ves-ios-doc-hint">On iPhone, if a document opens to a blank page, tap the Safari button in that window, or use Copy path.</p>');
   }
   const buckets = new Map(DOC_GROUPS.map(([k]) => [k, []]));
   for (const d of docs) {
@@ -130,6 +144,7 @@ function renderDocumentsHtml(data, expanded, esc) {
         const href = buildSharePointUrl(base, d.path, data.sharepoint_library_map);
         parts.push('<div class="ves-doc-path"><code>' + esc(d.path) + '</code></div>');
         if (href) {
+          // Leave navigation to the browser: a fresh context for every tap, with no click handler.
           parts.push('<a class="ves-doc-link tap" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">Open in SharePoint</a>');
         } else if (base == null) {
           parts.push('<p class="hint">Link not set up yet</p>');

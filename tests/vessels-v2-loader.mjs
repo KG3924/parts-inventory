@@ -31,21 +31,21 @@ function makeZzCsvDir() {
     path.join(dir, "vessel_equipment.csv"),
     [
       "vessel_id,brand_manufacturer,product_family,equipment_family,brand_confidence,classification_signal,record_type,model_or_part_no,qty,doc_date,doc_type,evidence,confidence,shared_document_vessels,source_doc,source,classification_basis,counterpart_organization,raw_vessel_string,original_vessel_key",
-      "ZZ-V-1,Wynn,Wiper,Wipers,confirmed,part,quote,IM-1279-233,2,2026-12-01,quote,ZZ ev,high,1,In-Mar Solutions - Documents/Quotes/ZZ.pdf,SharePoint,part,ZZ Co,ZZ Test Boat,ZZ-V-1",
+      "ZZ-V-1,Wynn,Wiper,Wipers,confirmed,part,quote,IM-1279-233,2,2026-12-01,quote,ZZ ev,high,1,ZZ Beta - Documents/Quotes/ZZ.pdf,SharePoint,part,ZZ Co,ZZ Test Boat,ZZ-V-1",
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
     path.join(dir, "dropped_equipment.csv"),
     [
       "vessel_id,brand_manufacturer,product_family,equipment_family,brand_confidence,classification_signal,record_type,model_or_part_no,qty,doc_date,doc_type,evidence,confidence,shared_document_vessels,source_doc,source,classification_basis,counterpart_organization,raw_vessel_string,original_vessel_key",
-      "ZZ-D-1,FFS,Monitor,Firefighting,confirmed,part,quote,ZZ-MON-1,1,2024-05-01,quote,ZZ ev,medium,1,In-Mar Systems - Documents/Quotes/ZZ-D.pdf,SharePoint,part,ZZ Co,ZZ Generic,ZZ-D-1",
+      "ZZ-D-1,FFS,Monitor,Firefighting,confirmed,part,quote,ZZ-MON-1,1,2024-05-01,quote,ZZ ev,medium,1,ZZ Alpha - Documents/Quotes/ZZ-D.pdf,SharePoint,part,ZZ Co,ZZ Generic,ZZ-D-1",
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
     path.join(dir, "vessel_drawings.csv"),
     [
       "vessel_id,drawing_no,title_from_filename,file_date,drawing_path,assigned",
-      "ZZ-V-1,ZZ-1,ZZ Layout,2025-01-01,In-Mar Systems - Documents/Drawings/ZZ-1.dwg,yes",
+      "ZZ-V-1,ZZ-1,ZZ Layout,2025-01-01,ZZ Alpha - Documents/Drawings/ZZ-1.dwg,yes",
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
@@ -122,7 +122,7 @@ test("loader refuses a field containing a line that is exactly backslash-dot", (
   const dir = makeZzCsvDir();
   try {
     const f = path.join(dir, "vessel_drawings.csv");
-    fs.appendFileSync(f, 'ZZ-V-1,ZZ-2,"ZZ title\n\\.\nmore",2025-01-01,In-Mar Systems - Documents/Drawings/ZZ-2.dwg,yes\n');
+    fs.appendFileSync(f, 'ZZ-V-1,ZZ-2,"ZZ title\n\\.\nmore",2025-01-01,ZZ Alpha - Documents/Drawings/ZZ-2.dwg,yes\n');
     const res = loadAndValidate(dir);
     assert.ok(res.errors.some((e) => e.includes("vessel_drawings.csv") && e.includes("exactly \\.")), JSON.stringify(res.errors));
   } finally {

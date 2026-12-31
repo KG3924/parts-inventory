@@ -29,8 +29,8 @@ function makeZzV4Input() {
   fs.writeFileSync(
     path.join(dir, "raw", "files.txt"),
     [
-      "In-Mar Systems - Documents/Job Manuals/FFS/Washburn & Doughty - MV ZZ McAllister-Hull 140.rtf",
-      "In-Mar Systems - Documents/Quotes/Unrelated.pdf",
+      "ZZ Alpha - Documents/Job Manuals/FFS/Washburn & Doughty - MV ZZ McAllister-Hull 140.rtf",
+      "ZZ Alpha - Documents/Quotes/Unrelated.pdf",
     ].join("\n") + "\n"
   );
   return dir;

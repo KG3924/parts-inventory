@@ -13,20 +13,20 @@ function makeZzExtractInput() {
     path.join(dir, "vessel_drawings.csv"),
     [
       "vessel_id,drawing_no,title_from_filename,file_date,drawing_path,assigned",
-      "ZZ-V-1,140-08D,ZZ Layout A105024-1,2025-01-01,In-Mar Systems - Documents/Drawings/140-08D.dwg,yes",
+      "ZZ-V-1,140-08D,ZZ Layout A105024-1,2025-01-01,ZZ Alpha - Documents/Drawings/140-08D.dwg,yes",
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
     path.join(dir, "vessel_emails.csv"),
     [
       "vessel_id,subject,first_date,last_date,saved_file_path,mailbox,counterpart_organization,messages_in_thread",
-      "ZZ-V-1,FFS Order No:A105024-2 PO 88991,2026-12-01,2026-12-02,In-Mar Systems - Documents/Mail/ZZ.msg,ZZ,ZZ Co,1",
+      "ZZ-V-1,FFS Order No:A105024-2 PO 88991,2026-12-01,2026-12-02,ZZ Alpha - Documents/Mail/ZZ.msg,ZZ,ZZ Co,1",
     ].join("\n") + "\n"
   );
   fs.writeFileSync(
     path.join(dir, "raw", "qi_snapshot.jsonl"),
     JSON.stringify({
-      path: "In-Mar Solutions - Documents/Quotes/Q260123.pdf",
+      path: "ZZ Beta - Documents/Quotes/Q260123.pdf",
       text: "NSN 0012-01-618-8813 part IM-1279-233 solicitation SPE7M4-27-T-9999 contact bad@example.test bank acct 9999999999",
     }) + "\n"
   );
@@ -68,7 +68,7 @@ test("V3 loader refuses backslash-dot line, writes owner check + analyze + timeo
       goodCsv,
       [
         "path,ref_type,ref_value,company,vessel_hint,source_kind,part_code,confidence,vessel_id,source_key",
-        "In-Mar Systems - Documents/Quotes/ZZ.pdf,nsn,3020-01-618-8813,S,,raw_quote,ZZ-PART-1,high,ZZ-V-1,",
+        "ZZ Alpha - Documents/Quotes/ZZ.pdf,nsn,3020-01-618-8813,S,,raw_quote,ZZ-PART-1,high,ZZ-V-1,",
       ].join("\n") + "\n"
     );
     const id = "88888888-0000-4000-8000-000000000001";
