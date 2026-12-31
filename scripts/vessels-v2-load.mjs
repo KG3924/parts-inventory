@@ -439,7 +439,7 @@ export function loadAndValidate(dirPath, options = {}) {
 }
 
 const ANALYZE_STAGING =
-  "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log;";
+  "analyze vessels.stg_vessels_summary, vessels.stg_dropped_entries, vessels.stg_equipment, vessels.stg_drawings, vessels.stg_emails, vessels.stg_possible_duplicates, vessels.stg_cleanup_log, vessels.stg_reference_extract, vessels.stg_v4_alias_extra, vessels.stg_v4_org_alias;";
 
 const CONNECT_NOTE = "Connect as the postgres role. On the Supabase Session pooler (port 5432) the user is postgres.<project-ref>: postgres.tlxioipgywozonrgjvvs. ANALYZE needs table ownership; run as service_role it only warns \"skipping\", and the apply can hang.";
 const CONNECT_COMMENT = "-- " + CONNECT_NOTE;

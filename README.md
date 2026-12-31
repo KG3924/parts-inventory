@@ -487,7 +487,7 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
    set lock_timeout = '10s';
    select vessels.ves10_run_refresh('<batch-uuid>'::uuid);
    ```
-   - **Concurrency:** `ves10_run_refresh`, `ves10_rollback_refresh`, and `ves10_clear_staging` acquire the transaction-level advisory lock `ves10_refresh`, failing fast with `ves10_refresh_locked` (SQLSTATE `55P03`) if another refresh or rollback is already running.
+   - **Concurrency:** with V10, `ves10_run_refresh`, `ves10_rollback_refresh`, and `ves10_clear_staging` acquire the transaction-level advisory lock `ves10_refresh`. After V10b they instead take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT`, which only the table owner can take. Either way, they fail fast with `ves10_refresh_locked` (SQLSTATE `55P03`) if another refresh or rollback is already running.
    - **Zero-bloat upserts & staff protection:** import-owned rows are upserted/replaced by stable keys using `IS DISTINCT FROM` guards so unchanged rows are skipped with zero tuple updates and zero dead tuples. Staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`) are never deleted or overwritten. The `ves10_search_term_staff_guard` trigger on `vessels.search_term` **quietly rewrites** any matching `origin = 'import'` insert for a staff-only alias to `origin = 'staff', batch_id = null` instead of raising an error.
    - **Missing vessels:** never deleted. If `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
    - **Re-applying the same batch** (or identical CSVs under a new batch UUID) writes zero live tuples and produces `changes_made = false`, `before_checksum = after_checksum`, and `0` delta snapshot rows.
@@ -496,7 +496,7 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
 7. **Read the batch report:**
    - Staff RPC (signed-in staff only; `anon` and non-staff are denied): `select public.vessel_refresh_report();` or `select public.vessel_refresh_report('<batch-uuid>'::uuid);`
    - Operator (`psql` / SQL Editor): `select vessels.ves10_get_report();`
-8. **Roll back the latest applied refresh batch** (replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh):
+8. **Roll back the latest applied refresh batch. Only the latest batch can be rolled back.** Earlier batches cannot be rolled back, because each successful apply keeps only the latest batch's snapshot. This step replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh:
    ```sql
    set statement_timeout = '120s';
    set lock_timeout = '10s';
@@ -505,3 +505,19 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
    Expect `status = 'rolled_back'` and `checksum_matched = true`.
 
 **Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables, triggers, and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`, `v10_triggers = 0`). **Note:** migration rollback drops `vessels.refresh_snapshot` and `vessels.refresh_snapshot_row`, permanently deleting any retained rollback snapshot. V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
+
+### Vessels V10b: Inactive and Moved or removed labels
+
+Release order: merge, wait for GitHub Pages to go green, hard-refresh the phones, then Kyle runs the SQL himself. V10 (`schema/ves10_refresh.sql`) must already be installed.
+
+1. Kyle runs `schema/ves10b_labels.sql` in the Supabase SQL Editor. It adds the nullable column `vessels.document.missing_since_batch`. Existing documents start with no flag; the next successful refresh sets the flags.
+2. The read-only after-check at the end of the file must return `missing_col = 1`, `v10b_functions = 2`, and true for `search_has_is_active`, `detail_has_moved_flag`, `search_auth_only`, `detail_auth_only`, `search_invoker_pinned`, and `detail_invoker_pinned`.
+
+- **Inactive vessels:** search results and the detail page show the text label **Inactive**. Within each search tier, inactive vessels sort below active ones. Tiers do not change, so an exact hit stays exact. Merged vessels keep their existing redirects.
+- **Moved or removed documents:** a successful applied refresh sets `missing_since_batch` on import documents whose path is absent from that batch, and keeps the first batch id while the document stays absent. The flag clears when the document reappears. No document is deleted. The flag does not change vessel `is_active` or staff `saved_document_id` links. The detail page shows **Moved or removed**, keeps Copy path, labels the SharePoint link, and sorts flagged documents after current ones. The batch report shows the total in `counts.documents_moved_or_removed`. Rolling back the latest batch restores the previous flags. Only the latest batch can be rolled back.
+- **Outlook-only records:** these are checked by `source_key`, the key the importer uses for them. They are flagged only when that `source_key` is absent from the batch, because an Outlook-only record that disappears from the export is also missing from the rebuild. Their staff links stay as they are.
+- **Partial loads:** if a batch stages no document paths, path-document flags are left unchanged. If a batch stages no Outlook-only rows, Outlook-only flags are left unchanged.
+- **Lock:** refresh, rollback and staging cleanup take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT` before doing anything else. Staff roles cannot lock that table, unlike the old advisory lock. Staff can still read reports, search and open vessel details during a refresh.
+- **Loader:** the V2 loader analyzes all 10 staging tables, the same 10 as the refresh function.
+- **Undo:** Kyle runs `schema/ves10b_labels_rollback.sql` to restore V10 exactly. This drops `missing_since_batch` and all of its flags. Reinstalled V10b starts with no flags. Undo V10b before undoing V10. Do not re-run `schema/ves10_refresh.sql` after V10b unless you then re-run V10b, because it replaces the refresh functions.
+- V10b tests: `schema/tests/ves10b_labels.test.sql`, local throwaway PostgreSQL only, and `tests/vessels-v10b-labels.test.mjs`.
