@@ -12,8 +12,8 @@
 --   vessels.ves10_capture_delta, ves10_state_checksum, ves10_clear_staging.
 -- Refresh, rollback and clear_staging now serialize on
 --   LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT
--- instead of an advisory lock. Only the table owner can take that lock, so a
--- staff session can no longer block a refresh by holding an advisory lock.
+-- instead of an advisory lock. Only the table owner can take that lock, so
+-- neither a staff session nor service_role can block a refresh.
 -- Rollback: schema/ves10b_labels_rollback.sql restores V10 exactly.
 -- =============================================================================
 
@@ -38,6 +38,51 @@ end $fk$;
 
 comment on column vessels.document.missing_since_batch is
   'V10b: batch that first found this import document absent from the rebuild (moved or removed). Null = present. Never deletes the row.';
+
+-- V10b: the snapshot tables are only used by the owner's refresh and rollback.
+-- No Edge Function or script needs service_role access to them. Save the exact
+-- V10 privileges so the migration rollback can restore them.
+create table if not exists vessels.ves10b_saved_grant (
+  table_name text not null,
+  privilege_type text not null,
+  column_name text,
+  is_grantable boolean not null
+);
+alter table vessels.ves10b_saved_grant enable row level security;
+revoke all on table vessels.ves10b_saved_grant from public, anon, authenticated, service_role;
+
+do $save$
+declare
+  t text;
+begin
+  -- A reinstall must not overwrite the grants saved by the first install.
+  if pg_catalog.obj_description('vessels.ves10b_saved_grant'::regclass, 'pg_class') is null then
+    foreach t in array array['vessels.refresh_snapshot','vessels.refresh_snapshot_row'] loop
+      insert into vessels.ves10b_saved_grant (table_name, privilege_type, column_name, is_grantable)
+      select t, a.privilege_type, null, a.is_grantable
+      from pg_catalog.pg_class c, lateral pg_catalog.aclexplode(c.relacl) a
+      where c.oid = t::regclass and a.grantee = 'service_role'::regrole;
+
+      insert into vessels.ves10b_saved_grant (table_name, privilege_type, column_name, is_grantable)
+      select t, a.privilege_type, att.attname, a.is_grantable
+      from pg_catalog.pg_attribute att, lateral pg_catalog.aclexplode(att.attacl) a
+      where att.attrelid = t::regclass and att.attnum > 0 and not att.attisdropped
+        and a.grantee = 'service_role'::regrole;
+    end loop;
+    comment on table vessels.ves10b_saved_grant is 'V10b: V10 service_role grants on snapshot tables, restored by the V10b migration rollback.';
+  end if;
+end $save$;
+
+revoke select, insert, update, delete, truncate, references, trigger, maintain
+  on table vessels.refresh_snapshot, vessels.refresh_snapshot_row from service_role;
+
+do $cols$
+declare g record;
+begin
+  for g in select * from vessels.ves10b_saved_grant where column_name is not null loop
+    execute pg_catalog.format('revoke %s (%I) on table %s from service_role', g.privilege_type, g.column_name, g.table_name);
+  end loop;
+end $cols$;
 
 -- Mutex: EXCLUSIVE NOWAIT lock on vessels.refresh_snapshot. EXCLUSIVE (not ACCESS EXCLUSIVE) lets the
 -- rollback function compile: its refresh_snapshot%rowtype declaration takes AccessShareLock,
@@ -567,17 +612,25 @@ begin
        (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.stg_vessels_summary'::regclass),
        'USAGE'
      ) then
-    analyze
-      vessels.stg_vessels_summary,
-      vessels.stg_dropped_entries,
-      vessels.stg_equipment,
-      vessels.stg_drawings,
-      vessels.stg_emails,
-      vessels.stg_possible_duplicates,
-      vessels.stg_cleanup_log,
-      vessels.stg_reference_extract,
-      vessels.stg_v4_alias_extra,
-      vessels.stg_v4_org_alias;
+    declare
+      v_analyze_table text;
+    begin
+      foreach v_analyze_table in array array[
+          'stg_vessels_summary',
+          'stg_dropped_entries',
+          'stg_equipment',
+          'stg_drawings',
+          'stg_emails',
+          'stg_possible_duplicates',
+          'stg_cleanup_log',
+          'stg_reference_extract',
+          'stg_v4_alias_extra',
+          'stg_v4_org_alias'] loop
+        if pg_catalog.to_regclass('vessels.' || v_analyze_table) is not null then
+          execute pg_catalog.format('analyze vessels.%I', v_analyze_table);
+        end if;
+      end loop;
+    end;
   end if;
 
   -- Fast idempotent path: re-applying an already-applied batch_id changes nothing.
@@ -605,7 +658,7 @@ begin
         'validation_failures', v_existing_report.validation_failures,
         'before_checksum', v_existing_report.before_checksum,
         'after_checksum', v_existing_report.after_checksum
-      );
+      ) || jsonb_build_object('size_headroom', vessels.ves10_size_headroom(case when (p_options ->> 'max_db_bytes') ~ '^[0-9]{1,18}$' then (p_options ->> 'max_db_bytes')::bigint else 492830720::bigint end)) || vessels.ves10_size_headroom(case when (p_options ->> 'max_db_bytes') ~ '^[0-9]{1,18}$' then (p_options ->> 'max_db_bytes')::bigint else 492830720::bigint end);
     end if;
   end if;
 
@@ -657,7 +710,7 @@ begin
       'validation_failures', v_val -> 'validation_failures',
       'before_checksum', v_before_checksum,
       'after_checksum', v_before_checksum
-    );
+    ) || jsonb_build_object('size_headroom', vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint))) || vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint));
   end if;
 
   -- Reject path: nothing applied, reasons recorded durably, staging truncated to free disk.
@@ -733,7 +786,7 @@ begin
       'validation_failures', v_val -> 'validation_failures',
       'before_checksum', v_before_checksum,
       'after_checksum', v_before_checksum
-    );
+    ) || jsonb_build_object('size_headroom', vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint))) || vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint));
   end if;
 
   -- Step 2: Transactional TRUNCATE of prior snapshot (zero bloat; rolls back if apply fails)
@@ -1066,6 +1119,8 @@ begin
     'after_checksum', v_after_checksum
   );
 
+  v_report := v_report || jsonb_build_object('size_headroom', vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint)))
+              || vessels.ves10_size_headroom(coalesce((v_val -> 'storage' ->> 'max_db_bytes')::bigint, 492830720::bigint));
   return v_report;
 end;
 $$;
@@ -1491,6 +1546,37 @@ begin
 end;
 $$;
 
+
+-- Read-only size check. Headroom is negative if the database is over the cap.
+create or replace function vessels.ves10_size_headroom(p_max_db_bytes bigint default 492830720)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_db bigint;
+  v_max bigint := coalesce(p_max_db_bytes, 492830720);
+begin
+  if not (
+       pg_catalog.pg_has_role(current_user, (select c.relowner from pg_catalog.pg_class c where c.oid = 'vessels.document'::regclass), 'USAGE')
+       or current_user = 'service_role'
+       or exists (select 1 from public.profiles pr where pr.id = (select auth.uid()))
+     ) then
+    return null;
+  end if;
+  v_db := pg_catalog.pg_database_size(pg_catalog.current_database());
+  return jsonb_build_object(
+    'db_bytes', v_db,
+    'max_db_bytes', v_max,
+    'headroom_bytes', v_max - v_db,
+    'db_size', pg_catalog.pg_size_pretty(v_db),
+    'max_db_size', pg_catalog.pg_size_pretty(v_max),
+    'headroom_size', pg_catalog.pg_size_pretty(v_max - v_db)
+  );
+end;
+$$;
 
 -- ---------------------------------------------------------------------------
 -- public.vessel_search: adds is_active, inactive sorted last within each tier
@@ -2986,6 +3072,165 @@ end;
 $$;
 
 
+
+create or replace function vessels.ves10_get_report(
+  p_batch_id uuid default null,
+  p_limit integer default 20
+)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_lim integer := least(greatest(coalesce(p_limit, 20), 1), 100);
+  v_one jsonb;
+  v_recent jsonb;
+begin
+  if p_batch_id is not null then
+    select jsonb_build_object(
+      'batch_id', r.batch_id,
+      'source_label', b.source_label,
+      'file_hashes', b.file_hashes,
+      'previous_batch_id', r.previous_batch_id,
+      'status', r.status,
+      'passed', r.passed,
+      'thresholds', r.thresholds,
+      'counts', r.counts,
+      'missing_vessels', r.missing_vessels,
+      'validation_failures', r.validation_failures,
+      'before_checksum', r.before_checksum,
+      'after_checksum', r.after_checksum,
+      'created_at', r.created_at,
+      'updated_at', r.updated_at
+    )
+    into v_one
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    where r.batch_id = p_batch_id;
+    return case when v_one is null then null else v_one || jsonb_build_object('size_headroom', vessels.ves10_size_headroom()) || vessels.ves10_size_headroom() end;
+  end if;
+
+  select coalesce(jsonb_agg(item order by created_at desc), '[]'::jsonb)
+  into v_recent
+  from (
+    select
+      r.created_at,
+      jsonb_build_object(
+        'batch_id', r.batch_id,
+        'source_label', b.source_label,
+        'previous_batch_id', r.previous_batch_id,
+        'status', r.status,
+        'passed', r.passed,
+        'thresholds', r.thresholds,
+        'counts', r.counts,
+        'missing_vessels', r.missing_vessels,
+        'validation_failures', r.validation_failures,
+        'before_checksum', r.before_checksum,
+        'after_checksum', r.after_checksum,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at
+      ) as item
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    order by r.created_at desc
+    limit v_lim
+  ) sub;
+
+  return jsonb_build_object(
+    'latest', case when jsonb_array_length(v_recent) > 0 then v_recent -> 0 else null end,
+    'recent', v_recent,
+    'size_headroom', vessels.ves10_size_headroom()
+  ) || vessels.ves10_size_headroom();
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 11. Staff-only batch report RPC in public
+--     SECURITY INVOKER, pinned search_path, authenticated staff only.
+--     anon and non-staff authenticated callers are denied (NULL / no EXECUTE).
+-- ---------------------------------------------------------------------------
+create or replace function public.vessel_refresh_report(
+  p_batch_id uuid default null,
+  p_limit integer default 20
+)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_lim integer := least(greatest(coalesce(p_limit, 20), 1), 100);
+  v_one jsonb;
+  v_recent jsonb;
+begin
+  if (select auth.uid()) is null
+     or not exists (select 1 from public.profiles p where p.id = (select auth.uid())) then
+    return null;
+  end if;
+
+  if p_batch_id is not null then
+    select jsonb_build_object(
+      'batch_id', r.batch_id,
+      'source_label', b.source_label,
+      'file_hashes', b.file_hashes,
+      'previous_batch_id', r.previous_batch_id,
+      'status', r.status,
+      'passed', r.passed,
+      'thresholds', r.thresholds,
+      'counts', r.counts,
+      'missing_vessels', r.missing_vessels,
+      'validation_failures', r.validation_failures,
+      'before_checksum', r.before_checksum,
+      'after_checksum', r.after_checksum,
+      'created_at', r.created_at,
+      'updated_at', r.updated_at
+    )
+    into v_one
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    where r.batch_id = p_batch_id;
+    return case when v_one is null then null else v_one || jsonb_build_object('size_headroom', vessels.ves10_size_headroom()) || vessels.ves10_size_headroom() end;
+  end if;
+
+  select coalesce(jsonb_agg(item order by created_at desc), '[]'::jsonb)
+  into v_recent
+  from (
+    select
+      r.created_at,
+      jsonb_build_object(
+        'batch_id', r.batch_id,
+        'source_label', b.source_label,
+        'previous_batch_id', r.previous_batch_id,
+        'status', r.status,
+        'passed', r.passed,
+        'thresholds', r.thresholds,
+        'counts', r.counts,
+        'missing_vessels', r.missing_vessels,
+        'validation_failures', r.validation_failures,
+        'before_checksum', r.before_checksum,
+        'after_checksum', r.after_checksum,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at
+      ) as item
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    order by r.created_at desc
+    limit v_lim
+  ) sub;
+
+  return jsonb_build_object(
+    'latest', case when jsonb_array_length(v_recent) > 0 then v_recent -> 0 else null end,
+    'recent', v_recent,
+    'size_headroom', vessels.ves10_size_headroom()
+  ) || vessels.ves10_size_headroom();
+end;
+$$;
+
+revoke execute on function vessels.ves10_size_headroom(bigint) from public, anon, authenticated, service_role;
+grant execute on function vessels.ves10_size_headroom(bigint) to authenticated, service_role;
 
 revoke execute on function vessels.ves10b_try_refresh_lock() from public, anon, authenticated;
 revoke execute on function vessels.ves10b_flag_missing_documents(uuid) from public, anon, authenticated;

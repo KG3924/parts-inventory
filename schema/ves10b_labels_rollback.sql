@@ -2827,6 +2827,179 @@ $$;
 revoke execute on function public.vessel_detail(uuid) from public, anon, service_role;
 grant execute on function public.vessel_detail(uuid) to authenticated;
 
+create or replace function vessels.ves10_get_report(
+  p_batch_id uuid default null,
+  p_limit integer default 20
+)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_lim integer := least(greatest(coalesce(p_limit, 20), 1), 100);
+  v_one jsonb;
+  v_recent jsonb;
+begin
+  if p_batch_id is not null then
+    select jsonb_build_object(
+      'batch_id', r.batch_id,
+      'source_label', b.source_label,
+      'file_hashes', b.file_hashes,
+      'previous_batch_id', r.previous_batch_id,
+      'status', r.status,
+      'passed', r.passed,
+      'thresholds', r.thresholds,
+      'counts', r.counts,
+      'missing_vessels', r.missing_vessels,
+      'validation_failures', r.validation_failures,
+      'before_checksum', r.before_checksum,
+      'after_checksum', r.after_checksum,
+      'created_at', r.created_at,
+      'updated_at', r.updated_at
+    )
+    into v_one
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    where r.batch_id = p_batch_id;
+    return v_one;
+  end if;
+
+  select coalesce(jsonb_agg(item order by created_at desc), '[]'::jsonb)
+  into v_recent
+  from (
+    select
+      r.created_at,
+      jsonb_build_object(
+        'batch_id', r.batch_id,
+        'source_label', b.source_label,
+        'previous_batch_id', r.previous_batch_id,
+        'status', r.status,
+        'passed', r.passed,
+        'thresholds', r.thresholds,
+        'counts', r.counts,
+        'missing_vessels', r.missing_vessels,
+        'validation_failures', r.validation_failures,
+        'before_checksum', r.before_checksum,
+        'after_checksum', r.after_checksum,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at
+      ) as item
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    order by r.created_at desc
+    limit v_lim
+  ) sub;
+
+  return jsonb_build_object(
+    'latest', case when jsonb_array_length(v_recent) > 0 then v_recent -> 0 else null end,
+    'recent', v_recent
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 11. Staff-only batch report RPC in public
+--     SECURITY INVOKER, pinned search_path, authenticated staff only.
+--     anon and non-staff authenticated callers are denied (NULL / no EXECUTE).
+-- ---------------------------------------------------------------------------
+create or replace function public.vessel_refresh_report(
+  p_batch_id uuid default null,
+  p_limit integer default 20
+)
+returns jsonb
+language plpgsql
+stable
+security invoker
+set search_path = pg_catalog, pg_temp
+as $$
+declare
+  v_lim integer := least(greatest(coalesce(p_limit, 20), 1), 100);
+  v_one jsonb;
+  v_recent jsonb;
+begin
+  if (select auth.uid()) is null
+     or not exists (select 1 from public.profiles p where p.id = (select auth.uid())) then
+    return null;
+  end if;
+
+  if p_batch_id is not null then
+    select jsonb_build_object(
+      'batch_id', r.batch_id,
+      'source_label', b.source_label,
+      'file_hashes', b.file_hashes,
+      'previous_batch_id', r.previous_batch_id,
+      'status', r.status,
+      'passed', r.passed,
+      'thresholds', r.thresholds,
+      'counts', r.counts,
+      'missing_vessels', r.missing_vessels,
+      'validation_failures', r.validation_failures,
+      'before_checksum', r.before_checksum,
+      'after_checksum', r.after_checksum,
+      'created_at', r.created_at,
+      'updated_at', r.updated_at
+    )
+    into v_one
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    where r.batch_id = p_batch_id;
+    return v_one;
+  end if;
+
+  select coalesce(jsonb_agg(item order by created_at desc), '[]'::jsonb)
+  into v_recent
+  from (
+    select
+      r.created_at,
+      jsonb_build_object(
+        'batch_id', r.batch_id,
+        'source_label', b.source_label,
+        'previous_batch_id', r.previous_batch_id,
+        'status', r.status,
+        'passed', r.passed,
+        'thresholds', r.thresholds,
+        'counts', r.counts,
+        'missing_vessels', r.missing_vessels,
+        'validation_failures', r.validation_failures,
+        'before_checksum', r.before_checksum,
+        'after_checksum', r.after_checksum,
+        'created_at', r.created_at,
+        'updated_at', r.updated_at
+      ) as item
+    from vessels.refresh_report r
+    join vessels.import_batch b on b.id = r.batch_id
+    order by r.created_at desc
+    limit v_lim
+  ) sub;
+
+  return jsonb_build_object(
+    'latest', case when jsonb_array_length(v_recent) > 0 then v_recent -> 0 else null end,
+    'recent', v_recent
+  );
+end;
+$$;
+
+do $restore$
+declare g record;
+begin
+  if to_regclass('vessels.ves10b_saved_grant') is not null then
+    revoke all on table vessels.refresh_snapshot, vessels.refresh_snapshot_row from service_role;
+    for g in execute 'select table_name, privilege_type, column_name, is_grantable from vessels.ves10b_saved_grant' loop
+      if g.column_name is null then
+        execute pg_catalog.format('grant %s on table %s to service_role%s', g.privilege_type, g.table_name,
+          case when g.is_grantable then ' with grant option' else '' end);
+      else
+        execute pg_catalog.format('grant %s (%I) on table %s to service_role%s', g.privilege_type, g.column_name, g.table_name,
+          case when g.is_grantable then ' with grant option' else '' end);
+      end if;
+    end loop;
+  end if;
+end $restore$;
+drop table if exists vessels.ves10b_saved_grant;
+drop function if exists vessels.ves10_size_headroom(bigint);
+
 drop function if exists vessels.ves10b_flag_missing_documents(uuid);
 drop function if exists vessels.ves10b_try_refresh_lock();
 alter table vessels.document drop column if exists missing_since_batch;

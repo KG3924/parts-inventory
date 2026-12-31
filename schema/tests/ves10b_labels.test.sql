@@ -17,6 +17,34 @@ select
   (select string_agg(conrelid::regclass::text || ':' || conname, ',' order by conrelid::regclass::text, conname)
      from pg_constraint where connamespace = 'vessels'::regnamespace) as cons;
 
+
+-- Normalized table and column privileges for every vessels table.
+create or replace function pg_temp.zz_table_acls() returns jsonb
+language sql as $$
+  select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) from (
+    select c.relname::text as k,
+           jsonb_build_object(
+             'owner', pg_get_userbyid(c.relowner),
+             'rls', c.relrowsecurity,
+             'table', (select coalesce(jsonb_agg(x order by x), '[]'::jsonb) from (
+                select concat_ws(':', pg_get_userbyid(a.grantor),
+                       case when a.grantee = 0 then 'PUBLIC' else pg_get_userbyid(a.grantee)::text end,
+                       a.privilege_type, a.is_grantable) as x
+                from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a) q),
+             'columns', (select coalesce(jsonb_agg(x order by x), '[]'::jsonb) from (
+                select concat_ws(':', att.attname, pg_get_userbyid(a.grantor),
+                       case when a.grantee = 0 then 'PUBLIC' else pg_get_userbyid(a.grantee)::text end,
+                       a.privilege_type, a.is_grantable) as x
+                from pg_attribute att, lateral aclexplode(att.attacl) a
+                where att.attrelid = c.oid and att.attnum > 0 and not att.attisdropped) q)
+           ) as v
+      from pg_class c
+     where c.relnamespace = 'vessels'::regnamespace and c.relkind in ('r','p','v','m','S')
+  ) z
+$$;
+
+create temp table zz_v10b_acl_baseline as select pg_temp.zz_table_acls() as acls;
+
 -- Install V10b twice (idempotent).
 \i schema/ves10b_labels.sql
 \i schema/ves10b_labels.sql
@@ -362,6 +390,167 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- Size assertion helper
+-- ---------------------------------------------------------------------------
+create or replace function pg_temp.zz_assert_size(p_label text, p_res jsonb, p_max bigint default 492830720)
+returns void language plpgsql as $$
+declare h jsonb;
+begin
+  if p_res is null then raise exception 'FAIL % returned null', p_label; end if;
+  h := p_res -> 'size_headroom';
+  if h is null or jsonb_typeof(h) <> 'object' then
+    raise exception 'FAIL % has no size_headroom: %', p_label, p_res;
+  end if;
+  if not (h ?& array['db_bytes','max_db_bytes','headroom_bytes','db_size','max_db_size','headroom_size'])
+     or jsonb_typeof(h -> 'db_bytes') <> 'number'
+     or (h ->> 'db_bytes')::bigint <= 0
+     or (h ->> 'max_db_bytes')::bigint is distinct from p_max
+     or (h ->> 'headroom_bytes')::bigint is distinct from p_max - (h ->> 'db_bytes')::bigint
+     or h ->> 'db_size' is distinct from pg_size_pretty((h ->> 'db_bytes')::bigint)
+     or h ->> 'max_db_size' is distinct from pg_size_pretty(p_max)
+     or h ->> 'headroom_size' is distinct from pg_size_pretty(p_max - (h ->> 'db_bytes')::bigint) then
+    raise exception 'FAIL % size fields are wrong: %', p_label, h;
+  end if;
+  if exists (select 1 from jsonb_each(h) e where p_res -> e.key is distinct from e.value) then
+    raise exception 'FAIL % top-level size fields differ: %', p_label, p_res;
+  end if;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Test 8: service_role cannot lock or block; owner refresh and rollback work
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  b uuid := 'bbbbbbbb-0000-4000-8000-000000000008';
+  t text;
+  m text;
+  priv text;
+  denied boolean;
+  v_res jsonb;
+begin
+  perform pg_temp.zz_stage_vessels(b, array['ZZ-B-01','ZZ-B-02','ZZ-B-03','ZZ-B-04','ZZ-B-05','ZZ-B-06','ZZ-B-07','ZZ-B-08']);
+  update vessels.stg_vessels_summary set vessel_name = 'ZZ Vessel changed' where batch_id = b and vessel_id = 'ZZ-B-01';
+  foreach t in array array['vessels.refresh_snapshot','vessels.refresh_snapshot_row'] loop
+    foreach priv in array array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] loop
+      if has_table_privilege('service_role', t, priv) then
+        raise exception 'FAIL service_role still has % on %', priv, t;
+      end if;
+    end loop;
+    foreach m in array array['ACCESS SHARE','ROW SHARE','ROW EXCLUSIVE','SHARE UPDATE EXCLUSIVE',
+                             'SHARE','SHARE ROW EXCLUSIVE','EXCLUSIVE','ACCESS EXCLUSIVE'] loop
+      denied := false;
+      begin
+        perform set_config('role', 'service_role', true);
+        execute format('lock table %s in %s mode nowait', t, m);
+      exception when insufficient_privilege then
+        denied := true;
+      end;
+      perform set_config('role', 'none', true);
+      if not denied then
+        raise exception 'FAIL service_role locked % in % mode', t, m;
+      end if;
+    end loop;
+  end loop;
+
+  foreach t in array array['select vessels.ves10b_try_refresh_lock()',
+                           format('select vessels.ves10_run_refresh(%L::uuid)', b),
+                           'select vessels.ves10_rollback_refresh()',
+                           'select vessels.ves10_clear_staging()',
+                           'select * from vessels.ves10b_saved_grant'] loop
+    denied := false;
+    begin
+      perform set_config('role', 'service_role', true);
+      execute t;
+    exception when insufficient_privilege then
+      denied := true;
+    end;
+    perform set_config('role', 'none', true);
+    if not denied then
+      raise exception 'FAIL service_role was able to run %', t;
+    end if;
+  end loop;
+
+  if exists (select 1 from pg_locks
+              where pid = pg_backend_pid() and locktype = 'relation'
+                and relation in ('vessels.refresh_snapshot'::regclass, 'vessels.refresh_snapshot_row'::regclass)) then
+    raise exception 'FAIL service_role retained a snapshot table lock';
+  end if;
+
+  v_res := vessels.ves10_run_refresh(b);
+  if v_res ->> 'status' <> 'applied' then raise exception 'FAIL owner refresh: %', v_res; end if;
+  perform pg_temp.zz_assert_size('applied refresh', v_res);
+  v_res := vessels.ves10_run_refresh(b);
+  if not coalesce((v_res ->> 'already_applied')::boolean, false) then
+    raise exception 'FAIL repeated refresh: %', v_res;
+  end if;
+  perform pg_temp.zz_assert_size('already applied refresh', v_res);
+  v_res := vessels.ves10_rollback_refresh(b);
+  if v_res ->> 'status' <> 'rolled_back' or not coalesce((v_res ->> 'checksum_matched')::boolean, false) then
+    raise exception 'FAIL owner rollback: %', v_res;
+  end if;
+  raise notice 'PASS Test 8: service_role cannot lock snapshot tables or block; owner refresh and rollback work';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Test 9: size headroom in the read-only check, dry run, rejected run and reports
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  b uuid := 'bbbbbbbb-0000-4000-8000-000000000009';
+  b_ok uuid := 'bbbbbbbb-0000-4000-8000-000000000003';
+  v jsonb;
+  v_before text;
+begin
+  perform pg_temp.zz_stage_vessels(b, array['ZZ-B-01','ZZ-B-02','ZZ-B-03','ZZ-B-04','ZZ-B-05','ZZ-B-06','ZZ-B-07','ZZ-B-08']);
+  v_before := vessels.ves10_state_checksum();
+
+  v := vessels.ves10_size_headroom();
+  perform pg_temp.zz_assert_size('read-only size check', v || jsonb_build_object('size_headroom', v));
+  if (v ->> 'max_db_bytes')::bigint <> 470::bigint * 1024 * 1024 then
+    raise exception 'FAIL default max_db_bytes changed';
+  end if;
+  v := vessels.ves10_size_headroom(1024);
+  if (v ->> 'headroom_bytes')::bigint >= 0 then
+    raise exception 'FAIL size check should report negative headroom over the cap';
+  end if;
+
+  perform pg_temp.zz_assert_size('dry run', vessels.ves10_run_refresh(b, '{"dry_run": true}'::jsonb));
+  perform pg_temp.zz_assert_size('dry run with custom cap',
+    vessels.ves10_run_refresh(b, '{"dry_run": true, "max_db_bytes": 1024}'::jsonb), 1024);
+  if exists (select 1 from vessels.refresh_report where batch_id = b)
+     or vessels.ves10_state_checksum() is distinct from v_before then
+    raise exception 'FAIL size check or dry run changed data';
+  end if;
+
+  v := vessels.ves10_run_refresh(b, '{"max_db_bytes": 1024}'::jsonb);
+  if v ->> 'status' <> 'rejected' then raise exception 'FAIL size-limited refresh not rejected: %', v; end if;
+  perform pg_temp.zz_assert_size('rejected refresh', v, 1024);
+
+  perform pg_temp.zz_assert_size('ves10_get_report()', vessels.ves10_get_report());
+  perform pg_temp.zz_assert_size('ves10_get_report(batch)', vessels.ves10_get_report(b_ok));
+  if vessels.ves10_get_report('bbbbbbbb-0000-4000-8000-000000000099') is not null then
+    raise exception 'FAIL missing report should stay null';
+  end if;
+
+  perform set_config('request.jwt.claim.sub', '77777777-0000-4000-8000-000000000101', true);
+  perform set_config('role', 'authenticated', true);
+  perform pg_temp.zz_assert_size('vessel_refresh_report()', public.vessel_refresh_report());
+  perform pg_temp.zz_assert_size('vessel_refresh_report(batch)', public.vessel_refresh_report(b_ok));
+  if vessels.ves10_size_headroom() is null then
+    raise exception 'FAIL staff cannot read size headroom';
+  end if;
+  perform set_config('request.jwt.claim.sub', '', true);
+  if public.vessel_refresh_report() is not null or vessels.ves10_size_headroom() is not null then
+    raise exception 'FAIL non-staff caller received size headroom';
+  end if;
+  perform set_config('role', 'none', true);
+  if has_function_privilege('anon', 'vessels.ves10_size_headroom(bigint)', 'execute') then
+    raise exception 'FAIL anon can execute ves10_size_headroom';
+  end if;
+  raise notice 'PASS Test 9: size headroom in read-only check, dry run, rejected run, applied run and reports';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Test 7: migration rollback restores V10 exactly
 -- ---------------------------------------------------------------------------
 \i schema/ves10b_labels_rollback.sql
@@ -386,5 +575,52 @@ begin
      or v_cons is distinct from (select cons from zz_v10b_v10_baseline) then
     raise exception 'FAIL V10b migration rollback did not restore exact V10 catalog';
   end if;
-  raise notice 'PASS Test 7: V10b migration rollback restores exact V10 catalog (functions, ACLs, columns, constraints)';
+  if pg_temp.zz_table_acls() is distinct from (select acls from zz_v10b_acl_baseline) then
+    raise exception 'FAIL V10b migration rollback did not restore exact V10 table and column grants';
+  end if;
+  if not has_table_privilege('service_role', 'vessels.refresh_snapshot', 'SELECT,INSERT,UPDATE,DELETE')
+     or not (has_table_privilege('service_role', 'vessels.refresh_snapshot', 'SELECT')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot', 'INSERT')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot', 'UPDATE')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot', 'DELETE')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot_row', 'SELECT')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot_row', 'INSERT')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot_row', 'UPDATE')
+         and has_table_privilege('service_role', 'vessels.refresh_snapshot_row', 'DELETE')) then
+    raise exception 'FAIL V10 service_role grants were not restored';
+  end if;
+  raise notice 'PASS Test 7: V10b migration rollback restores exact V10 catalog (functions, ACLs, columns, constraints, table and column grants)';
 end $$;
+
+-- ---------------------------------------------------------------------------
+-- Test 10: rollback restores non-default V10 grants too, including column grants
+-- ---------------------------------------------------------------------------
+revoke delete on table vessels.refresh_snapshot_row from service_role;
+grant select (batch_id) on table vessels.refresh_snapshot to service_role;
+grant update on table vessels.refresh_snapshot to service_role with grant option;
+create temp table zz_v10b_acl_custom as select pg_temp.zz_table_acls() as acls;
+
+\i schema/ves10b_labels.sql
+\i schema/ves10b_labels.sql
+
+do $$ begin
+  if has_table_privilege('service_role', 'vessels.refresh_snapshot', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+     or has_column_privilege('service_role', 'vessels.refresh_snapshot', 'batch_id', 'SELECT')
+     or has_table_privilege('service_role', 'vessels.refresh_snapshot_row', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') then
+    raise exception 'FAIL custom service_role grants survived V10b install';
+  end if;
+end $$;
+
+\i schema/ves10b_labels_rollback.sql
+
+do $$ begin
+  if pg_temp.zz_table_acls() is distinct from (select acls from zz_v10b_acl_custom) then
+    raise exception 'FAIL migration rollback did not restore custom V10 grants exactly';
+  end if;
+  raise notice 'PASS Test 10: migration rollback restores custom V10 table and column grants exactly';
+end $$;
+
+revoke update on table vessels.refresh_snapshot from service_role;
+grant update on table vessels.refresh_snapshot to service_role;
+revoke select (batch_id) on table vessels.refresh_snapshot from service_role;
+grant delete on table vessels.refresh_snapshot_row to service_role;
