@@ -142,13 +142,15 @@ begin
   update public.customers set merged_into = v_cust_kept where id = v_cust_merged;
   perform set_config('inmar.customer_merge', '', true);
 
-  insert into public.quotes (id, number, customer_name, contact_name, quote_date, status)
-  values ('c3c3c3c3-0000-4000-8000-000000000031', 'ZZ-Q-APP-1', 'ZZ App Co', 'ZZ Quote Contact', '2026-06-01', 'draft')
+  perform set_config('inmar.co1_number', 'on', true);
+  insert into public.quotes (id, number, customer_name, contact_name, quote_date, status, company)
+  values ('c3c3c3c3-0000-4000-8000-000000000031', 'Q-S90011', 'ZZ App Co', 'ZZ Quote Contact', '2026-06-01', 'draft', 'S')
   returning id into v_quote;
 
-  insert into public.invoices (id, number, quote_id, customer_name, contact_name, invoice_date, status)
-  values ('c3c3c3c3-0000-4000-8000-000000000041', 'ZZ-I-APP-1', v_quote, 'ZZ App Co', 'ZZ Invoice Contact', '2026-06-15', 'draft')
+  insert into public.invoices (id, number, quote_id, customer_name, contact_name, invoice_date, status, company)
+  values ('c3c3c3c3-0000-4000-8000-000000000041', 'I-S90011', v_quote, 'ZZ App Co', 'ZZ Invoice Contact', '2026-06-15', 'draft', 'S')
   returning id into v_inv;
+  perform set_config('inmar.co1_number', 'off', true);
 
   insert into vessels.document (
     id, doc_kind, title, doc_date, sender_company, summary, mailbox, outlook_query, batch_id
