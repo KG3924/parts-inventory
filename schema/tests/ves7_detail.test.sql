@@ -393,7 +393,7 @@ end $$;
 rollback;
 
 -- 3. V7 rollback drops vessel_detail and restores exact V6 vessel_search body (MD5 8d2cd9c35530621c7246379c7b5fb13d)
-\i schema/ves7_detail_rollback.sql
+\i schema/archive/ves7_detail_rollback.sql
 do $$
 declare
   v_md5 text;

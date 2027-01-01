@@ -18,7 +18,7 @@
 -- SECURITY INVOKER with a pinned search_path, REVOKE EXECUTE from PUBLIC,
 -- anon, authenticated, and GRANT EXECUTE to service_role only.
 --
--- Rollback of V3 schema objects: schema/ves3_refs_rollback.sql
+-- Rollback of V3 schema objects: schema/archive/ves3_refs_rollback.sql
 -- Rollback of one V3 batch:      select vessels.ves3_rollback_batch('<uuid>');
 -- =============================================================================
 
@@ -137,8 +137,6 @@ create index if not exists vessel_ref_norm_prefix_idx
 create index if not exists vessel_ref_base_prefix_idx
   on vessels.vessel_ref (ref_base text_pattern_ops);
 
-create index if not exists equipment_part_key_prefix_idx
-  on vessels.equipment (part_key text_pattern_ops);
 
 create index if not exists part_reference_norm_prefix_idx
   on vessels.part_reference (ref_norm text_pattern_ops);

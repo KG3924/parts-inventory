@@ -10,7 +10,7 @@
 //
 // Run the generated files as the postgres role (table owner). On the Supabase
 // Session pooler (port 5432) the user is postgres.<project-ref>:
-// postgres.tlxioipgywozonrgjvvs. ANALYZE needs table ownership.
+// postgres.<project-ref>. ANALYZE needs table ownership.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -38,9 +38,29 @@ begin
   left join pg_catalog.pg_class c on c.oid = to_regclass('vessels.' || t.name)
   where c.oid is null or not pg_has_role(current_user, c.relowner, 'MEMBER');
   if bad is not null then
-    raise exception 'Run V4 load as the postgres role (table owner; on Supabase Session pooler use postgres.tlxioipgywozonrgjvvs). % lacks ownership of: %', current_user, bad;
+    raise exception 'Run V4 load as the postgres role (table owner; on Supabase Session pooler use postgres.<project-ref>). % lacks ownership of: %', current_user, bad;
   end if;
 end $owner$;`;
+
+function STAGE_GUARD(id) {
+  return [
+    "do $stage_guard$",
+    "declare s text; t text; n bigint; busy text := '';",
+    "begin",
+    "  select status into s from vessels.import_batch where id = " + sqlLit(id) + "::uuid;",
+    "  if s is not null and s <> 'staged' then",
+    "    raise exception 'Refusing to stage: batch % already has status %. Generate a new batch_id.', " + sqlLit(id) + ", s;",
+    "  end if;",
+    "  foreach t in array array['stg_v4_alias_extra','stg_v4_org_alias'] loop",
+    "    execute format('select count(*) from vessels.%I where batch_id = $1', t) into n using " + sqlLit(id) + "::uuid;",
+    "    if n > 0 then busy := busy || t || '=' || n || ' '; end if;",
+    "  end loop;",
+    "  if busy <> '' then",
+    "    raise exception 'Refusing to stage: batch % already has staged rows (%). Delete that staged batch and stage again.', " + sqlLit(id) + ", btrim(busy);",
+    "  end if;",
+    "end $stage_guard$;",
+  ].join("\n");
+}
 
 function csvEscape(val) {
   const s = val === null || val === undefined ? "" : String(val).replace(/\0/g, "");
@@ -199,35 +219,27 @@ export function generateV4SqlBundle({ dirPath, outDir, label, batchId, chunkRows
   writeChunks("stg_v4_alias_extra", ALIAS_COLS, res.aliasRows, "stg_v4_alias_extra");
   writeChunks("stg_v4_org_alias", ORG_COLS, res.orgRows, "stg_v4_org_alias");
 
-  const applyName = String(partNum).padStart(2, "0") + "_validate_and_apply.sql";
-  const applySql = [
-    "-- Vessels V4 validate staged rows and build/apply V4 indexes (idempotent). Batch ID: " + id,
-    "begin;",
-    OWNER_CHECK,
-    "set local statement_timeout = '5min';",
-    ANALYZE_STAGING_SQL,
-    "select jsonb_pretty(vessels.ves4_apply_batch(" + sqlLit(id) + "::uuid, " + sqlLit(JSON.stringify(res.counts)) + "::jsonb));",
-    "commit;",
-    "",
-  ].join("\n");
-  fs.writeFileSync(path.join(outDir, applyName), applySql, "utf8");
-  filesWritten.push(applyName);
+  // Stage only. The legacy ves4_apply_batch step is not generated at all: the
+  // only supported way to apply a staged batch is vessels.ves10_run_refresh.
 
   const psqlLines = [
     "-- Fast psql driver for Vessels V4. Batch ID: " + id,
+    "-- STAGE ONLY: this file loads staging tables and never applies. Apply only with vessels.ves10_run_refresh (see the README Vessels refresh runbook).",
     "-- Run as the postgres role (table owner). On the Supabase Session pooler (port 5432),",
-    "-- the user is postgres.tlxioipgywozonrgjvvs. ANALYZE needs table ownership.",
+    "-- the user is postgres.<project-ref>. ANALYZE needs table ownership.",
     "-- If a \\copy fails, clean up only this failed staged batch and start again:",
     "--   delete from vessels.import_batch where id = '" + id + "'::uuid and status = 'staged';",
     "\\set ON_ERROR_STOP on",
     OWNER_CHECK,
     "\\i " + path.join(outDir, "00_batch_start.sql"),
+    STAGE_GUARD(id),
     "begin;",
     "\\copy vessels.stg_v4_alias_extra (batch_id, row_no, " + ALIAS_COLS.join(", ") + ") from '" + aliasCopyCsv + "' with (format csv)",
     "\\copy vessels.stg_v4_org_alias (batch_id, row_no, " + ORG_COLS.join(", ") + ") from '" + orgCopyCsv + "' with (format csv)",
     "commit;",
     ANALYZE_STAGING_SQL,
-    "\\i " + path.join(outDir, applyName),
+    "-- Batch " + id + " V4 rows are staged. Next: dry-run vessels.ves10_run_refresh with this batch_id.",
+    "select " + sqlLit(id) + "::uuid as staged_batch_id, (select status from vessels.import_batch where id = " + sqlLit(id) + "::uuid) as batch_status;",
     "",
   ];
   fs.writeFileSync(path.join(outDir, "load_psql.sql"), psqlLines.join("\n"), "utf8");

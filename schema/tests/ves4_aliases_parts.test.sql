@@ -72,9 +72,15 @@ begin
      or to_regclass('vessels.vessel_alias_extra_norm_prefix_idx') is null
      or to_regclass('vessels.vessel_alias_extra_norm_trgm_idx') is null
      or to_regclass('vessels.search_term_tsv_idx') is null
-     or to_regclass('vessels.search_term_trgm_idx') is null
      or to_regclass('vessels.org_alias_norm_prefix_idx') is null then
     raise exception 'FAIL one or more V4 indexes are missing';
+  end if;
+  if to_regclass('vessels.search_term_trgm_idx') is not null
+     or to_regclass('vessels.part_index_part_prefix_idx') is not null
+     or to_regclass('vessels.search_term_lower_prefix_idx') is not null
+     or to_regclass('vessels.search_term_vessel_idx') is not null
+     or to_regclass('vessels.org_alias_norm_trgm_idx') is not null then
+    raise exception 'FAIL fresh V4 created an index dropped by V10e';
   end if;
 
   raise notice 'PASS V4 function ACLs, RLS, grants, staging lockdown, and indexes';
@@ -405,7 +411,7 @@ values ('zz test org', 'zz test org llc', 'ZZ Test Org', 'curated');
 
 select set_config('vessels.allow_drop_v4', 'no', false);
 \set ON_ERROR_STOP 0
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 rollback;
 \set ON_ERROR_STOP on
 
@@ -419,7 +425,7 @@ begin
 end $$;
 
 select set_config('vessels.allow_drop_v4', 'yes', false);
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 select set_config('vessels.allow_drop_v4', 'no', false);
 
 do $$
@@ -433,8 +439,8 @@ end $$;
 
 -- Re-apply V4, clean drop (empty), and safe re-run
 \i schema/ves4_aliases_parts.sql
-\i schema/ves4_aliases_parts_rollback.sql
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 
 do $$
 begin
