@@ -109,7 +109,8 @@ test("follow-up helpers format dates, contact lines, and SQL-missing errors", ()
   assert.match(freshnessLine({ vessel_records_refreshed: "2026-12-15", archive_snapshot: "2026-11-23" }), /Vessel records refreshed Dec 15, 2026/);
   assert.match(customersMarkup, /Follow-up report/);
   assert.match(customersMarkup, /Who haven't we heard from/);
-  assert.doesNotMatch(customersMarkup, /Find by person/);
+  assert.match(customersMarkup, /Find by person/);
+  assert.match(customersMarkup, /Vessels, jobs and emails for a person/);
   assert.match(followupMarkup, /id="fu-report-view"/);
 });
 
@@ -214,7 +215,8 @@ test("Customers landing opens the follow-up report with default filters", async 
 
   assert.equal(byId.get("cust-landing-view").hidden, false);
   assert.match(byId.get("customers").innerHTML, /Follow-up report/);
-  assert.doesNotMatch(byId.get("customers").innerHTML, /id="cust-open-person"/);
+  assert.match(byId.get("customers").innerHTML, /id="cust-open-person"/);
+  assert.match(byId.get("customers").innerHTML, /Find by person/);
 
   byId.get("cust-open-followup").dispatch("click");
   assert.equal(byId.get("cust-landing-view").hidden, true);

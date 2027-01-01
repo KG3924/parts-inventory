@@ -223,6 +223,7 @@ export function installVessels(opts) {
 
   const onBackToLanding = opts && typeof opts.onBackToLanding === "function" ? opts.onBackToLanding : null;
   const onFollowupBack = opts && typeof opts.onFollowupBack === "function" ? opts.onFollowupBack : null;
+  const onPersonBack = opts && typeof opts.onPersonBack === "function" ? opts.onPersonBack : null;
   let detailReturn = "search";
   const getEsc = () => (window.InmarShop && window.InmarShop.escapeHtml) || defaultEsc;
 
@@ -393,6 +394,12 @@ export function installVessels(opts) {
     loadDetailById(row.vessel_id, row);
   }
 
+  function openDetailFromPerson(vesselId) {
+    if (!vesselId) return;
+    detailReturn = "person";
+    loadDetailById(vesselId, null);
+  }
+
   function showTooLong() {
     setResults("list", input.value, [{
       vessel_id: null,
@@ -477,6 +484,7 @@ export function installVessels(opts) {
     clearTimeout(searchTimer);
     searchSeq++;
     detailSeq++;
+    detailReturn = "search";
     searchView.hidden = true;
     detailView.hidden = true;
   }
@@ -614,7 +622,15 @@ export function installVessels(opts) {
     if (detailReturn === "followup" && onFollowupBack) {
       searchView.hidden = true;
       selectedHit = null;
+      detailReturn = "search";
       onFollowupBack();
+      return;
+    }
+    if (detailReturn === "person" && onPersonBack) {
+      searchView.hidden = true;
+      selectedHit = null;
+      detailReturn = "search";
+      onPersonBack();
       return;
     }
     searchView.hidden = false;
@@ -624,5 +640,5 @@ export function installVessels(opts) {
     selectedHit = null;
   });
 
-  return { openSearch, hideAll, runSearch, openDetailFromFollowup };
+  return { openSearch, hideAll, runSearch, openDetailFromFollowup, openDetailFromPerson };
 }

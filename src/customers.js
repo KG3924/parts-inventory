@@ -6,6 +6,7 @@
 import { suggestIsClosed } from "./search-clear.js";
 import { vesselsMarkup, installVessels } from "./vessels.js";
 import { followupMarkup, installFollowup } from "./followup.js";
+import { personSearchMarkup, installPersonSearch } from "./person-search.js";
 
 function shop() {
   const api = window.InmarShop;
@@ -91,6 +92,10 @@ export const customersMarkup = `
       <span><span aria-hidden="true">● </span>Follow-up report<span class="cust-landing-sub">Who haven't we heard from</span></span>
       <span aria-hidden="true">›</span>
     </button>
+    <button type="button" class="cust-landing-btn tap" id="cust-open-person">
+      <span><span aria-hidden="true">● </span>Find by person<span class="cust-landing-sub">Vessels, jobs and emails for a person</span></span>
+      <span aria-hidden="true">›</span>
+    </button>
   </div>
 </div>
 <div class="card" id="cust-list-view" hidden>
@@ -117,7 +122,7 @@ export const customersMarkup = `
       <button type="button" class="secondary tap" id="cust-cancel">Cancel</button>
     </div>
   </form>
-</div>` + vesselsMarkup + followupMarkup;
+</div>` + vesselsMarkup + followupMarkup + personSearchMarkup;
 
 export function installCustomers() {
   const panel = document.getElementById("customers");
@@ -204,9 +209,13 @@ export function installCustomers() {
   }
   let vesselsCtrl = null;
   let followupCtrl = null;
+  let personCtrl = null;
   let customerReturn = "list";
   function hideFollowup() {
     if (followupCtrl) followupCtrl.hideAll();
+  }
+  function hidePerson() {
+    if (personCtrl) personCtrl.hideAll();
   }
   function showLanding() {
     loaded = null;
@@ -216,6 +225,7 @@ export function installCustomers() {
     $("cust-form-view").hidden = true;
     if (vesselsCtrl) vesselsCtrl.hideAll();
     hideFollowup();
+    hidePerson();
   }
   function showList() {
     loaded = null;
@@ -224,6 +234,7 @@ export function installCustomers() {
     $("cust-form-view").hidden = true;
     if (vesselsCtrl) vesselsCtrl.hideAll();
     hideFollowup();
+    hidePerson();
     $("cust-list-view").hidden = false;
     runSearch();
   }
@@ -234,6 +245,7 @@ export function installCustomers() {
     $("cust-list-view").hidden = true;
     $("cust-form-view").hidden = true;
     hideFollowup();
+    hidePerson();
     if (vesselsCtrl) vesselsCtrl.openSearch();
   }
   function showFollowup() {
@@ -243,7 +255,18 @@ export function installCustomers() {
     $("cust-list-view").hidden = true;
     $("cust-form-view").hidden = true;
     if (vesselsCtrl) vesselsCtrl.hideAll();
+    hidePerson();
     if (followupCtrl) followupCtrl.open();
+  }
+  function showPerson() {
+    loaded = null;
+    setFormError("");
+    $("cust-landing-view").hidden = true;
+    $("cust-list-view").hidden = true;
+    $("cust-form-view").hidden = true;
+    if (vesselsCtrl) vesselsCtrl.hideAll();
+    hideFollowup();
+    if (personCtrl) personCtrl.openSearch();
   }
   function returnFromCustomer() {
     if (customerReturn === "followup" && followupCtrl) {
@@ -251,6 +274,13 @@ export function installCustomers() {
       setFormError("");
       $("cust-form-view").hidden = true;
       followupCtrl.showReport();
+      return;
+    }
+    if (customerReturn === "person" && personCtrl) {
+      loaded = null;
+      setFormError("");
+      $("cust-form-view").hidden = true;
+      personCtrl.openSearch();
       return;
     }
     showList();
@@ -268,6 +298,7 @@ export function installCustomers() {
     $("cust-landing-view").hidden = true;
     $("cust-list-view").hidden = true;
     hideFollowup();
+    hidePerson();
     $("cust-form-view").hidden = false;
     $("cust-loading").hidden = false;
     window.scrollTo(0, 0);
@@ -386,16 +417,31 @@ export function installCustomers() {
   });
   vesselsCtrl = installVessels({
     onBackToLanding: showLanding,
-    onFollowupBack: () => { if (followupCtrl) followupCtrl.showReport(); }
+    onFollowupBack: () => { if (followupCtrl) followupCtrl.showReport(); },
+    onPersonBack: () => { if (personCtrl) personCtrl.openSearch(); }
   });
   followupCtrl = installFollowup({
     onBackToLanding: showLanding,
     onOpenCustomer: id => { customerReturn = "followup"; openCustomer(id); },
     onOpenVessel: row => { if (vesselsCtrl) vesselsCtrl.openDetailFromFollowup(row); }
   });
+  personCtrl = installPersonSearch({
+    onBackToLanding: showLanding,
+    onOpenVessel: id => {
+      hidePerson();
+      if (vesselsCtrl) vesselsCtrl.openDetailFromPerson(id);
+    },
+    onOpenCustomer: id => {
+      customerReturn = "person";
+      hidePerson();
+      $("cust-landing-view").hidden = true;
+      openCustomer(id);
+    }
+  });
   $("cust-open-customers").addEventListener("click", showList);
   $("cust-open-vessels").addEventListener("click", showVessels);
   $("cust-open-followup").addEventListener("click", showFollowup);
+  $("cust-open-person").addEventListener("click", showPerson);
   $("cust-list-back").addEventListener("click", showLanding);
   $("cust-back").addEventListener("click", leave);
   $("cust-cancel").addEventListener("click", leave);
