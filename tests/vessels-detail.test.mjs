@@ -596,6 +596,18 @@ test("iPhone document hint appears once only in a home-screen app", () => {
       renderVesselDetailHtml(docPayload({ sharepoint_base_url: null })).includes(ZZ_IOS_HINT),
       false
     );
+    // V9-5: iOS standalone hint also counts saved_document paths on Outlook rows
+    const outlookOnlyWithSaved = docPayload({
+      documents: [{
+        id: "zz-o-ios",
+        doc_kind: "outlook_only",
+        title: "ZZ Outlook",
+        saved_document: { id: "zz-s-ios", doc_kind: "email", title: "ZZ Saved", path: "ZZ Library/Mail/ZZ.msg" }
+      }],
+      documents_total: 1,
+      document_count: 1
+    });
+    assert.equal(renderVesselDetailHtml(outlookOnlyWithSaved).includes(ZZ_IOS_HINT), true);
   } finally {
     if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
     else delete globalThis.window;
@@ -622,7 +634,12 @@ test("SharePoint library mapping validation rejects unsafe entries on the client
 
   const invalid = {
     "duplicate prefix": [good, { ...second, prefix: "zz alpha - documents" }],
-    "Unicode duplicate prefix": [{ ...good, prefix: "ZZ Ä - Documents" }, { ...second, prefix: "zz ä - documents" }],
+    "backslash in prefix": [good, { ...second, prefix: "ZZ\\Beta" }],
+    "dot prefix": [good, { ...second, prefix: "." }],
+    "dotdot prefix": [good, { ...second, prefix: ".." }],
+    "leading space prefix": [good, { ...second, prefix: " ZZ Beta" }],
+    "trailing space prefix": [good, { ...second, prefix: "ZZ Beta " }],
+    "scheme-like colon prefix": [good, { ...second, prefix: "http:ZZ" }],
     "slash in prefix": [good, { ...second, prefix: "ZZ/Beta" }],
     "extra key": [good, { ...second, extra: "ZZ" }],
     "too many entries": many(51)
@@ -855,4 +872,82 @@ test("Outlook-only records show fields, Not recorded, and a Search in Outlook ac
   assert.equal(/@/.test(html), false);
   assert.equal(outlookSearchText({ title: 'ZZ "Quoted"', outlook_query: null }), 'subject:"ZZ Quoted"');
   assert.equal(outlookSearchText({ title: null, outlook_query: null }), null);
+});
+
+test("V10c QA fixes: Turkish İ/i̇, Outlook quote stripping, MF-2 independent saved_document moved flag and title", () => {
+  // V8b-a: Turkish İ (U+0130) and i̇ (i + U+0307) stay distinct under ASCII folding (matches SQL C collation)
+  const trMap = [
+    { prefix: "ZZ \u0130stanbul", site_path: "sites/zztr1", library_segment: "Shared A" },
+    { prefix: "ZZ i\u0307stanbul", site_path: "sites/zztr2", library_segment: "Shared B" }
+  ];
+  assert.equal(isValidSharePointLibraryMap(trMap), true);
+  assert.equal(
+    buildSharePointUrl(ZZ_BASE, "ZZ \u0130stanbul/ZZ.pdf", trMap),
+    ZZ_BASE + "/sites/zztr1/Shared%20A/ZZ.pdf"
+  );
+
+  // V9-3 / SF-3: Outlook subject:"..." strips internal double quotes identically for stored queries and fallback
+  assert.equal(
+    outlookSearchText({ outlook_query: 'subject:"ZZ "Alpha" Report"', title: 'ZZ "Alpha" Report' }),
+    'subject:"ZZ Alpha Report"'
+  );
+  assert.equal(
+    outlookSearchText({ outlook_query: null, title: 'ZZ "Alpha" Report' }),
+    'subject:"ZZ Alpha Report"'
+  );
+
+  // V9-6 + MF-2 case A: Outlook row NOT moved, saved email IS moved -> saved email shows Moved or removed and link label
+  const savedMovedPayload = docPayload({
+    documents: [{
+      id: "zz-o-1",
+      doc_kind: "outlook_only",
+      title: 'ZZ "Alpha" Inquiry',
+      doc_date: "2026-06-01",
+      outlook_query: null,
+      moved_or_removed: false,
+      saved_document: {
+        id: "zz-s-1",
+        doc_kind: "email",
+        title: "ZZ Saved Email [phone]",
+        path: "ZZ Library/Mail/ZZ-saved.msg",
+        moved_or_removed: true,
+        missing_since_batch: "cccccccc-0000-4000-8000-000000000001"
+      }
+    }],
+    documents_total: 1,
+    document_count: 1
+  });
+  const htmlA = renderVesselDetailHtml(savedMovedPayload);
+  assert.ok(htmlA.includes("Saved email: <strong>ZZ Saved Email [phone]</strong> <span class=\"ves-pill\">Moved or removed</span>"));
+  assert.ok(htmlA.includes("Open in SharePoint (moved or removed)"));
+  assert.ok(htmlA.includes('data-ves-copy-path="ZZ Library/Mail/ZZ-saved.msg"'));
+  assert.ok(htmlA.includes("data-ves-copy-link="));
+
+  // MF-2 case B: Outlook row IS moved, saved email is NOT moved -> SharePoint link is NOT labeled moved or removed
+  const outlookMovedOnlyPayload = docPayload({
+    documents: [{
+      id: "zz-o-2",
+      doc_kind: "outlook_only",
+      title: "ZZ Outlook Moved",
+      doc_date: "2026-06-01",
+      outlook_query: null,
+      moved_or_removed: true,
+      missing_since_batch: "cccccccc-0000-4000-8000-000000000001",
+      saved_document: {
+        id: "zz-s-2",
+        doc_kind: "email",
+        title: "ZZ Saved Still Present",
+        path: "ZZ Library/Mail/ZZ-present.msg",
+        moved_or_removed: false,
+        missing_since_batch: null
+      }
+    }],
+    documents_total: 1,
+    document_count: 1
+  });
+  const htmlB = renderVesselDetailHtml(outlookMovedOnlyPayload);
+  assert.ok(htmlB.includes("<strong>ZZ Outlook Moved</strong> <span class=\"ves-pill\">Moved or removed</span>"));
+  assert.ok(htmlB.includes("Saved email: <strong>ZZ Saved Still Present</strong></div>"));
+  assert.ok(htmlB.includes(">Open in SharePoint</a>"));
+  assert.equal(htmlB.includes("Open in SharePoint (moved or removed)"), false);
 });
