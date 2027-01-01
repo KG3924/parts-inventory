@@ -710,3 +710,11 @@ unset PGURI
 - Each link requires exactly one library-prefix mapping with a confirmed library URL segment. Otherwise the document shows its path as plain text.
 - Outlook-only records are shown without a link. Search in Outlook is V9.
 - `schema/ves8_documents.sql` adds the setting and replaces `public.vessel_detail(uuid)`. `vessels.mask_contact_text` masks contacts and document email metadata.
+
+## CRM C3 — Find by person SQL
+
+- Adds `public.crm_person_search(p_q text, p_limit integer default 20)` plus helpers in `vessels` (`crm_person_norm`, name/company parts, match kind, kept vessel/customer ids). `SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, staff gate via `public.profiles`, `EXECUTE` revoked from `PUBLIC`, `anon`, and `service_role`, granted only to `authenticated`.
+- Searches vessel contacts, archive quote contacts, app customer/quote/invoice contact names, and Outlook-only sender companies. Follows `merged_into`. Match tiers: exact, word-start prefix, substring; trigram similarity only as `did_you_mean`. No hits return one `no_match` row.
+- Matches stored text. Returned contact, sender, and subject text pass through `vessels.mask_contact_text`. Names stay readable. No new tables.
+- Files: `schema/crm3_person_search.sql`, rollback `schema/crm3_person_search_rollback.sql`, read-only after-check `schema/crm3_person_search_after_check.sql`. Optional indexes (not applied by default): `schema/crm3_person_search_optional_indexes.sql`.
+- Local ZZ tests: `schema/tests/crm3_person_search.test.sql` with `PGOPTIONS='-c ves.local_test=yes'`.

@@ -613,3 +613,10 @@ Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL 
 3. The after-check at the end of the file returns one row: `legacy_functions = 7`, and true for `service_role_revoked`, `anon_authenticated_revoked`, `only_owner_can_execute`, `owner_can_execute`, `saved_grants_kept` and `refresh_present`.
 4. To undo (before undoing V10c), Kyle runs `schema/ves10d_retire_legacy_rollback.sql`, which restores the exact saved grants and drops `vessels.ves10d_saved_grant`.
 5. The pre-V10 rollback files are in `schema/archive/`. Do not run them; see `schema/archive/README.md`.
+
+## CRM C3 run steps (Find by person SQL)
+
+1. After QA passes, Kyle merges the PR. Merging does not run SQL.
+2. **[Approval]** Kyle pastes `schema/crm3_person_search.sql` as-is into the Supabase SQL editor and runs it.
+3. Run `schema/crm3_person_search_after_check.sql`. Expect `crm_person_search`, `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, pinned `search_path`, `helper_count = 6`, `new_crm_tables = 0`.
+4. Undo with `schema/crm3_person_search_rollback.sql`. Optional archive contact indexes are a separate file and are not required for C3.
