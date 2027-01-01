@@ -165,11 +165,32 @@ After install, run the read-only `schema/sec5_grant_hygiene_after_check.sql`. Ex
 
 Columns: sequence grants to `anon` and `authenticated`; tables where `authenticated` has TRUNCATE; revoked functions that still allow `service_role`; kept functions that still allow `service_role` (27); the two trigger functions still executable by `authenticated`; sec4 functions present; sec4 functions executable by `authenticated`; sec4 functions executable by `anon` or `public`; sec4 functions executable by `service_role` (8 before sec4, 0 after); default ACLs unchanged; functions outside the kept and sec4 lists that `service_role` can execute. The last column catches a later function that picks up `service_role` from the defaults.
 
+**Customer inserts after sec5:** an insert into `public.customers` with the service_role key fails, because the `customers_guard` trigger calls `shop_customer_key`, which `service_role` can no longer execute. Nothing does that today. A future service-key import must run as `postgres` or go through a SECURITY DEFINER RPC.
+
 Rollback: `schema/sec5_grant_hygiene_rollback.sql` re-grants exactly the privileges that were there before sec5, in the same order.
 
 Default privileges are left unchanged. Changing `supabase_admin` defaults is not possible from `postgres`, and changing `postgres` defaults could surprise later migrations. Recommendation only: tightening the `postgres` defaults for new tables, sequences and functions in `public` would stop new leftovers, but only for objects `postgres` creates, and only if every later migration is checked against the new defaults first.
 
 **Local tests:** the bootstraps `schema/tests/sec_bootstrap.sql` and `schema/tests/crm1_bootstrap.sql`, and the stub sections of the ves1, ql1, sv1 and web2 tests, now set the table, sequence and function defaults before the first `public` table, matching the live default ACLs.
+
+### Vessels service_role grants (sec5b)
+
+**sec5b** is `schema/sec5b_vessels_service_role.sql`. It revokes `service_role` EXECUTE on the 22 `vessels` functions that sec5 kept. No Edge Function, app code or loader calls them with the service key. The vessels refresh runs as `postgres` over psql. It does not change `anon`, `authenticated` or `postgres` access, table or schema privileges, or default privileges. It is safe to run more than once and skips any function or role that does not exist. Run it only after QA passes it and Kyle approves that exact step.
+
+The read-only `schema/sec5b_vessels_service_role_after_check.sql` returns one row. With sec4 and sec5 applied, expect **22|22|0|22|0|5** before sec5b and **22|0|0|22|0|5** after it. Columns: sec5b functions present; those executable by `service_role`; those executable by `anon`, `authenticated` or `public`; those owned and executable by `postgres`; other `vessels` functions executable by `service_role`; the 5 Edge Function RPCs still executable by `service_role`.
+
+After sec5b, `schema/sec5_grant_hygiene_after_check.sql` reads **0|0|0|5|0|8|8|0|0|t|0**. Its fourth field drops from 27 to 5 by design: only the 5 Edge Function RPCs remain. Its last field stays 0.
+
+The `vessel_contact_no_phone` check on `vessels.vessel_contact` calls `vessels.contact_text_has_phone(text)`, and checks run as the writer. After sec5b, a direct `service_role` write to that table fails. No current Edge Function, app code or loader does that; future writes should run as `postgres`.
+
+**Rerunning earlier vessels migrations:** the earlier migration files are left unchanged. Rerunning these grants `service_role` again on some of the 22 functions:
+
+- `schema/ves1_vessels.sql` (1), `schema/ves2_import.sql` (4), `schema/ves3_refs.sql` (4), `schema/ves4_aliases_parts.sql` (2)
+- `schema/ves10_refresh.sql` (9), `schema/ves10b_labels.sql` (2)
+
+V2, V3, V4, V10b and V10c (`schema/ves10c_qa_fixes.sql`, which grants `service_role` on `vessels.ves2_apply_batch`) also restore `service_role` on other vessels functions. Do not rerun older vessels migrations out of order. If one is rerun, run `schema/sec5b_vessels_service_role.sql` again and check the result. If V2, V3, V4 or V10c is rerun, also follow the later migrations, including `schema/ves10d_retire_legacy.sql`, because sec5b does not revoke those other functions.
+
+Rollback: `schema/sec5b_vessels_service_role_rollback.sql` re-grants `service_role` EXECUTE on exactly the 22 functions. Local test: `schema/tests/sec5b_vessels_service_role.test.sql`.
 
 ## Bin / Box
 
