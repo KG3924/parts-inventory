@@ -72,9 +72,15 @@ begin
      or to_regclass('vessels.vessel_alias_extra_norm_prefix_idx') is null
      or to_regclass('vessels.vessel_alias_extra_norm_trgm_idx') is null
      or to_regclass('vessels.search_term_tsv_idx') is null
-     or to_regclass('vessels.search_term_trgm_idx') is null
      or to_regclass('vessels.org_alias_norm_prefix_idx') is null then
     raise exception 'FAIL one or more V4 indexes are missing';
+  end if;
+  if to_regclass('vessels.search_term_trgm_idx') is not null
+     or to_regclass('vessels.part_index_part_prefix_idx') is not null
+     or to_regclass('vessels.search_term_lower_prefix_idx') is not null
+     or to_regclass('vessels.search_term_vessel_idx') is not null
+     or to_regclass('vessels.org_alias_norm_trgm_idx') is not null then
+    raise exception 'FAIL fresh V4 created an index dropped by V10e';
   end if;
 
   raise notice 'PASS V4 function ACLs, RLS, grants, staging lockdown, and indexes';

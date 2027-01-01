@@ -468,7 +468,6 @@ end $$;
 -- ---------------------------------------------------------------------------
 -- Indexes
 -- ---------------------------------------------------------------------------
-create index if not exists vessel_name_trgm on vessels.vessel using gin (name extensions.gin_trgm_ops);
 create index if not exists vessel_hull_idx on vessels.vessel (hull_no);
 create index if not exists vessel_level_idx on vessels.vessel (level, is_dropped);
 create index if not exists vessel_merged_into_idx on vessels.vessel (merged_into);
@@ -480,12 +479,9 @@ create index if not exists vessel_alias_batch_idx on vessels.vessel_alias (batch
 
 create index if not exists vessel_ref_norm_idx on vessels.vessel_ref (ref_norm);
 create index if not exists vessel_ref_base_idx on vessels.vessel_ref (ref_base);
-create index if not exists vessel_ref_norm_trgm on vessels.vessel_ref using gin (ref_norm extensions.gin_trgm_ops);
 create index if not exists vessel_ref_vessel_idx on vessels.vessel_ref (vessel_id);
 create index if not exists vessel_ref_document_idx on vessels.vessel_ref (source_document_id);
 
-create index if not exists equipment_part_trgm on vessels.equipment using gin (part_key extensions.gin_trgm_ops);
-create index if not exists equipment_part_key_idx on vessels.equipment (part_key);
 create index if not exists equipment_vessel_idx on vessels.equipment (vessel_id);
 create index if not exists equipment_document_idx on vessels.equipment (document_id);
 
@@ -493,7 +489,6 @@ create index if not exists document_kind_idx on vessels.document (doc_kind, doc_
 create index if not exists document_number_idx on vessels.document (doc_number);
 create index if not exists vessel_document_document_idx on vessels.vessel_document (document_id);
 
-create index if not exists vessel_org_trgm on vessels.vessel_org using gin (org_norm extensions.gin_trgm_ops);
 create index if not exists vessel_org_customer_idx on vessels.vessel_org (customer_id);
 create index if not exists vessel_contact_vessel_idx on vessels.vessel_contact (vessel_id);
 create index if not exists possible_duplicate_b_idx on vessels.possible_duplicate (vessel_id_b);
