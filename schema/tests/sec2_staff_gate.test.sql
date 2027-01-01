@@ -11,6 +11,10 @@
 -- Run with:
 --   psql -d sec_test -X -v ON_ERROR_STOP=1 -f schema/tests/sec2_staff_gate.test.sql
 
+\set ON_ERROR_STOP on
+
+-- The preflight tests start a separate local psql session on the same database,
+-- so run from the repo root with psql on PATH.
 create temp table _sec2_snap (
   stage text primary key,
   catalog_md5 text not null
@@ -87,10 +91,11 @@ begin
     ('staff_b', v_staff_b),
     ('nonstaff', v_nonstaff);
 
+  -- Only staff exist before install. The non-staff account is added after
+  -- install, as if it were created later, to prove the policies still block it.
   insert into auth.users (id, email) values
     (v_staff_a, 'zz-staff-a@example.test'),
-    (v_staff_b, 'zz-staff-b@example.test'),
-    (v_nonstaff, 'zz-outsider@example.test')
+    (v_staff_b, 'zz-staff-b@example.test')
   on conflict (id) do nothing;
 
   insert into public.profiles (id, full_name, email) values
@@ -244,6 +249,72 @@ begin
     ('storefront_parts', v_sf);
 end $$;
 
+-- 0. Preflight: run the real migration file in a separate local psql session.
+--    An orphan account must stop it before any change.
+insert into auth.users (id, email)
+select v, 'zz-outsider@example.test' from _sec2_ids where k = 'nonstaff';
+
+\set sec2_preflight_result `psql -X -q -v ON_ERROR_STOP=1 -d :DBNAME -f schema/sec2_staff_gate.sql 2>&1; echo rc=$?`
+select set_config('sec2.test_result', :'sec2_preflight_result', false);
+
+do $$
+declare
+  r text := current_setting('sec2.test_result');
+begin
+  if position('SEC2 stopped before any change: 1 of 3 account(s) have no staff profile.' in r) = 0
+     or position('rc=3' in r) = 0 then
+    raise exception 'FAIL preflight did not stop on an orphan account: %', r;
+  end if;
+  if position('zz-outsider@example.test' in r) > 0
+     or position((select v::text from _sec2_ids where k = 'nonstaff') in r) > 0 then
+    raise exception 'FAIL preflight message exposed an email or id';
+  end if;
+  if pg_temp.sec2_catalog_md5() <> (select catalog_md5 from _sec2_snap where stage = 'before')
+     or to_regprocedure('public.is_staff()') is not null then
+    raise exception 'FAIL preflight failure changed the catalog';
+  end if;
+  raise notice 'PASS 0a: preflight stopped on an orphan account, counts only, catalog unchanged';
+end $$;
+
+-- Remove the orphan. Now every account has a profile: the real file passes.
+delete from auth.users where id = (select v from _sec2_ids where k = 'nonstaff');
+
+\set sec2_preflight_result `psql -X -q -v ON_ERROR_STOP=1 -d :DBNAME -f schema/sec2_staff_gate.sql 2>&1; echo rc=$?`
+select set_config('sec2.test_result', :'sec2_preflight_result', false);
+
+do $$
+declare
+  r text := current_setting('sec2.test_result');
+begin
+  if position('SEC2 preflight passed: all 2 account(s) have a staff profile.' in r) = 0
+     or position('rc=0' in r) = 0
+     or to_regprocedure('public.is_staff()') is null then
+    raise exception 'FAIL preflight did not pass when every account has a profile: %', r;
+  end if;
+  raise notice 'PASS 0b: preflight passed and installed when every account has a profile';
+end $$;
+
+-- Undo that install so the normal install-twice and rollback tests start clean.
+\i schema/sec2_staff_gate_rollback.sql
+
+-- Local database without auth.users: skipped with a NOTICE.
+alter table auth.users rename to sec2_test_users_hidden;
+\set sec2_preflight_result `psql -X -q -v ON_ERROR_STOP=1 -d :DBNAME -f schema/sec2_staff_gate.sql 2>&1; echo rc=$?`
+alter table auth.sec2_test_users_hidden rename to users;
+select set_config('sec2.test_result', :'sec2_preflight_result', false);
+
+do $$
+declare
+  r text := current_setting('sec2.test_result');
+begin
+  if position('SEC2 preflight skipped: auth.users does not exist' in r) = 0
+     or position('rc=0' in r) = 0 then
+    raise exception 'FAIL preflight did not skip when auth.users is missing: %', r;
+  end if;
+  raise notice 'PASS 0c: preflight skipped with a NOTICE when auth.users is missing';
+end $$;
+\i schema/sec2_staff_gate_rollback.sql
+
 -- 1. Install schema/sec2_staff_gate.sql twice and prove idempotency
 \i schema/sec2_staff_gate.sql
 insert into _sec2_snap (stage, catalog_md5) values ('install_1', pg_temp.sec2_catalog_md5());
@@ -261,6 +332,10 @@ begin
   end if;
   raise notice 'PASS 1: idempotency verified (md5=%)', m1;
 end $$;
+
+-- Add the non-staff account after install, as if it were created later.
+insert into auth.users (id, email)
+select v, 'zz-outsider@example.test' from _sec2_ids where k = 'nonstaff';
 
 -- 2. Verify after-check assertions
 do $$
