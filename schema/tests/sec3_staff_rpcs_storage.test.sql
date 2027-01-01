@@ -1,7 +1,16 @@
 -- SEC3 local PG17 tests. Throwaway Postgres only. No live Supabase. ZZ names only.
 --
--- Local PG17 has no Supabase storage schema, so the loader creates a minimal
--- storage.buckets / storage.objects stub with the columns and RLS the policies use.
+-- Local PG17 has no Supabase storage schema. Before running this file, create:
+--   storage.buckets (id text primary key, name text not null, public boolean,
+--                    file_size_limit bigint, allowed_mime_types text[])
+--   storage.objects (id uuid primary key default gen_random_uuid(),
+--                    bucket_id text references storage.buckets(id), name text,
+--                    version text)
+-- and enable row level security on both. Then load the schema in run order.
+-- The test itself adds storage.objects.version if an older local stub lacks it,
+-- and grants the storage schema and table access that Supabase gives anon,
+-- authenticated and service_role. This keeps the storage tests running on
+-- either stub. Throwaway local databases only.
 --
 -- Prerequisites: full schema in run order through V10b, then
 -- schema/sec2_staff_gate.sql, BEFORE schema/sec3_staff_rpcs_storage.sql.
@@ -10,6 +19,17 @@
 --   psql -d sec3_test -X -v ON_ERROR_STOP=1 -f schema/tests/sec3_staff_rpcs_storage.test.sql
 
 \set ON_ERROR_STOP on
+
+-- Match the local storage stub to Supabase: version column and storage grants.
+do $$
+begin
+  if pg_catalog.to_regclass('storage.objects') is null or pg_catalog.to_regclass('storage.buckets') is null then
+    raise exception 'SEC3 test needs the local storage stub described at the top of this file';
+  end if;
+  alter table storage.objects add column if not exists version text;
+end $$;
+grant usage on schema storage to anon, authenticated, service_role;
+grant select, insert, update, delete on storage.objects, storage.buckets to anon, authenticated, service_role;
 
 create temp table _sec3_snap (stage text primary key, catalog_md5 text not null);
 create temp table _sec3_ids (k text primary key, v text not null);
@@ -106,6 +126,63 @@ begin
     ('po_ns', gen_random_uuid());
 
   insert into storage.objects (bucket_id, name) values ('part-photos', v_part::text || '/photo.jpg');
+end $$;
+
+do $$
+declare
+  v_stock uuid;
+  v_removed uuid := '44444444-4444-4444-8444-444444444444';
+begin
+  insert into public.inventory (part_number, name, category, qty, buy_price, sell_price, is_active)
+  values ('ZZ-SEC3-STOCK', 'ZZ Sec3 Stock Part', 'Arm', 5, 3, 9, true)
+  returning id into v_stock;
+  insert into auth.users (id, email) values (v_removed, 'zz-removed@example.test');
+  insert into public.profiles (id, full_name, email) values (v_removed, 'ZZ Former Staff', 'zz-removed@example.test');
+  insert into _sec3_ids values ('stock_part', v_stock), ('removed_profile', v_removed);
+end $$;
+
+create or replace function pg_temp.sec3_stock_snapshot()
+returns text language sql as $$
+  select md5(
+    (select coalesce(string_agg(t::text, '|' order by t::text), '') from public.inventory t) ||
+    (select coalesce(string_agg(t::text, '|' order by t::text), '') from public.inventory_adjustments t) ||
+    (select coalesce(string_agg(t::text, '|' order by t::text), '') from public.inventory_cost_layers t)
+  );
+$$;
+
+-- Staff stock changes: add 2, remove 2, set 5. Ids are removed before storing.
+create or replace function pg_temp.sec3_staff_stock(p_phase text) returns void language plpgsql as $$
+declare
+  v_staff uuid := pg_temp.sec3_id('staff');
+  v_part uuid := pg_temp.sec3_id('stock_part');
+  v_res jsonb;
+  v_adj jsonb;
+  v_count bigint;
+  v_ids uuid[] := array[]::uuid[];
+begin
+  perform set_config('request.jwt.claim.sub', v_staff::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', v_staff, 'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+
+  v_res := public.shop_commit_qty(v_part, 'add', 2, 'new', 'ZZ add');
+  v_ids := v_ids || (v_res->>'adjustment_id')::uuid;
+  insert into _sec3_out values (p_phase, 'commit_qty_add', (v_res - 'inventory_id' - 'adjustment_id')::text);
+  v_res := public.shop_commit_qty(v_part, 'remove', 2, 'new', 'ZZ remove');
+  v_ids := v_ids || (v_res->>'adjustment_id')::uuid;
+  insert into _sec3_out values (p_phase, 'commit_qty_remove', (v_res - 'inventory_id' - 'adjustment_id')::text);
+
+  execute 'reset role';
+  -- Record the two adjustment rows this phase wrote.
+  select jsonb_agg(jsonb_build_object('action', a.action, 'before', a.qty_before, 'after', a.qty_after,
+                                      'changed_by', a.changed_by, 'details', a.details) order by a.created_at, a.qty_after desc)
+    into v_adj
+  from public.inventory_adjustments a
+  where a.inventory_id = v_part and a.id = any(v_ids);
+  select count(*) into v_count from public.inventory_adjustments where inventory_id = v_part;
+  if v_count <> (case when p_phase = 'before' then 2 else 4 end) then
+    raise exception 'FAIL staff stock change wrote % adjustment rows in total (% phase)', v_count, p_phase;
+  end if;
+  insert into _sec3_out values (p_phase, 'commit_qty_adjustments', v_adj::text);
 end $$;
 
 insert into _sec3_snap values ('before', pg_temp.sec3_catalog_md5());
@@ -210,6 +287,7 @@ begin
   execute 'reset role';
 end $$;
 
+select pg_temp.sec3_staff_stock('before');
 select pg_temp.sec3_staff_flows('before');
 select pg_temp.sec3_service_flow('before');
 select pg_temp.sec3_anon_flow('before');
@@ -351,6 +429,77 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- shop_commit_qty rejects a non-staff account and a user whose profile is gone.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  v_part uuid := pg_temp.sec3_id('stock_part');
+  v_who text;
+  v_uid uuid;
+  v_action text;
+  v_before text;
+  v_msg text;
+  v_stock numeric;
+  v_adj bigint;
+begin
+  -- The former staff member loses the profile but still has a signed-in session.
+  delete from public.profiles where id = pg_temp.sec3_id('removed_profile');
+
+  v_before := pg_temp.sec3_stock_snapshot();
+  select qty into v_stock from public.inventory where id = v_part;
+  select count(*) into v_adj from public.inventory_adjustments;
+
+  foreach v_who in array array['nonstaff', 'removed_profile'] loop
+    v_uid := pg_temp.sec3_id(v_who);
+    perform set_config('request.jwt.claim.sub', v_uid::text, true);
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'role', 'authenticated', 'email', 'zz-outsider@example.test')::text, true);
+    execute 'set local role authenticated';
+
+    foreach v_action in array array['add', 'remove', 'set'] loop
+      v_msg := null;
+      begin
+        perform public.shop_commit_qty(v_part, v_action, 1, 'new', 'ZZ rejected');
+      exception when others then
+        get stacked diagnostics v_msg = message_text;
+      end;
+      if v_msg is distinct from 'Only signed-in staff can change stock.' then
+        raise exception 'FAIL % shop_commit_qty % got %', v_who, v_action, coalesce(v_msg, '<no error>');
+      end if;
+    end loop;
+    execute 'reset role';
+
+    if pg_temp.sec3_stock_snapshot() <> v_before then
+      raise exception 'FAIL % changed stock, adjustments or cost layers', v_who;
+    end if;
+  end loop;
+
+  if (select qty from public.inventory where id = v_part) <> v_stock
+     or (select count(*) from public.inventory_adjustments) <> v_adj then
+    raise exception 'FAIL rejected stock change altered stock or adjustments';
+  end if;
+
+  -- No signed-in user: the original message is kept.
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claims', '', true);
+  execute 'set local role authenticated';
+  v_msg := null;
+  begin
+    perform public.shop_commit_qty(v_part, 'add', 1, 'new', 'ZZ rejected');
+  exception when others then
+    get stacked diagnostics v_msg = message_text;
+  end;
+  execute 'reset role';
+  if v_msg is distinct from 'Sign in required' then
+    raise exception 'FAIL unsigned shop_commit_qty got %', coalesce(v_msg, '<no error>');
+  end if;
+  if pg_temp.sec3_stock_snapshot() <> v_before then
+    raise exception 'FAIL unsigned stock change altered stock or adjustments';
+  end if;
+
+  raise notice 'PASS 2b: shop_commit_qty rejects non-staff and no-profile users for add, remove and set; stock, adjustments and cost layers unchanged';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Trap check: is_staff() is SECURITY INVOKER, so inside a SECURITY DEFINER
 -- function it runs as the owner and reads profiles without RLS, while
 -- auth.uid() still reads the caller's JWT.
@@ -387,6 +536,7 @@ alter policy "shop read profiles" on public.profiles using (id = (select auth.ui
 -- ---------------------------------------------------------------------------
 -- Staff flows after install, compared with before.
 -- ---------------------------------------------------------------------------
+select pg_temp.sec3_staff_stock('after');
 select pg_temp.sec3_staff_flows('after');
 select pg_temp.sec3_service_flow('after');
 select pg_temp.sec3_anon_flow('after');

@@ -1,4 +1,4 @@
--- SEC3: staff checks on the 7 authenticated-callable SECURITY DEFINER shop RPCs,
+-- SEC3: staff checks on the 8 authenticated-callable SECURITY DEFINER shop RPCs,
 -- and staff-only policies on the private part-photos storage bucket.
 -- Additive. Safe to run more than once. Run only after schema/sec2_staff_gate.sql
 -- (this file uses public.is_staff()).
@@ -9,14 +9,14 @@
 --    below is the current definition, unchanged, plus one staff check:
 --      shop_approve_invoice, shop_make_quote_from_web_request,
 --      shop_next_doc_number, shop_save_new_quote, shop_save_po,
---      shop_save_quote, shop_set_po_status.
+--      shop_save_quote, shop_set_po_status, shop_commit_qty.
 --    The check sits right after the existing "Sign in required" check, so an
 --    unsigned caller still gets "Sign in required". shop_next_doc_number had no
 --    sign-in check, so its check is the first statement.
 --    Inside a SECURITY DEFINER function auth.uid() still reads the caller's JWT.
 --    public.is_staff() is SECURITY INVOKER, so it runs as the function owner and
 --    reads public.profiles without RLS. No service_role or Edge Function path
---    calls these 7 (EXECUTE is granted to authenticated only), so no bypass is
+--    calls these 8 (EXECUTE is granted to authenticated only), so no bypass is
 --    added for service_role.
 --    CREATE OR REPLACE keeps each function's owner, grants, SECURITY DEFINER and
 --    search_path.
@@ -28,6 +28,7 @@
 --    access is unchanged (none before, none after).
 --
 -- Rollback: schema/sec3_staff_rpcs_storage_rollback.sql
+-- Rollback order: first sec3 (#104), then sec2 (#102, schema/sec2_staff_gate_rollback.sql).
 -- After-check: schema/sec3_staff_rpcs_storage_after_check.sql
 
 begin;
@@ -523,6 +524,211 @@ begin
     where id = p_po_id;
   end if;
   return pg_catalog.jsonb_build_object('id', p_po_id, 'number', v_old.number, 'status', p_status);
+end;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.shop_commit_qty(p_inventory_id uuid, p_action text, p_qty numeric, p_condition text DEFAULT 'new'::text, p_details text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_action text := lower(btrim(p_action));
+  v_cond text := lower(btrim(coalesce(p_condition, 'new')));
+  v_amount numeric := coalesce(p_qty, 0);
+  v_row public.inventory%rowtype;
+  v_before numeric;
+  v_after numeric;
+  v_delta numeric;
+  v_who text;
+  v_method text := 'fifo';
+  v_adj uuid;
+  v_left numeric;
+  v_take numeric;
+  v_layer record;
+  v_log_action text;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in required';
+  end if;
+  -- SEC3: staff only (a row in public.profiles for the caller's auth.uid()).
+  if not public.is_staff() then
+    raise exception 'Only signed-in staff can change stock.';
+  end if;
+  if p_inventory_id is null then
+    raise exception 'Missing part';
+  end if;
+  if v_cond not in ('new', 'used') then
+    raise exception 'Unknown stock bucket';
+  end if;
+  if v_action not in ('add', 'remove', 'set', 'in', 'out', 'stock_in', 'stock_out', 'set_qty') then
+    raise exception 'Unknown stock action';
+  end if;
+  if v_action in ('in', 'stock_in') then v_action := 'add'; end if;
+  if v_action in ('out', 'stock_out') then v_action := 'remove'; end if;
+  if v_action = 'set_qty' then v_action := 'set'; end if;
+  if v_amount < 0 or v_amount <> trunc(v_amount) then
+    raise exception 'Quantity must be a whole number, zero or more';
+  end if;
+  -- Round 1 (BUG-022): Remove 0 is refused. Nothing is written.
+  if v_action = 'add' and v_amount = 0 then
+    raise exception 'Enter how many to add — 1 or more.';
+  end if;
+  if v_action = 'remove' and v_amount = 0 then
+    raise exception 'Enter how many to remove — 1 or more.';
+  end if;
+
+  begin
+    select full_name into v_who from public.profiles where id = auth.uid();
+  exception when undefined_table then
+    v_who := null;
+  end;
+  if v_who is null or btrim(v_who) = '' then
+    v_who := coalesce(auth.jwt() ->> 'email', 'signed-in');
+  end if;
+
+  select * into v_row from public.inventory where id = p_inventory_id for update;
+  if not found then
+    raise exception 'Part not found';
+  end if;
+
+  if v_cond = 'used' then
+    v_before := coalesce(v_row.qty_used, 0);
+  else
+    v_before := coalesce(v_row.qty, 0);
+  end if;
+
+  if v_action = 'add' then
+    v_after := v_before + v_amount;
+    v_log_action := 'stock_in';
+  elsif v_action = 'remove' then
+    -- Round 1 (BUG-010): removing more than is on hand is refused everywhere.
+    -- Approve keeps its own sentence (it sets inmar.strict_remove). Floor
+    -- Commit no longer floors at zero; it refuses and points at Set.
+    if v_before < v_amount then
+      if coalesce(current_setting('inmar.strict_remove', true), '') = 'on' then
+        raise exception 'Not enough on hand for % (have %, need %)',
+          coalesce(v_row.part_number, 'part'), v_before, v_amount;
+      end if;
+      if v_cond = 'used' then
+        raise exception 'Only % used on hand. If the shelf has more, use Set to correct the count first.', v_before;
+      end if;
+      raise exception 'Only % on hand. If the shelf has more, use Set to correct the count first.', v_before;
+    end if;
+    v_after := v_before - v_amount;
+    v_log_action := 'stock_out';
+  else
+    v_after := v_amount;
+    v_log_action := 'set_qty';
+  end if;
+  v_delta := v_after - v_before;
+
+  perform set_config('inmar.qty_write', 'on', true);
+
+  if v_cond = 'used' then
+    update public.inventory
+      set qty_used = v_after,
+          updated_by = v_who,
+          updated_at = now()
+      where id = p_inventory_id;
+  else
+    update public.inventory
+      set qty = v_after,
+          updated_by = v_who,
+          updated_at = now()
+      where id = p_inventory_id;
+  end if;
+
+  if v_delta <> 0 then
+    insert into public.inventory_adjustments (
+      inventory_id, part_number, name, action, qty_before, qty_after, changed_by, details
+    ) values (
+      p_inventory_id, v_row.part_number, v_row.name, v_log_action,
+      v_before, v_after, v_who, p_details
+    )
+    returning id into v_adj;
+
+    begin
+      select value into v_method from public.app_settings where key = 'costing_method';
+    exception when undefined_table then
+      v_method := 'fifo';
+    end;
+    if v_method is null or lower(v_method) <> 'lifo' then
+      v_method := 'fifo';
+    else
+      v_method := 'lifo';
+    end if;
+
+    begin
+      if v_delta > 0 then
+        insert into public.inventory_cost_layers (
+          inventory_id, part_number, unit_cost, qty_original, qty_remaining,
+          condition, source, changed_by
+        ) values (
+          p_inventory_id,
+          v_row.part_number,
+          case when v_cond = 'used' then 0 else coalesce(v_row.buy_price, 0) end,
+          v_delta,
+          v_delta,
+          v_cond,
+          'commit',
+          v_who
+        );
+      else
+        v_left := -v_delta;
+        if v_method = 'lifo' then
+          for v_layer in
+            select id, qty_remaining
+            from public.inventory_cost_layers
+            where inventory_id = p_inventory_id
+              and condition = v_cond
+              and qty_remaining > 0
+            order by acquired_at desc nulls last, id desc
+            for update
+          loop
+            exit when v_left <= 0;
+            v_take := least(v_layer.qty_remaining, v_left);
+            update public.inventory_cost_layers
+              set qty_remaining = qty_remaining - v_take
+              where id = v_layer.id;
+            v_left := v_left - v_take;
+          end loop;
+        else
+          for v_layer in
+            select id, qty_remaining
+            from public.inventory_cost_layers
+            where inventory_id = p_inventory_id
+              and condition = v_cond
+              and qty_remaining > 0
+            order by acquired_at asc nulls last, id asc
+            for update
+          loop
+            exit when v_left <= 0;
+            v_take := least(v_layer.qty_remaining, v_left);
+            update public.inventory_cost_layers
+              set qty_remaining = qty_remaining - v_take
+              where id = v_layer.id;
+            v_left := v_left - v_take;
+          end loop;
+        end if;
+      end if;
+    exception when undefined_table then
+      null;
+    end;
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'inventory_id', p_inventory_id,
+    'condition', v_cond,
+    'action', v_log_action,
+    'qty_before', v_before,
+    'qty_after', v_after,
+    'qty', case when v_cond = 'used' then coalesce(v_row.qty, 0) else v_after end,
+    'qty_used', case when v_cond = 'used' then v_after else coalesce(v_row.qty_used, 0) end,
+    'adjustment_id', v_adj
+  );
 end;
 $function$;
 

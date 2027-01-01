@@ -1,6 +1,6 @@
 -- Read-only after-check for schema/sec3_staff_rpcs_storage.sql.
 -- Returns one row. Expected after install:
---   sec3_functions_with_staff_check = 7
+--   sec3_functions_with_staff_check = 8
 --   sec3_functions_definer_pinned   = 7
 --   sec3_functions_auth_only        = 7
 --   photo_policies_staff_only       = 4
@@ -17,7 +17,8 @@ with f(sig) as (
     ('public.shop_save_new_quote(text,jsonb,jsonb)'),
     ('public.shop_save_po(uuid,text,jsonb,jsonb)'),
     ('public.shop_save_quote(uuid,jsonb,jsonb)'),
-    ('public.shop_set_po_status(uuid,text)')
+    ('public.shop_set_po_status(uuid,text)'),
+    ('public.shop_commit_qty(uuid,text,numeric,text,text)')
 ),
 p as (
   select oid, proname from pg_proc
