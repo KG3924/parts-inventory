@@ -544,3 +544,10 @@ If headroom is low (for example, below 50 MB) or a dry run is rejected for `db_s
 2. Run `select vessels.ves10_size_headroom();` again and find the largest tables with `select schemaname, relname, pg_size_pretty(pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass)) as size from pg_stat_user_tables order by pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass) desc limit 10;`.
 3. Keep the rollback snapshot if you may still need to undo the latest refresh. Do not delete vessel, document or staff data just to free space. If space is still low, take a backup and have the owner compact bloated tables during downtime with `VACUUM FULL`, which locks each table while it runs, or move the Supabase project to a plan with more storage. Recheck the size after cleanup.
 4. Reload the batch and run a dry run before applying. Keep `max_db_bytes` at its default; do not raise it to force a batch through on the 500 MB Free plan.
+
+## CRM C3 run steps (Find by person SQL)
+
+1. After QA passes, Kyle merges the PR. Merging does not run SQL.
+2. **[Approval]** Kyle pastes `schema/crm3_person_search.sql` as-is into the Supabase SQL editor and runs it.
+3. Run `schema/crm3_person_search_after_check.sql`. Expect `crm_person_search`, `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, pinned `search_path`, `helper_count = 6`, `new_crm_tables = 0`.
+4. Undo with `schema/crm3_person_search_rollback.sql`. Optional archive contact indexes are a separate file and are not required for C3.
