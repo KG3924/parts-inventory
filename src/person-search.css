@@ -1,0 +1,51 @@
+/* CRM C4 Find by person. Status uses words, never color alone. */
+.person-group {
+  margin-top: 1rem;
+  padding-left: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-left: 4px solid var(--accent, #2563eb);
+}
+.person-dym {
+  border-left-style: dotted;
+  border-left-color: var(--muted, #64748b);
+}
+.person-group-head {
+  font-size: 0.95rem;
+  font-weight: 700;
+  margin: 0 0 0.25rem;
+}
+button.person-hit {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+  background: var(--card);
+  color: var(--text);
+  border: 0;
+  box-sizing: border-box;
+}
+button.person-hit:hover,
+button.person-hit:focus-visible {
+  background: var(--bg);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.person-hit-name {
+  font-weight: 700;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.person-meta,
+.person-matched {
+  font-size: 0.86rem;
+  color: var(--muted);
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.person-matched strong {
+  color: var(--text);
+  font-weight: 600;
+}

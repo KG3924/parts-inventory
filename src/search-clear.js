@@ -7,6 +7,7 @@ const NAMES = {
   "label-search": "label-lookup",
   "search-q": "archive-lookup",
   "cust-search": "customer-lookup",
+  "person-search": "person-lookup",
   "po-search": "po-part-lookup",
   "po-picker-q": "po-link-lookup",
   "quote-part-search": "quote-part-lookup",

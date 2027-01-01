@@ -620,3 +620,7 @@ Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL 
 2. **[Approval]** Kyle pastes `schema/crm3_person_search.sql` as-is into the Supabase SQL editor and runs it.
 3. Run `schema/crm3_person_search_after_check.sql`. Expect `crm_person_search`, `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, pinned `search_path`, `helper_count = 6`, `new_crm_tables = 0`.
 4. Undo with `schema/crm3_person_search_rollback.sql`. Optional archive contact indexes are a separate file and are not required for C3.
+
+## CRM C4 (Find by person screen)
+
+After C3 SQL is applied, Customers → **Find by person**. Type 2 or more letters. Results are grouped Vessels / Jobs / Emails. Similar names stay under Did you mean.
