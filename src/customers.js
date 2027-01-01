@@ -5,6 +5,7 @@
 
 import { suggestIsClosed } from "./search-clear.js";
 import { vesselsMarkup, installVessels } from "./vessels.js";
+import { followupMarkup, installFollowup } from "./followup.js";
 
 function shop() {
   const api = window.InmarShop;
@@ -86,6 +87,10 @@ export const customersMarkup = `
       <span><span aria-hidden="true">▲ </span>Vessels<span class="cust-landing-sub">Search vessels, parts, hulls, or references</span></span>
       <span aria-hidden="true">›</span>
     </button>
+    <button type="button" class="cust-landing-btn tap" id="cust-open-followup">
+      <span><span aria-hidden="true">● </span>Follow-up report<span class="cust-landing-sub">Who haven't we heard from</span></span>
+      <span aria-hidden="true">›</span>
+    </button>
   </div>
 </div>
 <div class="card" id="cust-list-view" hidden>
@@ -112,7 +117,7 @@ export const customersMarkup = `
       <button type="button" class="secondary tap" id="cust-cancel">Cancel</button>
     </div>
   </form>
-</div>` + vesselsMarkup;
+</div>` + vesselsMarkup + followupMarkup;
 
 export function installCustomers() {
   const panel = document.getElementById("customers");
@@ -198,6 +203,11 @@ export function installCustomers() {
     renderResults("list", q);
   }
   let vesselsCtrl = null;
+  let followupCtrl = null;
+  let customerReturn = "list";
+  function hideFollowup() {
+    if (followupCtrl) followupCtrl.hideAll();
+  }
   function showLanding() {
     loaded = null;
     setFormError("");
@@ -205,6 +215,7 @@ export function installCustomers() {
     $("cust-list-view").hidden = true;
     $("cust-form-view").hidden = true;
     if (vesselsCtrl) vesselsCtrl.hideAll();
+    hideFollowup();
   }
   function showList() {
     loaded = null;
@@ -212,6 +223,7 @@ export function installCustomers() {
     $("cust-landing-view").hidden = true;
     $("cust-form-view").hidden = true;
     if (vesselsCtrl) vesselsCtrl.hideAll();
+    hideFollowup();
     $("cust-list-view").hidden = false;
     runSearch();
   }
@@ -221,7 +233,27 @@ export function installCustomers() {
     $("cust-landing-view").hidden = true;
     $("cust-list-view").hidden = true;
     $("cust-form-view").hidden = true;
+    hideFollowup();
     if (vesselsCtrl) vesselsCtrl.openSearch();
+  }
+  function showFollowup() {
+    loaded = null;
+    setFormError("");
+    $("cust-landing-view").hidden = true;
+    $("cust-list-view").hidden = true;
+    $("cust-form-view").hidden = true;
+    if (vesselsCtrl) vesselsCtrl.hideAll();
+    if (followupCtrl) followupCtrl.open();
+  }
+  function returnFromCustomer() {
+    if (customerReturn === "followup" && followupCtrl) {
+      loaded = null;
+      setFormError("");
+      $("cust-form-view").hidden = true;
+      followupCtrl.showReport();
+      return;
+    }
+    showList();
   }
 
   // ---- one customer ----
@@ -233,7 +265,9 @@ export function installCustomers() {
     $("cust-qb").innerHTML = "";
     $("cust-merged").hidden = true;
     $("cust-form-title").textContent = "Customer";
+    $("cust-landing-view").hidden = true;
     $("cust-list-view").hidden = true;
+    hideFollowup();
     $("cust-form-view").hidden = false;
     $("cust-loading").hidden = false;
     window.scrollTo(0, 0);
@@ -286,7 +320,7 @@ export function installCustomers() {
     const problem = customerFormProblem(values);
     if (problem) { setFormError(problem); return; }
     const patch = customerPatch(loaded, values);
-    if (!Object.keys(patch).length) { shop().showStatus("No changes to save.", "info"); showList(); return; }
+    if (!Object.keys(patch).length) { shop().showStatus("No changes to save.", "info"); returnFromCustomer(); return; }
     busy = true;
     $("cust-save").disabled = true;
     $("cust-save").textContent = "Saving…";
@@ -295,7 +329,7 @@ export function installCustomers() {
       if (error) { setFormError(customerSaveError(error, values.name, shop().plainDbError)); return; }
       if (!data) { setFormError(await whyNotSaved(loaded.id)); return; }
       shop().showStatus(customerSavedMessage(loaded, patch, data.name), "success");
-      showList();
+      returnFromCustomer();
     } catch (e) {
       setFormError("Couldn't save — try again");
     } finally {
@@ -328,7 +362,7 @@ export function installCustomers() {
   function leave() {
     if (busy) return;
     if (isDirty() && !confirm("Leave without saving? Your changes will be lost.")) return;
-    showList();
+    returnFromCustomer();
   }
 
   $("cust-search").addEventListener("input", () => {
@@ -343,15 +377,25 @@ export function installCustomers() {
     if (!r) return;
     $("cust-search").value = "";
     $("cust-search").blur();
+    customerReturn = "list";
     openCustomer(r.id);
   });
   $("cust-qb").addEventListener("click", ev => {
     if (ev.target.closest("#cust-mark-qb-systems")) markInQb("qb_status_systems");
     else if (ev.target.closest("#cust-mark-qb")) markInQb("qb_status");
   });
-  vesselsCtrl = installVessels({ onBackToLanding: showLanding });
+  vesselsCtrl = installVessels({
+    onBackToLanding: showLanding,
+    onFollowupBack: () => { if (followupCtrl) followupCtrl.showReport(); }
+  });
+  followupCtrl = installFollowup({
+    onBackToLanding: showLanding,
+    onOpenCustomer: id => { customerReturn = "followup"; openCustomer(id); },
+    onOpenVessel: row => { if (vesselsCtrl) vesselsCtrl.openDetailFromFollowup(row); }
+  });
   $("cust-open-customers").addEventListener("click", showList);
   $("cust-open-vessels").addEventListener("click", showVessels);
+  $("cust-open-followup").addEventListener("click", showFollowup);
   $("cust-list-back").addEventListener("click", showLanding);
   $("cust-back").addEventListener("click", leave);
   $("cust-cancel").addEventListener("click", leave);

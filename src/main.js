@@ -49,6 +49,7 @@ import { installWebRequests } from "./web-requests.js";
 import { installBins } from "./bins.js";
 import "./web-requests.css";
 import "./vessels.css";
+import "./followup.css";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;
