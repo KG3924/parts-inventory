@@ -222,6 +222,8 @@ export function installVessels(opts) {
   if (!searchView || !detailView || !input || !resultsBox) return null;
 
   const onBackToLanding = opts && typeof opts.onBackToLanding === "function" ? opts.onBackToLanding : null;
+  const onFollowupBack = opts && typeof opts.onFollowupBack === "function" ? opts.onFollowupBack : null;
+  let detailReturn = "search";
   const getEsc = () => (window.InmarShop && window.InmarShop.escapeHtml) || defaultEsc;
 
   let flatHits = [];
@@ -381,7 +383,14 @@ export function installVessels(opts) {
 
   function openDetail(row, hit) {
     if (!row || !row.vessel_id) return;
+    detailReturn = "search";
     loadDetailById(row.vessel_id, row, hit);
+  }
+
+  function openDetailFromFollowup(row) {
+    if (!row || !row.vessel_id) return;
+    detailReturn = "followup";
+    loadDetailById(row.vessel_id, row);
   }
 
   function showTooLong() {
@@ -602,6 +611,12 @@ export function installVessels(opts) {
   $("ves-detail-back").addEventListener("click", () => {
     detailSeq++;
     detailView.hidden = true;
+    if (detailReturn === "followup" && onFollowupBack) {
+      searchView.hidden = true;
+      selectedHit = null;
+      onFollowupBack();
+      return;
+    }
     searchView.hidden = false;
     const container = resultsBox.contains && selectedHit && resultsBox.contains(selectedHit) ? resultsBox
       : recentBox && !recentBox.hidden && recentBox.contains && selectedHit && recentBox.contains(selectedHit) ? recentBox : null;
@@ -609,5 +624,5 @@ export function installVessels(opts) {
     selectedHit = null;
   });
 
-  return { openSearch, hideAll, runSearch };
+  return { openSearch, hideAll, runSearch, openDetailFromFollowup };
 }

@@ -114,6 +114,10 @@ created_at (timestamptz)
 App probes on load: `hasCategoryColumn`, `hasBarcodeColumn`, `hasAdjustmentsTable`, `hasQuotesTables`, `hasPhase2Tables`, `hasListPriceColumn`, `hasQtyUsedColumn`, `hasPriceHistoryTable`, `hasCostLayersTable`.  
 If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`).
 
+### CRM follow-up report (C2 screen)
+
+Customers landing has **Follow-up report** (“Who haven't we heard from”). The screen defaults to Customers, 1 year, and last contact within the past 3 years. It pages 50 rows at a time. A vessel row opens vessel detail. An app customer opens the customer form. Any other customer opens Customer history. Find by person is a later cut.
+
 ### CRM follow-up report (C1, SQL only)
 
 `schema/crm1_followup.sql` adds staff-only functions that compute the customer follow-up report live. It adds no tables and no indexes. Run it only after QA passes and Kyle approves. Safe to re-run. Rollback: `schema/crm1_followup_rollback.sql`. Read-only after-check: `schema/crm1_followup_after_check.sql`. Local tests: `schema/tests/crm1_run_local.sh` on throwaway Postgres only.
