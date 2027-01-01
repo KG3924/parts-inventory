@@ -540,3 +540,11 @@ If headroom is low (for example, below 50 MB) or a dry run is rejected for `db_s
 2. Run `select vessels.ves10_size_headroom();` again and find the largest tables with `select schemaname, relname, pg_size_pretty(pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass)) as size from pg_stat_user_tables order by pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass) desc limit 10;`.
 3. Keep the rollback snapshot if you may still need to undo the latest refresh. Do not delete vessel, document or staff data just to free space. If space is still low, take a backup and have the owner compact bloated tables during downtime with `VACUUM FULL`, which locks each table while it runs, or move the Supabase project to a plan with more storage. Recheck the size after cleanup.
 4. Reload the batch and run a dry run before applying. Keep `max_db_bytes` at its default; do not raise it to force a batch through on the 500 MB Free plan.
+
+### Vessels V10c: QA fixes
+
+Apply `schema/ves10c_qa_fixes.sql` after V10b (rollback: `schema/ves10c_qa_fixes_rollback.sql`, before rolling back V10b).
+
+- **Saved email links (V9-6 / MF-2 / SF-2 / SF-4):** linked saved emails show their own masked title and their own `Moved or removed` flag (independent of the Outlook row's flag), must share a vessel with the Outlook row, and cannot be modified away from `doc_kind = 'email'` with a path while referenced. `document_count` and `documents_total` both count distinct visible documents for the vessel (counting each linked Outlook + saved-email pair once).
+- **Outlook queries (V9-3 / SF-3 / V9-4):** internal double quotes inside `subject:"..."` are stripped identically in `ves2_apply_batch`, `vessel_detail`, and `outlookSearchText`. Accepted tradeoff: 2 real Outlook subjects contain identifier-like numbers that `mask_contact_text` masks as `[phone]`, so a copied search for those two subjects will not match verbatim.
+- **Permissions & V8b alignment (SF-5 / V8b-a/b/c):** revokes `EXECUTE` on `vessels.ves10_size_headroom(bigint)` from `service_role`; aligns SQL and JS SharePoint map validation (C-collation ASCII case folding, JSON `null` map, strict prefixes); trims a bare name at the 2,000-character raw cut in `mask_contact_text`.

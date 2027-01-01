@@ -49,8 +49,17 @@ const SHAREPOINT_BASE = "https://inmarsystems.sharepoint.com";
 // Mapping entries are [{ prefix, site_path, library_segment }], stored with the setting.
 // Returns null when anything is missing, unknown, ambiguous, or unsafe. Never guesses a URL.
 // Match the SQL constraint on vessels.app_setting.sharepoint_library_map.
-const MAP_WHITESPACE = /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$/;
+const MAP_WS_CHAR = "[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]";
+const MAP_WHITESPACE = new RegExp("^" + MAP_WS_CHAR + "*$");
+const MAP_WHITESPACE_EDGE = new RegExp("^" + MAP_WS_CHAR + "|" + MAP_WS_CHAR + "$");
 const MAP_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const MAP_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+// ASCII-only case folding matches SQL lower(prefix collate "C") so non-ASCII
+// pairs such as Turkish İ and i̇ behave identically in SQL and JS.
+function foldPrefixAscii(s) {
+  return String(s).replace(/[A-Z]/g, ch => ch.toLowerCase());
+}
 
 export function isValidSharePointLibraryMap(mapping) {
   if (mapping == null) return true;
@@ -61,8 +70,11 @@ export function isValidSharePointLibraryMap(mapping) {
     const keys = Object.keys(entry);
     if (keys.length !== 3 || !["prefix", "site_path", "library_segment"].every(k => Object.prototype.hasOwnProperty.call(entry, k))) return false;
     const { prefix, site_path: site, library_segment: library } = entry;
-    if (typeof prefix !== "string" || MAP_WHITESPACE.test(prefix) || prefix.includes("/") || MAP_CONTROL.test(prefix)) return false;
-    const folded = prefix.toLowerCase();
+    if (typeof prefix !== "string" || MAP_WHITESPACE.test(prefix) || MAP_WHITESPACE_EDGE.test(prefix)
+        || prefix.includes("/") || prefix.includes("\\")
+        || prefix === "." || prefix === ".."
+        || MAP_SCHEME.test(prefix) || MAP_CONTROL.test(prefix)) return false;
+    const folded = foldPrefixAscii(prefix);
     if (seen.has(folded)) return false;
     seen.add(folded);
     if (typeof site !== "string" || !/^(sites|teams)\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(site)) return false;
@@ -89,7 +101,7 @@ export function buildSharePointUrl(base, path, mapping) {
     const segs = p.split("/");
     if (segs.length < 2 || segs.some(seg => seg === "" || seg === "." || seg === "..")) return null;
     const matches = mapping.filter(m => m && typeof m === "object"
-      && typeof m.prefix === "string" && m.prefix.toLowerCase() === segs[0].toLowerCase());
+      && typeof m.prefix === "string" && foldPrefixAscii(m.prefix) === foldPrefixAscii(segs[0]));
     if (matches.length !== 1 || matches[0].prefix !== segs[0]) return null;
     const m = matches[0];
     if (typeof m.site_path !== "string" || !/^(sites|teams)\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(m.site_path)) return null;
@@ -117,11 +129,19 @@ let iosHintDismissed = false;
 export const OUTLOOK_MAIL_URL = "https://outlook.office.com/mail/";
 
 // Search text for an Outlook-only record. Uses the stored query when present,
-// otherwise subject:"<subject>". Returns null when there is nothing to search.
+// otherwise subject:"<subject>", stripping internal double quotes identically to
+// SQL vessels.normalize_outlook_query. Returns null when there is nothing to search.
+// Accepted tradeoff (V9-4): 2 real Outlook subjects contain identifier-like numbers
+// that mask_contact_text masks as [phone], so copied searches for those two subjects
+// will not match verbatim.
 export function outlookSearchText(d) {
   if (!d) return null;
   const q = d.outlook_query == null ? "" : String(d.outlook_query).trim();
-  if (q) return q;
+  if (q) {
+    const m = /^subject:"([\s\S]*)"$/i.exec(q);
+    if (m) return 'subject:"' + m[1].replace(/"/g, "") + '"';
+    return q;
+  }
   const subject = d.title == null ? "" : String(d.title).trim();
   if (!subject) return null;
   return 'subject:"' + subject.replace(/"/g, "") + '"';
@@ -171,8 +191,15 @@ function renderDocumentsHtml(data, expanded, esc) {
     parts.push('<p class="hint">No documents recorded.</p></section>');
     return parts.join("");
   }
-  if (showIosDocumentHint() && docs.some(d => d && String(d.doc_kind) !== "outlook_only"
-      && d.path && buildSharePointUrl(base, d.path, data.sharepoint_library_map))) {
+  const hasSharePointLink = docs.some(d => {
+    if (!d) return false;
+    if (String(d.doc_kind) === "outlook_only") {
+      const sp = d.saved_document && typeof d.saved_document === "object" ? d.saved_document.path : null;
+      return Boolean(sp && buildSharePointUrl(base, sp, data.sharepoint_library_map));
+    }
+    return Boolean(d.path && buildSharePointUrl(base, d.path, data.sharepoint_library_map));
+  });
+  if (showIosDocumentHint() && hasSharePointLink) {
     parts.push('<p class="hint ves-ios-doc-hint">On iPhone, if a document opens to a blank page, tap Copy link and paste it into Safari, or tap the Safari button in that window. <button type="button" class="secondary tap" data-ves-dismiss-ios-hint aria-label="Dismiss iPhone document hint">Dismiss</button></p>');
   }
   const buckets = new Map(DOC_GROUPS.map(([k]) => [k, []]));
@@ -208,10 +235,16 @@ function renderDocumentsHtml(data, expanded, esc) {
         parts.push('<div class="ves-meta">Mailbox: ' + esc(recorded(d.mailbox)) + '</div>');
         const saved = d.saved_document && typeof d.saved_document === "object" ? d.saved_document : null;
         const savedHref = saved && saved.path ? buildSharePointUrl(base, saved.path, data.sharepoint_library_map) : null;
+        const savedMoved = Boolean(saved && (saved.moved_or_removed === true || saved.missing_since_batch != null));
         if (saved && saved.path) {
+          const savedTitle = saved.title
+            ? String(saved.title)
+            : (String(saved.path).split("/").filter(Boolean).pop() || "Saved email");
+          parts.push('<div class="ves-meta">Saved email: <strong>' + esc(savedTitle) + '</strong>'
+            + (savedMoved ? ' <span class="ves-pill">Moved or removed</span>' : "") + '</div>');
           parts.push('<div class="ves-doc-path"><code>' + esc(saved.path) + '</code></div>');
           if (savedHref) {
-            parts.push('<a class="ves-doc-link tap" href="' + esc(savedHref) + '" target="_blank" rel="noopener noreferrer">' + (moved ? 'Open in SharePoint (moved or removed)' : 'Open in SharePoint') + '</a>');
+            parts.push('<a class="ves-doc-link tap" href="' + esc(savedHref) + '" target="_blank" rel="noopener noreferrer">' + (savedMoved ? 'Open in SharePoint (moved or removed)' : 'Open in SharePoint') + '</a>');
           } else if (base == null) {
             parts.push('<p class="hint">Link not set up yet</p>');
           } else {
