@@ -114,6 +114,16 @@ created_at (timestamptz)
 App probes on load: `hasCategoryColumn`, `hasBarcodeColumn`, `hasAdjustmentsTable`, `hasQuotesTables`, `hasPhase2Tables`, `hasListPriceColumn`, `hasQtyUsedColumn`, `hasPriceHistoryTable`, `hasCostLayersTable`.  
 If `barcode` exists, missing values are **backfilled** on load (`ensureBarcodes`).
 
+### CRM follow-up report (C1, SQL only)
+
+`schema/crm1_followup.sql` adds staff-only functions that compute the customer follow-up report live. It adds no tables and no indexes. Run it only after QA passes and Kyle approves. Safe to re-run. Rollback: `schema/crm1_followup_rollback.sql`. Read-only after-check: `schema/crm1_followup_after_check.sql`. Local tests: `schema/tests/crm1_run_local.sh` on throwaway Postgres only.
+
+- `public.crm_followup_report` lists customers or vessels whose last contact is older than 90 days, 6 months, or 1 year, with a 3 year / 5 year / Any time lookback.
+- Emails count in either direction. Draft and sent app quotes count. Cancelled quotes, draft invoices, void invoices, drawings, folder dates, and saved POs do not.
+- `public.crm_customer_history` returns vessels, jobs, masked emails, and saved POs for one company key.
+- `public.crm_followup_freshness` returns the last applied vessel refresh date and the archive snapshot date.
+- Vessel last activity uses `staff_edited_at`. Merged customers and vessels count under the kept record.
+
 ### Vessels data model (V1, schema only)
 
 `schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
