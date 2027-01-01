@@ -110,14 +110,17 @@ export function renderFollowupRowsHtml(rows, view, escFn) {
     const level = view === "vessels" && r.level && r.level !== "vessel"
       ? ` <span class="fu-pill">${esc(r.level === "class" ? "Class" : r.level === "program" ? "Program" : r.level === "customer" ? "Customer" : r.level)}</span>`
       : "";
-    const folder = view === "vessels" && folderDateOnly(r.last_contact_basis)
+    const inactive = view === "vessels" && r.is_active === false
+      ? ' <span class="fu-pill">Inactive</span>'
+      : "";
+    const folder = view === "vessels" && r.no_date && folderDateOnly(r.last_contact_basis)
       ? '<div class="fu-note">folder date only</div>'
       : "";
     const sources = view === "customers" && sourceLine(r)
       ? `<div class="fu-sources">${esc(sourceLine(r))}</div>`
       : "";
     return `<li><button type="button" class="fu-row tap" data-fu-i="${i}">`
-      + `<span class="fu-name">${esc(r.name || "Unknown")}${level}</span>`
+      + `<span class="fu-name">${esc(r.name || "Unknown")}${level}${inactive}</span>`
       + `<span class="fu-line"><strong>Last contacted:</strong> ${esc(lastContactedLine(r))}</span>`
       + `<span class="fu-line"><strong>Last activity:</strong> ${esc(lastActivityLine(r))}</span>`
       + sources + folder
