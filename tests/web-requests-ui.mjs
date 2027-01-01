@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { readFileSync, mkdirSync } from "node:fs";
+import { readFileSync, mkdirSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -7,7 +8,7 @@ import { webkit } from "playwright";
 
 const root = join(fileURLToPath(new URL("..", import.meta.url)));
 const dist = join(root, "dist");
-const artifacts = "/opt/cursor/artifacts";
+let artifacts = process.env.PARTS_ARTIFACTS_DIR || "/opt/cursor/artifacts";
 const MIME = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -209,8 +210,19 @@ async function boot(context, path) {
 }
 
 async function main() {
-  mkdirSync(artifacts, { recursive: true });
-  execFileSync("npm", ["run", "build"], { cwd: root, stdio: "inherit" });
+  try {
+    mkdirSync(artifacts, { recursive: true });
+  } catch (err) {
+    if (err && (err.code === "EACCES" || err.code === "EROFS")) {
+      artifacts = join(tmpdir(), "parts-inventory-artifacts");
+      mkdirSync(artifacts, { recursive: true });
+    } else {
+      throw err;
+    }
+  }
+  if (!process.env.PARTS_SKIP_BUILD || !existsSync(join(dist, "index.html"))) {
+    execFileSync("npm", ["run", "build"], { cwd: root, stdio: "inherit" });
+  }
   const server = await serve();
   const origin = "http://127.0.0.1:" + server.address().port;
   const browser = await webkit.launch();

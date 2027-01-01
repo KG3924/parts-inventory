@@ -458,6 +458,8 @@ After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supab
 
 **Operator ownership:** Kyle runs every live step himself, from his Mac. A bot runs nothing on live without Kyle's own direct approval.
 
+**Migration run order:** V10c (`schema/ves10c_qa_fixes.sql`), then V10d (`schema/ves10d_retire_legacy.sql`), then V10e. V10c grants EXECUTE on `vessels.ves2_apply_batch` back to `service_role`, so V10c must run before V10d. Undo migrations in reverse order: V10e, then V10d, then V10c.
+
 The V2, V3 and V4 loaders only stage. Their generated `load_psql.sql` files load the staging tables and never call `ves2_apply_batch`, `ves3_apply_ref_batch` or `ves4_apply_batch`. There is no flag to bring the old apply step back. The only way to apply a staged batch is `vessels.ves10_run_refresh`, which runs the dry run, the 470 MB size cap, the missing-vessel guard, the delta snapshot for rollback, and the "Moved or removed" flags.
 
 Use `psql` over the Supabase Session pooler (port 5432, `sslmode=require`, user `postgres.<project-ref>`). Do not use the Supabase Dashboard SQL Editor for a refresh: it has a hard 60-second limit and ignores a session-level `set statement_timeout`. A cold refresh takes about 17 s, so the 120 s statement timeout below leaves room. Load files with real data are generated outside this repository; never commit them.
@@ -574,12 +576,20 @@ If headroom is low (for example, below 50 MB) or a dry run is rejected for `db_s
 3. Keep the rollback snapshot if you may still need to undo the latest refresh. Do not delete vessel, document or staff data just to free space. If space is still low, take a backup and have the owner compact bloated tables during downtime with `VACUUM FULL`, which locks each table while it runs, or move the Supabase project to a plan with more storage. Recheck the size after cleanup.
 4. Reload the batch and run a dry run before applying. Keep `max_db_bytes` at its default; do not raise it to force a batch through on the 500 MB Free plan.
 
+### Vessels V10c: QA fixes
+
+Apply `schema/ves10c_qa_fixes.sql` after V10b (rollback: `schema/ves10c_qa_fixes_rollback.sql`, before rolling back V10b).
+
+- **Saved email links (V9-6 / MF-2 / SF-2 / SF-4):** linked saved emails show their own masked title and their own `Moved or removed` flag (independent of the Outlook row's flag), must share a vessel with the Outlook row, and cannot be modified away from `doc_kind = 'email'` with a path while referenced. `document_count` and `documents_total` both count distinct visible documents for the vessel (counting each linked Outlook + saved-email pair once).
+- **Outlook queries (V9-3 / SF-3 / V9-4):** internal double quotes inside `subject:"..."` are stripped identically in `ves2_apply_batch`, `vessel_detail`, and `outlookSearchText`. Accepted tradeoff: 2 real Outlook subjects contain identifier-like numbers that `mask_contact_text` masks as `[phone]`, so a copied search for those two subjects will not match verbatim.
+- **Permissions & V8b alignment (SF-5 / V8b-a/b/c):** revokes `EXECUTE` on `vessels.ves10_size_headroom(bigint)` from `service_role`; aligns SQL and JS SharePoint map validation (C-collation ASCII case folding, JSON `null` map, strict prefixes); trims a bare name at the 2,000-character raw cut in `mask_contact_text`.
+
 ### Vessels V10d: retire the legacy apply, rollback and extract functions
 
-Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL himself. V10b must already be installed.
+Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL himself. Migration run order: V10c, V10d, V10e. V10c must already be installed.
 
 1. Kyle runs `schema/ves10d_retire_legacy.sql` himself, as-is, after QA passes and he approves. It drops nothing. It revokes EXECUTE on `vessels.ves2_apply_batch`, `vessels.ves2_rollback_batch`, `vessels.ves3_apply_ref_batch`, `vessels.ves3_rollback_batch`, `vessels.ves3_extract_from_archive`, `vessels.ves4_apply_batch` and `vessels.ves4_rollback_batch` from every role except the owner, including `service_role`. It saves the old grants in `vessels.ves10d_saved_grant`.
 2. `ves10_run_refresh` is SECURITY INVOKER and calls the three legacy apply functions internally. Kyle runs it as the owner (`postgres.<project-ref>`), which keeps EXECUTE, so refresh still works. `service_role` could not run a refresh after V10b anyway, because it cannot lock `vessels.refresh_snapshot`.
 3. The after-check at the end of the file returns one row: `legacy_functions = 7`, and true for `service_role_revoked`, `anon_authenticated_revoked`, `only_owner_can_execute`, `owner_can_execute`, `saved_grants_kept` and `refresh_present`.
-4. To undo, Kyle runs `schema/ves10d_retire_legacy_rollback.sql`, which restores the exact saved grants and drops `vessels.ves10d_saved_grant`.
+4. To undo (before undoing V10c), Kyle runs `schema/ves10d_retire_legacy_rollback.sql`, which restores the exact saved grants and drops `vessels.ves10d_saved_grant`.
 5. The pre-V10 rollback files are in `schema/archive/`. Do not run them; see `schema/archive/README.md`.
