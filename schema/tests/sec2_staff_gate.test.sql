@@ -8,6 +8,8 @@
 -- Note: CRM functions from unmerged PRs #94/#98 are not on main yet and are
 -- skipped here.
 --
+-- Load schema/tests/sec_bootstrap.sql first to mirror Supabase default function grants.
+--
 -- Run with:
 --   psql -d sec_test -X -v ON_ERROR_STOP=1 -f schema/tests/sec2_staff_gate.test.sql
 

@@ -1,8 +1,11 @@
--- Read-only after-check for schema/sec3_staff_rpcs_storage.sql.
--- Returns one row. Expected after install:
+-- Read-only after-check for schema/sec3_staff_rpcs_storage.sql and schema/sec4_revoke_service_role_rpcs.sql.
+-- Supabase grants service_role EXECUTE on new public functions by default, and sec3 did not revoke it.
+--   After sec3, before sec4 (and after sec4 rollback): 8|8|0|4|4|0|t|t
+--   After sec4:                                      8|8|8|4|4|0|t|t
+-- Returns one row. Expected after sec3 and sec4:
 --   sec3_functions_with_staff_check = 8
---   sec3_functions_definer_pinned   = 7
---   sec3_functions_auth_only        = 7
+--   sec3_functions_definer_pinned   = 8
+--   sec3_functions_auth_only        = 8
 --   photo_policies_staff_only       = 4
 --   photo_policies_total            = 4
 --   anon_photo_policies             = 0
