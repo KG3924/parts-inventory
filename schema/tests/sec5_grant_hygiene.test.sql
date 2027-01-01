@@ -1,10 +1,21 @@
 -- SEC5 local PG17 tests. Throwaway Postgres only. No live Supabase. ZZ names only.
 -- Prerequisites: schema/tests/sec_bootstrap.sql and the full schema through sec3.
+-- This test applies schema/sec1_after_merge.sql first, which drops the old
+-- public.set_staff_password(text, text), as on live.
 -- Matches live before sec4. A second run after sec4 checks the 8 sec4 grants stay as sec4 left them.
 -- Run from the repo root:
 --   psql -d sec5_test -X -q -v ON_ERROR_STOP=1 -f schema/tests/sec5_grant_hygiene.test.sql
 
 \set ON_ERROR_STOP on
+
+-- Match live: drop the old email-based password function before taking the baseline.
+\i schema/sec1_after_merge.sql
+do $$
+begin
+  if pg_catalog.to_regprocedure('public.set_staff_password(text, text)') is not null then
+    raise exception 'FAIL old public.set_staff_password(text, text) still exists';
+  end if;
+end $$;
 
 -- Match the local storage stub to Supabase: version column and storage grants.
 do $$
