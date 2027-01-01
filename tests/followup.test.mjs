@@ -147,11 +147,26 @@ test("follow-up rows show words for contact, activity, sources, and folder date 
       level: "class",
       no_date: true,
       last_contact_basis: "folder modified date only",
+      is_active: false,
+      no_date_count: 1
+    },
+    {
+      key: "zz-dated-folder",
+      name: "ZZ Dated Folder Vessel",
+      level: "vessel",
+      last_contacted: "2026-03-04",
+      last_contacted_type: "Quote (SharePoint)",
+      no_date: false,
+      last_contact_basis: "folder modified date only",
+      is_active: true,
       no_date_count: 1
     }
   ], "vessels");
   assert.match(vessels, /folder date only/);
   assert.match(vessels, /Class/);
+  assert.match(vessels, /Inactive/);
+  const datedFolder = vessels.slice(vessels.indexOf("ZZ Dated Folder Vessel"));
+  assert.doesNotMatch(datedFolder.slice(0, datedFolder.indexOf("</button>")), /folder date only/);
 });
 
 test("customer history masks nothing extra and lists jobs with status words", () => {
