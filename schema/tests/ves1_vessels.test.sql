@@ -148,8 +148,7 @@ begin
 
   select string_agg(t, ', ') into missing
   from unnest(array[
-    'vessel_name_trgm','vessel_alias_trgm','vessel_ref_norm_idx','vessel_ref_base_idx',
-    'vessel_ref_norm_trgm','equipment_part_trgm','vessel_org_trgm'
+    'vessel_alias_trgm','vessel_ref_norm_idx','vessel_ref_base_idx'
   ]) t
   where to_regclass('vessels.' || t) is null;
   if missing is not null then
@@ -167,10 +166,17 @@ begin
     select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
     join pg_namespace s on s.oid = c.relnamespace
     join pg_am a on a.oid = c.relam
-    where s.nspname = 'vessels' and c.relname in ('vessel_name_trgm','vessel_alias_trgm','vessel_ref_norm_trgm','equipment_part_trgm','vessel_org_trgm')
+    where s.nspname = 'vessels' and c.relname in ('vessel_alias_trgm')
       and a.amname <> 'gin'
   ) then
     raise exception 'FAIL a trigram index is not GIN';
+  end if;
+  if to_regclass('vessels.vessel_name_trgm') is not null
+     or to_regclass('vessels.vessel_ref_norm_trgm') is not null
+     or to_regclass('vessels.equipment_part_trgm') is not null
+     or to_regclass('vessels.vessel_org_trgm') is not null
+     or to_regclass('vessels.equipment_part_key_idx') is not null then
+    raise exception 'FAIL fresh V1 created an index dropped by V10e';
   end if;
   raise notice 'PASS tables, constraints, trigram indexes exist; pg_trgm is in extensions';
 end $$;

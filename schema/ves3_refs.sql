@@ -137,8 +137,6 @@ create index if not exists vessel_ref_norm_prefix_idx
 create index if not exists vessel_ref_base_prefix_idx
   on vessels.vessel_ref (ref_base text_pattern_ops);
 
-create index if not exists equipment_part_key_prefix_idx
-  on vessels.equipment (part_key text_pattern_ops);
 
 create index if not exists part_reference_norm_prefix_idx
   on vessels.part_reference (ref_norm text_pattern_ops);

@@ -50,9 +50,11 @@ begin
   end if;
 
   if to_regclass('vessels.vessel_ref_norm_prefix_idx') is null
-     or to_regclass('vessels.equipment_part_key_prefix_idx') is null
      or to_regclass('vessels.part_reference_norm_prefix_idx') is null then
     raise exception 'FAIL V3 prefix indexes missing';
+  end if;
+  if to_regclass('vessels.equipment_part_key_prefix_idx') is not null then
+    raise exception 'FAIL fresh V3 created an index dropped by V10e';
   end if;
 
   raise notice 'PASS V3 function ACLs, part_reference RLS/grants, staging lockdown, and prefix indexes';
