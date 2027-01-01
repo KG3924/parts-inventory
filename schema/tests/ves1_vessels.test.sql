@@ -19,7 +19,7 @@
 --   8. schema/ves1_vessels.sql
 --   9. schema/ves1_vessels.sql again (re-run must be safe)
 --  10. this file again with -v ves1_run_tests=1
--- The rollback check runs schema/ves1_vessels_rollback.sql itself.
+-- The rollback check runs schema/archive/ves1_vessels_rollback.sql itself.
 
 \set ON_ERROR_STOP on
 do $$ begin if current_setting('ves.local_test', true) is distinct from 'yes' then raise exception 'Throwaway local Postgres only. Do not run on Supabase.'; end if; end $$;
@@ -148,8 +148,7 @@ begin
 
   select string_agg(t, ', ') into missing
   from unnest(array[
-    'vessel_name_trgm','vessel_alias_trgm','vessel_ref_norm_idx','vessel_ref_base_idx',
-    'vessel_ref_norm_trgm','equipment_part_trgm','vessel_org_trgm'
+    'vessel_alias_trgm','vessel_ref_norm_idx','vessel_ref_base_idx'
   ]) t
   where to_regclass('vessels.' || t) is null;
   if missing is not null then
@@ -167,10 +166,17 @@ begin
     select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
     join pg_namespace s on s.oid = c.relnamespace
     join pg_am a on a.oid = c.relam
-    where s.nspname = 'vessels' and c.relname in ('vessel_name_trgm','vessel_alias_trgm','vessel_ref_norm_trgm','equipment_part_trgm','vessel_org_trgm')
+    where s.nspname = 'vessels' and c.relname in ('vessel_alias_trgm')
       and a.amname <> 'gin'
   ) then
     raise exception 'FAIL a trigram index is not GIN';
+  end if;
+  if to_regclass('vessels.vessel_name_trgm') is not null
+     or to_regclass('vessels.vessel_ref_norm_trgm') is not null
+     or to_regclass('vessels.equipment_part_trgm') is not null
+     or to_regclass('vessels.vessel_org_trgm') is not null
+     or to_regclass('vessels.equipment_part_key_idx') is not null then
+    raise exception 'FAIL fresh V1 created an index dropped by V10e';
   end if;
   raise notice 'PASS tables, constraints, trigram indexes exist; pg_trgm is in extensions';
 end $$;
@@ -686,7 +692,7 @@ select (select count(*) from public.customers) as customers,
 select set_config('vessels.allow_drop', 'no', false);
 select count(*) as vessels_before from vessels.vessel \gset
 \set ON_ERROR_STOP 0
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 rollback;
 \set ON_ERROR_STOP 1
 do $$
@@ -704,7 +710,7 @@ do $$ begin raise notice 'PASS rollback refuses when vessels.vessel has rows'; e
 
 -- With the override, a schema with rows drops.
 select set_config('vessels.allow_drop', 'yes', false);
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 select set_config('vessels.allow_drop', 'no', false);
 do $$
 begin
@@ -718,7 +724,7 @@ end $$;
 \o /dev/null
 \i schema/ves1_vessels.sql
 \o
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 do $$
 begin
   if exists (select 1 from pg_namespace where nspname = 'vessels') then
@@ -728,7 +734,7 @@ begin
 end $$;
 
 -- Run the default rollback once more; the remaining checks confirm nothing is left.
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 
 do $$
 declare diff text;
@@ -772,7 +778,7 @@ begin
   raise notice 'PASS rollback removed the vessels schema and left existing tables, policies and pg_trgm untouched';
 end $$;
 
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 
 do $$
 begin

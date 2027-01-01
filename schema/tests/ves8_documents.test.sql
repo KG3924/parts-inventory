@@ -395,10 +395,10 @@ rollback;
 -- Roll back V8b first when this suite is run on V8b, and restore it afterward.
 select to_regprocedure('vessels.valid_sharepoint_library_map(jsonb)') is not null as zz_restore_v8b \gset
 \if :zz_restore_v8b
-\i schema/ves8b_mapping_masking_rollback.sql
+\i schema/archive/ves8b_mapping_masking_rollback.sql
 \endif
 
-\i schema/ves8_documents_rollback.sql
+\i schema/archive/ves8_documents_rollback.sql
 do $$
 declare
   v_detail text;

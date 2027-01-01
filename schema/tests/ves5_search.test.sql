@@ -419,8 +419,8 @@ rollback;
 -- ---------------------------------------------------------------------------
 -- 3. V5 schema rollback and safe re-run
 -- ---------------------------------------------------------------------------
-\i schema/ves5_search_rollback.sql
-\i schema/ves5_search_rollback.sql
+\i schema/archive/ves5_search_rollback.sql
+\i schema/archive/ves5_search_rollback.sql
 
 do $$
 begin

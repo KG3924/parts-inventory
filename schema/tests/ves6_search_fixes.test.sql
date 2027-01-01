@@ -347,7 +347,7 @@ reset role;
 rollback;
 
 -- 3. V6 rollback restores V5 body cleanly and re-apply works
-\i schema/ves6_search_fixes_rollback.sql
+\i schema/archive/ves6_search_fixes_rollback.sql
 do $$
 declare
   v_src text;

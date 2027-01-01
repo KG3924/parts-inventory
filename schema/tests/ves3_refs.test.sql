@@ -50,9 +50,11 @@ begin
   end if;
 
   if to_regclass('vessels.vessel_ref_norm_prefix_idx') is null
-     or to_regclass('vessels.equipment_part_key_prefix_idx') is null
      or to_regclass('vessels.part_reference_norm_prefix_idx') is null then
     raise exception 'FAIL V3 prefix indexes missing';
+  end if;
+  if to_regclass('vessels.equipment_part_key_prefix_idx') is not null then
+    raise exception 'FAIL fresh V3 created an index dropped by V10e';
   end if;
 
   raise notice 'PASS V3 function ACLs, part_reference RLS/grants, staging lockdown, and prefix indexes';
@@ -366,7 +368,7 @@ values ('niin', '016188813', 'ZZ-PULLEY-1', 'nsn_crossref');
 
 select set_config('vessels.allow_drop_v3', 'no', false);
 \set ON_ERROR_STOP 0
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 rollback;
 \set ON_ERROR_STOP on
 
@@ -380,7 +382,7 @@ begin
 end $$;
 
 select set_config('vessels.allow_drop_v3', 'yes', false);
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 select set_config('vessels.allow_drop_v3', 'no', false);
 
 do $$
@@ -394,8 +396,8 @@ end $$;
 
 -- Re-apply V3, then test clean drop (empty) + re-run
 \i schema/ves3_refs.sql
-\i schema/ves3_refs_rollback.sql
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 
 do $$
 begin

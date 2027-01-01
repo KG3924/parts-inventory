@@ -130,7 +130,7 @@ Customers landing has **Follow-up report** (“Who haven't we heard from”). Th
 
 ### Vessels data model (V1, schema only)
 
-`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
+`schema/ves1_vessels.sql` creates a separate `vessels` schema. It adds no app screens. Vessels is a manual search box where staff type whatever they have. The app does not read or parse incoming web requests. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. `schema/archive/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows; export first, then run `set vessels.allow_drop = 'yes';` in the same session. Local tests: `schema/tests/ves1_vessels.test.sql`, for throwaway local Postgres only, run with `PGOPTIONS='-c ves.local_test=yes'`.
 
 - `import_batch`: one row per manual import.
 - `vessel`: uuid `id` plus unique `vessel_key` from the source data. `level` is vessel, class, program, customer, or non_vessel. Dropped labels stay as rows with `is_dropped`, so their documents remain findable and are shown as not a vessel. `merged_into` points at the vessel a later rebuild merged it into.
@@ -575,19 +575,19 @@ Do **not** add these unless the user asks. Do **not** alter `inmarinventory/`.
 
 ## Vessels V2 — Base import (schema/ves2_import.sql)
 
-- Adds idempotent staging-to-live import SQL (`schema/ves2_import.sql`, rollback `schema/ves2_import_rollback.sql`) and zero-dependency CLI loader (`scripts/vessels-v2-load.mjs`).
+- Adds idempotent staging-to-live import SQL (`schema/ves2_import.sql`, rollback `schema/archive/ves2_import_rollback.sql`) and zero-dependency CLI loader (`scripts/vessels-v2-load.mjs`).
 - `vessels` remains unexposed on PostgREST; loader generates transactional batched SQL files (plus a `psql` `\copy` driver) outside the repo, supports `--dry-run`, validates headers/counts/keys, strips email/phone-like contacts, maps dropped `non-vessel` -> `non_vessel`, marks Outlook-only emails `doc_kind = 'outlook_only'`, and keeps staff-owned rows untouched on reload.
 - Local tests: `schema/tests/ves2_import.test.sql` (requires `ves.local_test=yes`, throwaway PG only) and `tests/vessels-v2-loader.mjs`.
 - Merge does not run SQL or load CSVs. Run `schema/ves2_import.sql` once, then stage and apply a batch.
-- Run the generated load as the postgres role. On the Supabase Session pooler (port 5432) the user is `postgres.<project-ref>`: `postgres.tlxioipgywozonrgjvvs`. ANALYZE needs table ownership; run as service_role it only warns "skipping", and the apply can hang. The generated `load_psql.sql` and apply file refuse to run when `current_user` does not own the staging tables.
+- Run the generated load as the postgres role. On the Supabase Session pooler (port 5432) the user is `postgres.<project-ref>`: `postgres.<project-ref>`. ANALYZE needs table ownership; run as service_role it only warns "skipping", and the apply can hang. The generated `load_psql.sql` and apply file refuse to run when `current_user` does not own the staging tables.
 - If a `\copy` fails, run `delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';` and start again. The status guard stops this from wiping batch_id on an applied batch.
 
 ## Vessels V3 — Reference index (schema/ves3_refs.sql) & V2 loader fix
 
-- Add-only migration on top of V1 + V2 (`schema/ves3_refs.sql`, guarded rollback `schema/ves3_refs_rollback.sql`). Does not edit `ves1_vessels.sql` or `ves2_import.sql`. Never re-run `schema/ves1_vessels.sql` after V3.
+- Add-only migration on top of V1 + V2 (`schema/ves3_refs.sql`, guarded rollback `schema/archive/ves3_refs_rollback.sql`). Does not edit `ves1_vessels.sql` or `ves2_import.sql`. Never re-run `schema/ves1_vessels.sql` after V3.
 - Widens `vessels.vessel_ref`: adds `nsn`, `niin`, `solicitation`, `serial` to `ref_type`; adds `archive_serial`, `archive_drawing`, `raw_quote`, `nsn_crossref` to `source_kind`; adds optional `part_code` and `ref_hash`; adds `vessels.part_reference` (RLS + staff read, `SELECT` for `authenticated`; `stg_reference_extract` stays locked down with no `authenticated`/`anon` grants); adds btree `text_pattern_ops` prefix indexes on `vessel_ref.ref_norm`, `vessel_ref.ref_base`, `equipment.part_key`, `part_reference.ref_norm`, `part_reference.part_key`.
 - Normalization: NSN stored as 13 digits and NIIN as 9 digits (leading zeros kept, dashed/spaced/undashed all match); conflicting NSN/NIIN-to-part mappings marked `conflict = true`; FFS refs keep their suffix (`A105024-1`, `ref_base = A105024`); company stored (`L`/`S`).
-- Extractor (`scripts/vessels-v3-extract-refs.mjs`) writes only extracted identifiers (never raw quote text, contacts, or banking details) to `<out>/reference_extract.csv` outside the repo. Loader (`scripts/vessels-v3-load.mjs`) stages and applies via `load_psql.sql` as `postgres.tlxioipgywozonrgjvvs` (Session pooler port 5432), with table-owner guard, `ANALYZE`, `statement_timeout = 5min`, idempotent re-run, staff row preservation, and `vessels.ves3_rollback_batch(batch_id)`.
+- Extractor (`scripts/vessels-v3-extract-refs.mjs`) writes only extracted identifiers (never raw quote text, contacts, or banking details) to `<out>/reference_extract.csv` outside the repo. Loader (`scripts/vessels-v3-load.mjs`) stages and applies via `load_psql.sql` as `postgres.<project-ref>` (Session pooler port 5432), with table-owner guard, `ANALYZE`, `statement_timeout = 5min`, idempotent re-run, staff row preservation, and `vessels.ves3_rollback_batch(batch_id)`.
 - Separate in-database archive step: `begin; set local statement_timeout = '5min'; select vessels.ves3_extract_from_archive(); commit;` extracts PO, serial, and drawing refs from `archive.sys_quotes`, `archive.sol_quotes`, `archive.sys_invoices`, and `archive.sol_invoices` linked to `vessels.document` rows. Requires its own approval.
 - V2 loader fix (`scripts/vessels-v2-load.mjs`): `dropped_equipment.csv` is now required by default and fails with a clear error naming the file unless `--allow-missing dropped_equipment` is passed.
 - Local tests: `schema/tests/ves3_refs.test.sql` (requires `ves.local_test=yes`, throwaway PG only), `tests/vessels-v2-loader.mjs`, and `tests/vessels-v3-loader.mjs`.
@@ -605,7 +605,7 @@ Do **not** add these unless the user asks. Do **not** alter `inmarinventory/`.
    ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -v ON_ERROR_STOP=1 -f ~/vessels-v3-run/load_psql.sql
    unset PGURI
    ```
-   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.<project-ref>` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
    - If a `\copy` fails, clean up only the failed staged batch and start again:
      ```sql
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
@@ -654,7 +654,7 @@ unset PGURI
 
 ## Vessels V4 — Aliases, normalized part index, platform map, keyword index, and org aliases (schema/ves4_aliases_parts.sql)
 
-- Add-only migration on top of V1 + V2 + V3 (`schema/ves4_aliases_parts.sql`, guarded rollback `schema/ves4_aliases_parts_rollback.sql`). Never re-run `schema/ves1_vessels.sql` after V3/V4.
+- Add-only migration on top of V1 + V2 + V3 (`schema/ves4_aliases_parts.sql`, guarded rollback `schema/archive/ves4_aliases_parts_rollback.sql`). Never re-run `schema/ves1_vessels.sql` after V3/V4.
 - Adds 5 staff-readable live tables (RLS enabled, `SELECT` for `authenticated`, CRUD for `service_role`): `vessels.part_index`, `vessels.vessel_alias_extra`, `vessels.platform_map`, `vessels.search_term`, `vessels.org_alias`, plus 2 locked-down staging tables (`stg_v4_alias_extra`, `stg_v4_org_alias`, no `authenticated`/`anon` grants).
 - `vessels.ves4_part_variants` normalizes dashes/spaces, optional catalog/platform prefixes, trailing suffixes, and inner/tail segments while keeping meaningful differences via `variant_kind` (`full`, `no_prefix`, `base_stem`, `segment`).
 - Extractor (`scripts/vessels-v4-extract.mjs`) and loader (`scripts/vessels-v4-load.mjs`) follow V2/V3's staging → validate → apply pattern with owner check, `ANALYZE`, `statement_timeout = 5min`, 0-change re-apply, staff-row preservation, and `vessels.ves4_rollback_batch(batch_id)`.
@@ -673,7 +673,7 @@ unset PGURI
    ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f ~/vessels-v4-run/load_psql.sql
    unset PGURI
    ```
-   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.<project-ref>`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
    - If a `\copy` fails, clean up only the failed staged batch and start again:
      ```sql
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
@@ -685,21 +685,21 @@ unset PGURI
 - Adds `public.vessel_search(p_q text, p_limit integer default 20)` (`SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, `EXECUTE` revoked from `PUBLIC`, `anon`, and `service_role`, granted only to `authenticated`, with an explicit `public.profiles` staff check inside so non-staff get 0 rows).
 - Caps input at 100 characters (longer input returns `no_match`), folds common Latin accents in typed input, returns keyword prefixes of 3 or more letters as suggestions, and marks platform members as suggestions for bare platform codes.
 - Implements the 4 match tiers (`exact`, `same_base_part`, `did_you_mean`, `no_match`), typed patterns (`"X FOR Y"`, `"vessel: Y"`), end-customer boost within the same tier, strict 100%-word-coverage Damerau-Levenshtein + `pg_trgm` fuzzy suggestions, platform caveats, and LIKE escaping.
-- Rollback: `schema/ves5_search_rollback.sql` (drops `public.vessel_search(text, integer)`; safe to re-run; touches no V1–V4 data).
+- Rollback: `schema/archive/ves5_search_rollback.sql` (drops `public.vessel_search(text, integer)`; safe to re-run; touches no V1–V4 data).
 - Local ZZ-only SQL tests: `schema/tests/ves5_search.test.sql` (refuses without `ves.local_test = yes`).
 
 ## Vessels V6 — Customers landing, Vessels search screen, and search RPC edge-case fixes
 
 - Adds a thin Customers landing inside the existing `#customers` panel (`src/customers.js`) with **Customers** (unchanged) and **Vessels** (`src/vessels.js`, `src/vessels.css`). Bottom bar and `VIEW_NAMES` are unchanged.
 - `src/vessels.js` calls `public.vessel_search(p_q, p_limit)` with a 250 ms debounce, groups results into colorblind-safe tiers (`✓ Exact`, `◆ Same base part`, `△ Did you mean`) plus explicit `No match / unknown vessel`, shows `Matched on` and `Original` part/ref values, and links each hit to a V6 selection view showing `vessel_key` / `vessel_id` (full vessel detail lands in V7). Manual typing only; no web-request reading.
-- `schema/ves6_search_fixes.sql` replaces `public.vessel_search` (same signature, `SECURITY INVOKER`, pinned `search_path`, authenticated-only `EXECUTE`) to fix single-digit platform tokens (`DDG 1`, `DDG 0`, `FRC 2`, `T-AKE 1`), selective vessel exemption when remaining words match a vessel name/alias, and hyphenless `TAKE` / `TAO` codes. Rollback: `schema/ves6_search_fixes_rollback.sql` restores the exact V5 body.
+- `schema/ves6_search_fixes.sql` replaces `public.vessel_search` (same signature, `SECURITY INVOKER`, pinned `search_path`, authenticated-only `EXECUTE`) to fix single-digit platform tokens (`DDG 1`, `DDG 0`, `FRC 2`, `T-AKE 1`), selective vessel exemption when remaining words match a vessel name/alias, and hyphenless `TAKE` / `TAO` codes. Rollback: `schema/archive/ves6_search_fixes_rollback.sql` restores the exact V5 body.
 - Apply `schema/ves6_search_fixes.sql` after merging, Pages green, and hard-refreshing phones. **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it. **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
 
 ## Vessels V7 — Vessel detail page and multi-platform search fix
 
 - Replaces V6's inline selection view with the read-only V7 vessel detail page (`src/vessel-detail.js`, wired from `src/vessels.js` and styled in `src/vessels.css`).
 - Shows header, level tag, record confidence in words, last contact date and basis in words, aliases, merged-ID redirects, possible duplicates, dropped-entry suggested vessels, platform links, equipment grouped by brand (largest first, `Non-equipment` last, 25 items + `Show all N`, brand confidence in words, `Shared document` text), references, organizations with doc counts, and recorded contacts (names & companies only). Documents list and SharePoint links remain in V8.
-- `schema/ves7_detail.sql` adds `public.vessel_detail(uuid)` and updates `public.vessel_search(text, integer)` so multi-platform queries (e.g. `CVN DDG`) downgrade members of all mentioned platforms unless specifically identified. Both are `SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, staff-gated via `public.profiles`, `EXECUTE` granted only to `authenticated`. Rollback: `schema/ves7_detail_rollback.sql` drops `vessel_detail` and restores the exact V6 `vessel_search` body (MD5 `8d2cd9c35530621c7246379c7b5fb13d`).
+- `schema/ves7_detail.sql` adds `public.vessel_detail(uuid)` and updates `public.vessel_search(text, integer)` so multi-platform queries (e.g. `CVN DDG`) downgrade members of all mentioned platforms unless specifically identified. Both are `SECURITY INVOKER`, pinned `search_path = pg_catalog, pg_temp`, staff-gated via `public.profiles`, `EXECUTE` granted only to `authenticated`. Rollback: `schema/archive/ves7_detail_rollback.sql` drops `vessel_detail` and restores the exact V6 `vessel_search` body (MD5 `8d2cd9c35530621c7246379c7b5fb13d`).
 - Apply `schema/ves7_detail.sql` after merging, Pages green, and hard-refreshing phones. **Default:** Kyle pastes the entire file **as-is** (including `begin;`, `commit;`, and the trailing after-check SELECT) into the Supabase SQL editor and runs it. **Optional alternative:** Chief of Staff applies QA-passed SQL through `apply_migration` only with Kyle's own direct approval, stripping the outer `begin;` / `commit;` and the trailing SELECT.
 
 
