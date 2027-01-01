@@ -15,10 +15,45 @@
 -- Prerequisites: full schema in run order through V10b, then
 -- schema/sec2_staff_gate.sql, BEFORE schema/sec3_staff_rpcs_storage.sql.
 --
+-- Before loading any schema, run schema/tests/sec_bootstrap.sql to mirror Supabase defaults.
+-- schema/tests/sec4_run_local.sh builds the whole local database and runs sec3 and sec4 tests.
+-- sec3 alone leaves service_role with EXECUTE, so its after-check is 8|8|0|4|4|0|t|t until sec4.
+--
 -- Run from the repo root with:
 --   psql -d sec3_test -X -v ON_ERROR_STOP=1 -f schema/tests/sec3_staff_rpcs_storage.test.sql
 
 \set ON_ERROR_STOP on
+
+-- Fail rather than report a false green if the local database lacks Supabase's default grants.
+do $$
+declare v_n int;
+begin
+  select count(*) into v_n
+  from unnest(array[
+    'public.shop_approve_invoice(uuid)',
+    'public.shop_make_quote_from_web_request(uuid,text,jsonb,jsonb)',
+    'public.shop_next_doc_number(text)',
+    'public.shop_save_new_quote(text,jsonb,jsonb)',
+    'public.shop_save_po(uuid,text,jsonb,jsonb)',
+    'public.shop_save_quote(uuid,jsonb,jsonb)',
+    'public.shop_set_po_status(uuid,text)',
+    'public.shop_commit_qty(uuid,text,numeric,text,text)'
+  ]) as x(sig)
+  join pg_proc p on p.oid = to_regprocedure(x.sig)
+  cross join lateral aclexplode(p.proacl) a
+  where a.grantee = 'service_role'::regrole and a.privilege_type = 'EXECUTE';
+  if v_n <> 8 then
+    raise exception 'FAIL local setup: service_role has direct EXECUTE on % of 8 shop RPCs. Load schema/tests/sec_bootstrap.sql first to mirror Supabase default grants.', v_n;
+  end if;
+  if not exists (
+    select 1 from pg_default_acl d cross join lateral aclexplode(d.defaclacl) a
+    where d.defaclnamespace = 'public'::regnamespace and d.defaclobjtype = 'f'
+      and a.grantee = 'service_role'::regrole and a.privilege_type = 'EXECUTE'
+  ) then
+    raise exception 'FAIL local setup: missing Supabase default privileges for service_role on public functions';
+  end if;
+end $$;
+
 
 -- Match the local storage stub to Supabase: version column and storage grants.
 do $$
@@ -259,7 +294,8 @@ end $$;
 create or replace function pg_temp.sec3_service_flow(p_phase text) returns void language plpgsql as $$
 declare
   v_res jsonb;
-  v_denied boolean := false;
+  v_msg text;
+  v_state text;
 begin
   execute 'set local role service_role';
   v_res := public.web_quote_submit_request(
@@ -267,13 +303,18 @@ begin
     jsonb_build_object('name', 'ZZ Web Buyer', 'email', 'zz-web@example.test', 'content_hash', 'zz-' || p_phase),
     jsonb_build_array(jsonb_build_object('part_number', 'ZZ-SEC3-001', 'qty', 2)));
   insert into _sec3_out values (p_phase, 'service_submit', (v_res - 'id')::text);
-  -- service_role has no EXECUTE on the 7 RPCs (unchanged by sec3).
+  -- Before sec4, service_role has the default EXECUTE grant and reaches the function.
+  -- Without a signed-in JWT, the function itself rejects the call.
   begin
     perform public.shop_next_doc_number('packing_list');
-  exception when insufficient_privilege then
-    v_denied := true;
+  exception when others then
+    get stacked diagnostics v_msg = message_text, v_state = returned_sqlstate;
   end;
-  insert into _sec3_out values (p_phase, 'service_next_doc_denied', v_denied::text);
+  if v_state = '42501' or v_msg is distinct from
+     (case when p_phase = 'before' then 'Sign in required'
+           else 'Only signed-in staff can get the next document number.' end) then
+    raise exception 'FAIL service_role call to shop_next_doc_number in % phase: % %', p_phase, v_state, v_msg;
+  end if;
   execute 'reset role';
 end $$;
 
@@ -310,6 +351,22 @@ begin
   end if;
   raise notice 'PASS 1: install twice is a no-op (md5=%)', (select catalog_md5 from _sec3_snap where stage = 'install_1');
 end $$;
+
+-- Run the actual after-check file so the test asserts on the same query Kyle runs.
+select current_database() as sec_db, current_setting('port') as sec_port, current_user as sec_user \gset
+\setenv PGDATABASE :sec_db
+\setenv PGPORT :sec_port
+\setenv PGUSER :sec_user
+\set sec_check_result `psql -X -q -At -v ON_ERROR_STOP=1 -f schema/sec3_staff_rpcs_storage_after_check.sql`
+select set_config('sec.check_result', :'sec_check_result', false) \g /dev/null
+do $check$
+declare v text := current_setting('sec.check_result');
+begin
+  if v is distinct from '8|8|0|4|4|0|t|t' then
+    raise exception 'FAIL sec3 (before sec4) after-check: got %, expected 8|8|0|4|4|0|t|t', v;
+  end if;
+  raise notice 'PASS sec3 (before sec4) after-check = %', v;
+end $check$;
 
 -- ---------------------------------------------------------------------------
 -- Non-staff authenticated: all 7 RPCs rejected with the staff message, nothing
@@ -579,8 +636,8 @@ begin
      or (select val from _sec3_out where phase = 'after' and step = 'photos_staff_delete') <> '1' then
     raise exception 'FAIL staff part-photos access';
   end if;
-  if (select val from _sec3_out where phase = 'after' and step = 'service_next_doc_denied') <> 'true' then
-    raise exception 'FAIL service_role execute on shop_next_doc_number changed';
+  if not has_function_privilege('service_role', 'public.shop_next_doc_number(text)', 'EXECUTE') then
+    raise exception 'FAIL sec3 unexpectedly changed service_role execute on shop_next_doc_number';
   end if;
   raise notice 'PASS 4: staff flows (new quote, Save, packing list number, PO save/status, invoice approve, quote from web request, part-photos), service_role submit, and anon storefront match before install';
 end $$;

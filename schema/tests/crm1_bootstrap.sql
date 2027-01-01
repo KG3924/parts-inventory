@@ -73,3 +73,6 @@ create table if not exists public.inventory_adjustments (
 );
 
 grant usage on schema public to anon, authenticated, service_role;
+
+-- Mirror Supabase defaults for new public functions.
+alter default privileges in schema public grant all on functions to postgres, anon, authenticated, service_role;

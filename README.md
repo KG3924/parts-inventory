@@ -120,9 +120,9 @@ Stock changes and document numbers already go through `schema/a1_stock_doc_refer
 
 ---
 
-### Staff-only access (sec2 and sec3)
+### Staff-only access (sec2, sec3 and sec4)
 
-**sec2** is `schema/sec2_staff_gate.sql` (#102). **sec3** is `schema/sec3_staff_rpcs_storage.sql` (#104). Run each only after its build is on GitHub Pages and every phone has hard-refreshed. Order: merge → Pages → hard-refresh → SQL → smoke. Run sec2 first, then sec3. Nothing runs on live until QA passes it and Kyle approves that exact step.
+**sec2** is `schema/sec2_staff_gate.sql` (#102). **sec3** is `schema/sec3_staff_rpcs_storage.sql` (#104). **sec4** is `schema/sec4_revoke_service_role_rpcs.sql`. Run each only after its build is on GitHub Pages and every phone has hard-refreshed. Order: merge → Pages → hard-refresh → SQL → smoke. Run sec2 first, then sec3, then sec4. Nothing runs on live until QA passes it and Kyle approves that exact step.
 
 1. **Before running sec2**, run this read-only query in the Supabase SQL editor. The first number is all login accounts; the second is accounts with no staff profile.
 
@@ -132,9 +132,20 @@ select count(*), count(*) filter (where not exists (select 1 from public.profile
 
    **Stop if the second number is above 0.** Add a `public.profiles` row for each staff account that lacks one, or remove each account that should not have access (Authentication → Users). Then run the query again.
 2. Run `schema/sec2_staff_gate.sql`, then the read-only `schema/sec2_staff_gate_after_check.sql`. The migration repeats the check above before changing anything and stops if any account has no profile.
-3. Run `schema/sec3_staff_rpcs_storage.sql`, then the read-only `schema/sec3_staff_rpcs_storage_after_check.sql`.
+3. Run `schema/sec3_staff_rpcs_storage.sql`, then the read-only `schema/sec3_staff_rpcs_storage_after_check.sql`. Expect **8|8|0|4|4|0|t|t** at this point. Supabase grants `service_role` EXECUTE on new public functions by default, and sec3 adds staff checks without removing that grant. The third value, `sec3_functions_auth_only`, becomes 8 only after sec4.
+4. Run `schema/sec4_revoke_service_role_rpcs.sql`. It revokes `service_role` EXECUTE on the 8 shop RPCs and changes nothing else. Run the same read-only `schema/sec3_staff_rpcs_storage_after_check.sql` again. Expect **8|8|8|4|4|0|t|t**.
 
-**Rollback order (required):** first roll back **sec3 (#104)** with `schema/sec3_staff_rpcs_storage_rollback.sql`, then roll back **sec2 (#102)** with `schema/sec2_staff_gate_rollback.sql`. sec3 uses `public.is_staff()`, which the sec2 rollback removes.
+**Rollback order (required):** first roll back **sec4** with `schema/sec4_revoke_service_role_rpcs_rollback.sql`, then roll back **sec3 (#104)** with `schema/sec3_staff_rpcs_storage_rollback.sql`, then roll back **sec2 (#102)** with `schema/sec2_staff_gate_rollback.sql`. sec3 uses `public.is_staff()`, which the sec2 rollback removes.
+
+**Local tests:** `bash schema/tests/sec4_run_local.sh` builds throwaway local Postgres databases and runs the sec3 and sec4 tests. For manual runs, load `schema/tests/sec_bootstrap.sql` first. It and `schema/tests/crm1_bootstrap.sql` mirror Supabase's default function grants in `public` to `anon`, `authenticated` and `service_role`. The sec3 and sec4 tests stop if the default `service_role` grants are missing.
+
+**Other after-checks under Supabase's default function grants** (compared locally on PG17; no live SQL):
+
+- `schema/sec2_staff_gate_after_check.sql`: unchanged, `is_staff_grants_ok = true`. sec2 explicitly revokes `service_role` from `public.is_staff()`.
+- CRM C1, C1b and C3 after-checks: unchanged. Those migrations explicitly revoke `service_role`.
+- Vessels after-checks in V1 through V10e that include one, and the V10, V10b and V10c rollback checks: unchanged. The public vessel functions checked for `service_role` explicitly revoke it; the other vessel functions are in the separate `vessels` schema.
+- `schema/web3_storefront_hardening_after_check.sql`: `shop_make_quote_from_web_request` shows `service_exec = true` before sec4, instead of `false` in the old local setup. sec4 changes it to `false`. The three `web_quote_*` functions intentionally keep `service_role` EXECUTE.
+- `schema/sec2_anon_grants_check.sql`: `inventory_guard_qty()` shows `staff_execute = true` instead of `false`, because the full default also grants `authenticated`. sec4 does not change this. This check does not report `service_role`.
 
 ## Bin / Box
 
