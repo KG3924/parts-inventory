@@ -147,6 +147,30 @@ select count(*), count(*) filter (where not exists (select 1 from public.profile
 - `schema/web3_storefront_hardening_after_check.sql`: `shop_make_quote_from_web_request` shows `service_exec = true` before sec4, instead of `false` in the old local setup. sec4 changes it to `false`. The three `web_quote_*` functions intentionally keep `service_role` EXECUTE.
 - `schema/sec2_anon_grants_check.sql`: `inventory_guard_qty()` shows `staff_execute = true` instead of `false`, because the full default also grants `authenticated`. sec4 does not change this. This check does not report `service_role`.
 
+### Grant hygiene (sec5)
+
+**Rule for every new migration:** before granting anything back, revoke from `public`, `anon`, `authenticated` and `service_role` on each table, sequence and function it creates or replaces. Supabase's default privileges in `public` give `anon`, `authenticated` and `service_role` ALL on new tables and sequences and EXECUTE on new functions, so a revoke that names only `public` and `anon` leaves the other roles in place. Grant back only the roles that should have access.
+
+**sec5** is `schema/sec5_grant_hygiene.sql`. It closes leftovers from those defaults. It is safe to run more than once and skips any object or role that does not exist. It does not change default privileges, and it does not touch the 8 shop RPCs that sec4 owns. Run it only after QA passes it and Kyle approves that exact step.
+
+- Revokes ALL on `public.invoice_stock_takes_id_seq` from `anon` and `authenticated`. Inserts into `public.invoice_stock_takes` happen only inside SECURITY DEFINER functions owned by `postgres`, and `authenticated` has no privilege on that table, so no signed-in insert needs the sequence.
+- Revokes TRUNCATE from `authenticated` on the 9 tables that have it: `app_lookups`, `app_settings`, `inventory`, `inventory_adjustments`, `inventory_cost_layers`, `inventory_price_history`, `profiles`, `web_quote_requests`, `web_quote_request_lines`.
+- `service_role` keeps its table privileges, including TRUNCATE. It bypasses RLS by design, and the API does not expose TRUNCATE.
+- Revokes `service_role` EXECUTE on 28 functions whose migrations meant owner-only or authenticated-only. Keeps it on the 5 functions called by Edge Functions and on 22 `vessels` functions whose migrations grant `service_role` explicitly.
+- Revokes `authenticated` EXECUTE on the trigger-only functions `inventory_guard_qty()` and `invoices_guard_approve()`. Nothing calls them directly.
+
+After install, run the read-only `schema/sec5_grant_hygiene_after_check.sql`. Expect one row:
+
+`0|0|0|27|0|8|8|0|8|t|0` before sec4 has run, or `0|0|0|27|0|8|8|0|0|t|0` after sec4 has run.
+
+Columns: sequence grants to `anon` and `authenticated`; tables where `authenticated` has TRUNCATE; revoked functions that still allow `service_role`; kept functions that still allow `service_role` (27); the two trigger functions still executable by `authenticated`; sec4 functions present; sec4 functions executable by `authenticated`; sec4 functions executable by `anon` or `public`; sec4 functions executable by `service_role` (8 before sec4, 0 after); default ACLs unchanged; functions outside the kept and sec4 lists that `service_role` can execute. The last column catches a later function that picks up `service_role` from the defaults.
+
+Rollback: `schema/sec5_grant_hygiene_rollback.sql` re-grants exactly the privileges that were there before sec5, in the same order.
+
+Default privileges are left unchanged. Changing `supabase_admin` defaults is not possible from `postgres`, and changing `postgres` defaults could surprise later migrations. Recommendation only: tightening the `postgres` defaults for new tables, sequences and functions in `public` would stop new leftovers, but only for objects `postgres` creates, and only if every later migration is checked against the new defaults first.
+
+**Local tests:** the bootstraps `schema/tests/sec_bootstrap.sql` and `schema/tests/crm1_bootstrap.sql`, and the stub sections of the ves1, ql1, sv1 and web2 tests, now set the table, sequence and function defaults before the first `public` table, matching the live default ACLs.
+
 ## Bin / Box
 
 **Bin / Box** is an optional free-text sub-location within a shelf, stored in `inventory.bin`. It does not change part names, part numbers, prices, or quantities. On Add / Edit, the field suggests boxes already used on that part's shelf. The app trims the value and saves a blank as null.

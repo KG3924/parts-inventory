@@ -43,6 +43,26 @@ grant usage on schema auth to anon, authenticated, service_role;
 grant execute on function auth.uid() to anon, authenticated, service_role;
 grant execute on function auth.jwt() to anon, authenticated, service_role;
 
+-- Supabase default privileges in public (live default_acls): anon, authenticated and
+-- service_role get ALL on new tables and sequences and EXECUTE on new functions.
+-- Set before the first public table so the stub tables get them too.
+-- Each migration's own REVOKE statements still apply afterwards.
+alter default privileges in schema public grant all on tables to postgres, anon, authenticated, service_role;
+alter default privileges in schema public grant all on sequences to postgres, anon, authenticated, service_role;
+alter default privileges in schema public grant all on functions to postgres, anon, authenticated, service_role;
+
+-- Live also records the same defaults for supabase_admin. Local Postgres has no such role,
+-- and nothing here is created by it, so it is added only to mirror the catalog.
+do $$
+begin
+  if not exists (select 1 from pg_catalog.pg_roles where rolname = 'supabase_admin') then
+    create role supabase_admin nologin;
+  end if;
+end $$;
+alter default privileges for role supabase_admin in schema public grant all on tables to postgres, anon, authenticated, service_role;
+alter default privileges for role supabase_admin in schema public grant all on sequences to postgres, anon, authenticated, service_role;
+alter default privileges for role supabase_admin in schema public grant all on functions to postgres, anon, authenticated, service_role;
+
 create table if not exists public.inventory (
   id uuid primary key default gen_random_uuid(),
   part_number text,
@@ -74,5 +94,3 @@ create table if not exists public.inventory_adjustments (
 
 grant usage on schema public to anon, authenticated, service_role;
 
--- Mirror Supabase defaults for new public functions.
-alter default privileges in schema public grant all on functions to postgres, anon, authenticated, service_role;
