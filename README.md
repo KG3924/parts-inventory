@@ -108,6 +108,8 @@ Stock changes and document numbers already go through `schema/a1_stock_doc_refer
 
 **CRM follow-up report SQL (C1)** is `schema/crm1_followup.sql`. Run it once after QA passes and Kyle approves. Safe to re-run. It adds staff-only functions only: no new tables. After-check: `schema/crm1_followup_after_check.sql`. Rollback: `schema/crm1_followup_rollback.sql`. The merge does not run this SQL.
 
+**CRM follow-up report speed-up (C1b)** is `schema/crm1b_followup_perf.sql`. Run it once after C1 and C3, only after QA passes and Kyle approves. Safe to re-run. It replaces `public.crm_followup_report` with a set-based body that returns the same rows, and it makes the C3 merge helpers follow `merged_into` for up to 20 hops, matching C1. After-check: `schema/crm1b_followup_perf_after_check.sql`. Rollback: `schema/crm1b_followup_perf_rollback.sql`. The merge does not run this SQL.
+
 **Customer list** is schema/c1_customer_list.sql. Run it once, only after GitHub Pages is serving this build and every phone has hard-refreshed. Order: merge → Pages → hard-refresh → SQL → smoke. Safe to re-run. The database itself refuses duplicate names (lower, trim, collapse spaces). Type-ahead and Did you mean are shop_customer_suggest. Adding from the quote is shop_add_customer and tags the row New, not in QuickBooks yet. Merge is SQL-editor only (shop_merge_customers). The file also adds optional billing_address, contact_name, ship_to_address and tax_exempt_number columns (blank until filled in). **Customers** (next to Quote) searches the list and edits those fields; it added no SQL (CL1b). No real customer data in the repo. The merge does not run this SQL.
 
 **Show on website** is `schema/web1_show_on_website.sql`. Run it once, only after GitHub Pages is serving this build and every phone has hard-refreshed. Order: merge → Pages → hard-refresh → SQL → smoke. Safe to re-run. It adds staff ticks that are off for every existing and new part, plus web description, Fits, lead time, a private photo bucket, and a separate Show photo on website tick. It does not grant anon, does not publish a catalogue, and does not change prices, labels, or inactive parts. Until that SQL is run, Inventory hides the Website controls and says the SQL step is needed. The merge does not run this SQL.
@@ -619,7 +621,7 @@ Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL 
 1. After QA passes, Kyle merges the PR. Merging does not run SQL.
 2. **[Approval]** Kyle pastes `schema/crm3_person_search.sql` as-is into the Supabase SQL editor and runs it.
 3. Run `schema/crm3_person_search_after_check.sql`. Expect `crm_person_search`, `prosecdef = false`, `anon_exec = false`, `service_exec = false`, `auth_exec = true`, pinned `search_path`, `helper_count = 6`, `new_crm_tables = 0`.
-4. Undo with `schema/crm3_person_search_rollback.sql`. Optional archive contact indexes are a separate file and are not required for C3.
+4. Undo with `schema/crm3_person_search_rollback.sql`.
 
 ## CRM C4 (Find by person screen)
 

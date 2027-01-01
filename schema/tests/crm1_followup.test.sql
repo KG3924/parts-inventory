@@ -348,6 +348,9 @@ begin
   if v_row.key is null or v_row.no_date is not true then
     raise exception 'FAIL folder-date-only vessel must show no contact date';
   end if;
+  if v_row.last_contact_basis is null or v_row.last_contact_basis not like '%folder%' then
+    raise exception 'FAIL folder-date-only vessel should still return last_contact_basis';
+  end if;
 
   -- Inactive vessels stay on the list and report is_active = false.
   select * into v_row
@@ -355,9 +358,6 @@ begin
    where name = 'ZZ Inactive Vessel';
   if v_row.key is null or v_row.is_active is not false then
     raise exception 'FAIL inactive vessel must return is_active = false';
-  end if;
-  if v_row.last_contact_basis is null or v_row.last_contact_basis not like '%folder%' then
-    raise exception 'FAIL folder-date-only vessel should still return last_contact_basis';
   end if;
 
   -- Merged vessel documents count under the kept vessel.
