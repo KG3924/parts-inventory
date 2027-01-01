@@ -50,6 +50,7 @@ import { installBins } from "./bins.js";
 import "./web-requests.css";
 import "./vessels.css";
 import "./followup.css";
+import "./person-search.css";
 
 installPrintSheetCss();
 window.splitLabelCss = splitLabelCss;

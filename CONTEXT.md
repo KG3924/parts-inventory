@@ -718,3 +718,10 @@ unset PGURI
 - Matches stored text. Returned contact, sender, and subject text pass through `vessels.mask_contact_text`. Names stay readable. No new tables.
 - Files: `schema/crm3_person_search.sql`, rollback `schema/crm3_person_search_rollback.sql`, read-only after-check `schema/crm3_person_search_after_check.sql`. Optional indexes (not applied by default): `schema/crm3_person_search_optional_indexes.sql`.
 - Local ZZ tests: `schema/tests/crm3_person_search.test.sql` with `PGOPTIONS='-c ves.local_test=yes'`.
+
+## CRM C4 — Find by person screen
+
+- Customers landing gets **Find by person** (“Vessels, jobs and emails for a person”). Existing Customers and Vessels entries stay. No new bottom-bar tab.
+- `src/person-search.js` calls `public.crm_person_search`. One search box, minimum 2 letters. Results grouped Vessels / Jobs / Emails with counts and Matched on. Similar names only under Did you mean. No hits show No match with the typed text.
+- Tap a vessel or linked email opens vessel detail. Archive jobs open the archive record. App quotes and invoices open Find. App customers open the customer form. Outlook-only emails with no vessel offer Search in Outlook.
+- UI tests: `tests/person-search.test.mjs` and 375px `tests/person-search-mobile.test.mjs`.
