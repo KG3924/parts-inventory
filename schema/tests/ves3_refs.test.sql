@@ -366,7 +366,7 @@ values ('niin', '016188813', 'ZZ-PULLEY-1', 'nsn_crossref');
 
 select set_config('vessels.allow_drop_v3', 'no', false);
 \set ON_ERROR_STOP 0
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 rollback;
 \set ON_ERROR_STOP on
 
@@ -380,7 +380,7 @@ begin
 end $$;
 
 select set_config('vessels.allow_drop_v3', 'yes', false);
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 select set_config('vessels.allow_drop_v3', 'no', false);
 
 do $$
@@ -394,8 +394,8 @@ end $$;
 
 -- Re-apply V3, then test clean drop (empty) + re-run
 \i schema/ves3_refs.sql
-\i schema/ves3_refs_rollback.sql
-\i schema/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
+\i schema/archive/ves3_refs_rollback.sql
 
 do $$
 begin

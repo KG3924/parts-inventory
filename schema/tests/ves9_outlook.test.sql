@@ -2,7 +2,7 @@
 \set ON_ERROR_STOP on
 do $$ begin if current_setting('ves.local_test', true) is distinct from 'yes' then raise exception 'Throwaway local Postgres only. Do not run on Supabase.'; end if; end $$;
 
-\i schema/ves9_outlook_rollback.sql
+\i schema/archive/ves9_outlook_rollback.sql
 
 create temp table zz_v9_before as
 select
@@ -178,7 +178,7 @@ begin
   raise notice 'PASS anon and non-staff cannot read vessel detail';
 end $$;
 
-\i schema/ves9_outlook_rollback.sql
+\i schema/archive/ves9_outlook_rollback.sql
 
 do $$
 declare b record;

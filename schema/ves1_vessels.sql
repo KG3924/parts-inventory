@@ -39,7 +39,7 @@
 -- schema-specific default privilege remove the global grant of EXECUTE to
 -- PUBLIC on new functions. This file does not change global default privileges.
 --
--- Rollback: schema/ves1_vessels_rollback.sql
+-- Rollback: schema/archive/ves1_vessels_rollback.sql
 -- =============================================================================
 
 begin;

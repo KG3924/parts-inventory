@@ -315,7 +315,7 @@ begin
 end $$;
 
 \set ON_ERROR_STOP 0
-\i schema/ves2_import_rollback.sql
+\i schema/archive/ves2_import_rollback.sql
 rollback;
 \set ON_ERROR_STOP on
 
@@ -334,7 +334,7 @@ begin
 end $$;
 
 select set_config('vessels.allow_drop_staff_marks', 'yes', false);
-\i schema/ves2_import_rollback.sql
+\i schema/archive/ves2_import_rollback.sql
 select set_config('vessels.allow_drop_staff_marks', 'no', false);
 
 do $$
@@ -357,7 +357,7 @@ begin
   end if;
 end $$;
 
-\i schema/ves2_import_rollback.sql
+\i schema/archive/ves2_import_rollback.sql
 
 do $$
 begin
@@ -367,7 +367,7 @@ begin
   raise notice 'PASS V2 schema rollback drops staff_edited_at when no staff marks exist';
 end $$;
 
-\i schema/ves2_import_rollback.sql
+\i schema/archive/ves2_import_rollback.sql
 
 do $$
 begin
