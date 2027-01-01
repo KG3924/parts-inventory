@@ -1,0 +1,85 @@
+/* CRM C2 follow-up report. Selected state uses a border and the word Selected. */
+.fu-fieldset {
+  border: 0;
+  margin: 0.85rem 0 0;
+  padding: 0;
+  min-width: 0;
+}
+.fu-fieldset legend {
+  font-weight: 700;
+  margin-bottom: 0.35rem;
+}
+.fu-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.fu-choice {
+  min-height: 44px;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font-weight: 600;
+}
+.fu-choice-selected {
+  border: 3px solid var(--text);
+  background: var(--bg);
+}
+.fu-selected-word {
+  font-weight: 700;
+  margin-left: 0.25rem;
+}
+.fu-status {
+  margin: 0.75rem 0 0.4rem;
+}
+.fu-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.fu-list li { border-bottom: 1px solid var(--border); }
+.fu-list li:last-child { border-bottom: none; }
+.fu-row {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+  border: 0;
+  background: var(--card);
+  color: var(--text);
+  box-sizing: border-box;
+}
+.fu-name {
+  display: block;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.fu-line, .fu-sources, .fu-note {
+  display: block;
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.fu-pill {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.fu-nodate-head {
+  margin: 1rem 0 0.35rem;
+  font-size: 1rem;
+}
+.fu-plain {
+  margin: 0.3rem 0 0.8rem;
+  padding-left: 1.1rem;
+}
+#fu-more { margin-top: 0.75rem; }
