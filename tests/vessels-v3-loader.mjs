@@ -3,6 +3,23 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+
+function assertStageOnlyBundle(outDir) {
+  const names = fs.readdirSync(outDir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => path.join(e.parentPath ?? e.path, e.name));
+  assert.equal(names.some((n) => n.endsWith("_validate_and_apply.sql")), false, "no legacy apply file is generated");
+  for (const n of names) {
+    const text = fs.readFileSync(n, "utf8");
+    assert.doesNotMatch(text, /ves2_apply_batch|ves3_apply_ref_batch|ves4_apply_batch/, n + " must not call a legacy apply");
+    assert.doesNotMatch(text, /ves2_rollback_batch|ves3_rollback_batch|ves4_rollback_batch|ves3_extract_from_archive/, n + " must not call a legacy rollback or extract");
+    assert.doesNotMatch(text, /postgres\.[a-z]{20}\b/, n + " must not print a real project ref");
+  }
+  const driver = fs.readFileSync(path.join(outDir, "load_psql.sql"), "utf8");
+  assert.ok(driver.includes("-- STAGE ONLY:"), "driver says it is stage only");
+  assert.ok(driver.includes("do $stage_guard$"), "driver refuses to restage a used batch");
+  assert.ok(driver.includes("as staged_batch_id"), "driver prints the staged batch id");
+}
 import { extractReferenceCsv } from "../scripts/vessels-v3-extract-refs.mjs";
 import { loadAndValidateRefs, generateRefSqlBundle } from "../scripts/vessels-v3-load.mjs";
 
@@ -74,15 +91,12 @@ test("V3 loader refuses backslash-dot line, writes owner check + analyze + timeo
     const id = "88888888-0000-4000-8000-000000000001";
     const bundle = generateRefSqlBundle({ filePath: goodCsv, outDir: out, label: "ZZ V3 test", batchId: id });
     const driver = fs.readFileSync(path.join(out, "load_psql.sql"), "utf8");
-    const applyName = bundle.filesWritten.find((n) => n.endsWith("_validate_and_apply.sql"));
-    const apply = fs.readFileSync(path.join(out, applyName), "utf8");
+    assertStageOnlyBundle(out);
 
-    assert.ok(driver.includes("postgres.tlxioipgywozonrgjvvs"));
+    assert.ok(driver.includes("postgres.<project-ref>"));
     assert.ok(driver.includes("pg_has_role(current_user"));
     assert.ok(driver.includes("analyze vessels.stg_reference_extract;"));
     assert.ok(driver.includes("delete from vessels.import_batch where id = '" + id + "'::uuid and status = 'staged';"));
-    assert.ok(apply.includes("set local statement_timeout = '5min';"));
-    assert.ok(apply.includes("analyze vessels.stg_reference_extract;"));
 
     // Now test \. refusal
     const badCsv = path.join(dir, "bad.csv");

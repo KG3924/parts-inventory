@@ -11,7 +11,7 @@
 -- Rule for functions in vessels: every function added to the vessels schema
 -- carries its own REVOKE EXECUTE ... FROM PUBLIC, anon, authenticated.
 --
--- Rollback of V2 schema objects: schema/ves2_import_rollback.sql
+-- Rollback of V2 schema objects: schema/archive/ves2_import_rollback.sql
 -- Rollback of one import batch:  select vessels.ves2_rollback_batch('<uuid>');
 -- =============================================================================
 

@@ -16,7 +16,7 @@
 -- SECURITY INVOKER with a pinned search_path, REVOKE EXECUTE from PUBLIC,
 -- anon, authenticated, and GRANT EXECUTE to service_role only.
 --
--- Rollback of V4 schema objects: schema/ves4_aliases_parts_rollback.sql
+-- Rollback of V4 schema objects: schema/archive/ves4_aliases_parts_rollback.sql
 -- Rollback of one V4 batch:      select vessels.ves4_rollback_batch('<uuid>');
 -- =============================================================================
 

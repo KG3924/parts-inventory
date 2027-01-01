@@ -405,7 +405,7 @@ values ('zz test org', 'zz test org llc', 'ZZ Test Org', 'curated');
 
 select set_config('vessels.allow_drop_v4', 'no', false);
 \set ON_ERROR_STOP 0
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 rollback;
 \set ON_ERROR_STOP on
 
@@ -419,7 +419,7 @@ begin
 end $$;
 
 select set_config('vessels.allow_drop_v4', 'yes', false);
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 select set_config('vessels.allow_drop_v4', 'no', false);
 
 do $$
@@ -433,8 +433,8 @@ end $$;
 
 -- Re-apply V4, clean drop (empty), and safe re-run
 \i schema/ves4_aliases_parts.sql
-\i schema/ves4_aliases_parts_rollback.sql
-\i schema/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
+\i schema/archive/ves4_aliases_parts_rollback.sql
 
 do $$
 begin

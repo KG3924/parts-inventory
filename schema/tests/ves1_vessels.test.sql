@@ -19,7 +19,7 @@
 --   8. schema/ves1_vessels.sql
 --   9. schema/ves1_vessels.sql again (re-run must be safe)
 --  10. this file again with -v ves1_run_tests=1
--- The rollback check runs schema/ves1_vessels_rollback.sql itself.
+-- The rollback check runs schema/archive/ves1_vessels_rollback.sql itself.
 
 \set ON_ERROR_STOP on
 do $$ begin if current_setting('ves.local_test', true) is distinct from 'yes' then raise exception 'Throwaway local Postgres only. Do not run on Supabase.'; end if; end $$;
@@ -686,7 +686,7 @@ select (select count(*) from public.customers) as customers,
 select set_config('vessels.allow_drop', 'no', false);
 select count(*) as vessels_before from vessels.vessel \gset
 \set ON_ERROR_STOP 0
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 rollback;
 \set ON_ERROR_STOP 1
 do $$
@@ -704,7 +704,7 @@ do $$ begin raise notice 'PASS rollback refuses when vessels.vessel has rows'; e
 
 -- With the override, a schema with rows drops.
 select set_config('vessels.allow_drop', 'yes', false);
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 select set_config('vessels.allow_drop', 'no', false);
 do $$
 begin
@@ -718,7 +718,7 @@ end $$;
 \o /dev/null
 \i schema/ves1_vessels.sql
 \o
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 do $$
 begin
   if exists (select 1 from pg_namespace where nspname = 'vessels') then
@@ -728,7 +728,7 @@ begin
 end $$;
 
 -- Run the default rollback once more; the remaining checks confirm nothing is left.
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 
 do $$
 declare diff text;
@@ -772,7 +772,7 @@ begin
   raise notice 'PASS rollback removed the vessels schema and left existing tables, policies and pg_trgm untouched';
 end $$;
 
-\i schema/ves1_vessels_rollback.sql
+\i schema/archive/ves1_vessels_rollback.sql
 
 do $$
 begin

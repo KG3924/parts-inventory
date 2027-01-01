@@ -285,7 +285,7 @@ begin
 end $$;
 
 
-\i schema/ves8b_mapping_masking_rollback.sql
+\i schema/archive/ves8b_mapping_masking_rollback.sql
 
 do $$
 declare b record;

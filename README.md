@@ -134,7 +134,7 @@ The SQL is `schema/bin1_inventory_bin.sql`. Run it after this build is on Pages 
 
 ## Vessels data (V1, schema only)
 
-`schema/ves1_vessels.sql` creates the `vessels` schema: vessels, aliases, reference numbers, equipment, documents, organizations, contacts, possible duplicates, old-key redirects, import batches, and empty staging tables. Outlook-only emails are document rows with no path. Signed-in staff can read; nobody using the app can write. It is planned as a manual search box where staff type whatever they have. There is no Vessels screen yet. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. To undo it, `schema/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows unless `vessels.allow_drop` is set to `yes` in the same session after exporting the data.
+`schema/ves1_vessels.sql` creates the `vessels` schema: vessels, aliases, reference numbers, equipment, documents, organizations, contacts, possible duplicates, old-key redirects, import batches, and empty staging tables. Outlook-only emails are document rows with no path. Signed-in staff can read; nobody using the app can write. It is planned as a manual search box where staff type whatever they have. There is no Vessels screen yet. Run it only after QA passes and Kyle approves. Safe to re-run only before V3. Never re-run `schema/ves1_vessels.sql` after V3. To undo it, `schema/archive/ves1_vessels_rollback.sql` drops the `vessels` schema. It refuses if `vessels.vessel` has rows unless `vessels.allow_drop` is set to `yes` in the same session after exporting the data.
 
 ## 2. Importing spreadsheet data
 
@@ -279,9 +279,9 @@ Count is shelved. **`count.html`** only redirects to the shop home (`?view=dashb
 *2026-11-25 — A new quote's Date uses the phone's calendar day, so after 6 PM Central it stays today. Valid Until starts at that day plus 30 days for In-Mar Systems, 90 days for In-Mar Solutions, and 90 days until a company is picked. Save & print uses the same local day for the invoice date. The 180-day question still counts whole calendar days.*
 *2026-11-25 — Sign-in is by name through the staff-sign-in Edge Function. Login emails stay in the database and are not written in the site. There is no lockout.*
 
-*2026-12-30 — Vessels V2 base import: `schema/ves2_import.sql`, `schema/ves2_import_rollback.sql`, `scripts/vessels-v2-load.mjs`, and ZZ-only tests (`schema/tests/ves2_import.test.sql`, `tests/vessels-v2-loader.mjs`). Staging-to-live import with validation, idempotent re-apply, and batch rollback. Merge does not run SQL or load data. Run the generated load as the postgres role. On the Supabase Session pooler (port 5432) the user is `postgres.<project-ref>`: `postgres.tlxioipgywozonrgjvvs`. ANALYZE needs table ownership; run as service_role it only warns "skipping", and the apply can hang. The generated `load_psql.sql` and apply file refuse to run when `current_user` does not own the staging tables. If a `\copy` fails, run `delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';` and start again. The status guard stops this from wiping batch_id on an applied batch.*
+*2026-12-30 — Vessels V2 base import: `schema/ves2_import.sql`, `schema/archive/ves2_import_rollback.sql`, `scripts/vessels-v2-load.mjs`, and ZZ-only tests (`schema/tests/ves2_import.test.sql`, `tests/vessels-v2-loader.mjs`). Staging-to-live import with validation, idempotent re-apply, and batch rollback. Merge does not run SQL or load data. Run the generated load as the postgres role. On the Supabase Session pooler (port 5432) the user is `postgres.<project-ref>`: `postgres.<project-ref>`. ANALYZE needs table ownership; run as service_role it only warns "skipping", and the apply can hang. The generated `load_psql.sql` and apply file refuse to run when `current_user` does not own the staging tables. If a `\copy` fails, run `delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';` and start again. The status guard stops this from wiping batch_id on an applied batch.*
 
-*2026-12-30 — Vessels V3 reference index & V2 loader fix: `schema/ves3_refs.sql`, `schema/ves3_refs_rollback.sql`, `scripts/vessels-v3-extract-refs.mjs`, `scripts/vessels-v3-load.mjs`, and ZZ-only tests (`schema/tests/ves3_refs.test.sql`, `tests/vessels-v3-loader.mjs`). Widens `vessel_ref` (`nsn`, `niin`, `solicitation`, `serial`; `archive_serial`, `archive_drawing`, `raw_quote`, `nsn_crossref`), adds optional `vessel_ref.part_code`, adds `vessels.part_reference` (RLS + staff read), and adds btree `text_pattern_ops` prefix indexes on `ref_norm`, `ref_base`, and `equipment.part_key`. NSNs store 13 digits and NIINs 9 digits with leading zeros kept; conflicting NSN/NIIN-to-part mappings are marked `conflict = true`; FFS refs keep their suffix. Extracting from `archive.*` (`vessels.ves3_extract_from_archive`) is a separate in-database step requiring its own approval. Never re-run `schema/ves1_vessels.sql` after V3. V2 loader (`scripts/vessels-v2-load.mjs`) now requires `dropped_equipment.csv` by default unless `--allow-missing dropped_equipment` is passed.*
+*2026-12-30 — Vessels V3 reference index & V2 loader fix: `schema/ves3_refs.sql`, `schema/archive/ves3_refs_rollback.sql`, `scripts/vessels-v3-extract-refs.mjs`, `scripts/vessels-v3-load.mjs`, and ZZ-only tests (`schema/tests/ves3_refs.test.sql`, `tests/vessels-v3-loader.mjs`). Widens `vessel_ref` (`nsn`, `niin`, `solicitation`, `serial`; `archive_serial`, `archive_drawing`, `raw_quote`, `nsn_crossref`), adds optional `vessel_ref.part_code`, adds `vessels.part_reference` (RLS + staff read), and adds btree `text_pattern_ops` prefix indexes on `ref_norm`, `ref_base`, and `equipment.part_key`. NSNs store 13 digits and NIINs 9 digits with leading zeros kept; conflicting NSN/NIIN-to-part mappings are marked `conflict = true`; FFS refs keep their suffix. Extracting from `archive.*` (`vessels.ves3_extract_from_archive`) is a separate in-database step requiring its own approval. Never re-run `schema/ves1_vessels.sql` after V3. V2 loader (`scripts/vessels-v2-load.mjs`) now requires `dropped_equipment.csv` by default unless `--allow-missing dropped_equipment` is passed.*
 
 ## Vessels V3 run steps
 
@@ -289,20 +289,20 @@ Count is shelved. **`count.html`** only redirects to the shop home (`?view=dashb
 2. Wait for GitHub Pages to be green, then hard-refresh the phones.
 3. **[Approval] Kyle runs `schema/ves3_refs.sql` himself.** In the Supabase SQL editor, paste the entire file **as-is**, including its `begin;`, `commit;`, and trailing after-check SELECT, and run it.
    - **Optional alternative:** Chief of Staff may run it through `apply_migration` only with **Kyle's own direct approval**. `apply_migration` wraps the file in its own transaction, so first strip the outer `begin;` and `commit;` and the trailing after-check SELECT.
-4. **[Approval] Load the V3 reference extract.** Copy `reference_extract.csv` to the Mac, outside the repo. In bash or zsh on the Mac, from the repo:
+4. **Historical step. Do not use it to load data now; use the Vessels refresh runbook below. The generated `load_psql.sql` now only stages.** **[Approval] Load the V3 reference extract.** Copy `reference_extract.csv` to the Mac, outside the repo. In bash or zsh on the Mac, from the repo:
    ```bash
    node scripts/vessels-v3-load.mjs --file ~/vessels-v3-extract/reference_extract.csv --out ~/vessels-v3-run --label "Vessels V3 reference extract"
    read -s PGURI
    ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -v ON_ERROR_STOP=1 -f ~/vessels-v3-run/load_psql.sql
    unset PGURI
    ```
-   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.<project-ref>` and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
    - If a `\copy` fails, clean up only the failed staged batch and start again:
      ```sql
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
      ```
 5. Run the data after-check below before running the archive step, so the counts can be compared with the reference-extract counts.
-6. **[Approval — separate] Kyle runs the archive extraction** as the database owner in the Supabase SQL editor:
+6. **Retired by V10d: do not run the archive extraction.** It is listed only as history. **[Approval — separate] Kyle runs the archive extraction** as the database owner in the Supabase SQL editor:
    ```sql
    begin;
    set local statement_timeout = '5min';
@@ -327,7 +327,7 @@ select jsonb_pretty(jsonb_build_object(
 
 ### Vessels V2 loader inputs
 
-When reloading V2 data, all eight input CSVs are required, including `dropped_equipment.csv`. The loader stops and names `dropped_equipment.csv` if it is missing. To omit it intentionally, pass `--allow-missing dropped_equipment`:
+Historical note: the generated V2 `load_psql.sql` now only stages, and applying goes through the Vessels refresh runbook below. When reloading V2 data, all eight input CSVs are required, including `dropped_equipment.csv`. The loader stops and names `dropped_equipment.csv` if it is missing. To omit it intentionally, pass `--allow-missing dropped_equipment`:
 
 ```bash
 node scripts/vessels-v2-load.mjs --dir <input-folder> --out ~/vessels-v2-run --label "Vessels V2 base import"
@@ -349,14 +349,14 @@ unset PGURI
 2. Wait for GitHub Pages to be green, then hard-refresh the phones.
 3. **[Approval] Kyle runs `schema/ves4_aliases_parts.sql` himself.** In the Supabase SQL editor, paste the entire file **as-is**, including its `begin;`, `commit;`, and trailing after-check SELECT, and run it.
    - **Optional alternative:** Chief of Staff may run it through `apply_migration` only with **Kyle's own direct approval**. `apply_migration` wraps the file in its own transaction, so first strip the outer `begin;` and `commit;` and the trailing after-check SELECT.
-4. **[Approval] Load the V4 derived-alias and org-alias extract and build the V4 indexes.** Copy `v4_alias_extra.csv` and `v4_org_alias.csv` to the Mac, outside the repo (e.g., `~/vessels-v4-extract/`). In bash or zsh on the Mac, from the repo:
+4. **Historical step. Do not use it to load data now; use the Vessels refresh runbook below. The generated `load_psql.sql` now only stages.** **[Approval] Load the V4 derived-alias and org-alias extract and build the V4 indexes.** Copy `v4_alias_extra.csv` and `v4_org_alias.csv` to the Mac, outside the repo (e.g., `~/vessels-v4-extract/`). In bash or zsh on the Mac, from the repo:
    ```bash
    node scripts/vessels-v4-load.mjs --dir ~/vessels-v4-extract --out ~/vessels-v4-run --label "Vessels V4 aliases and parts"
    read -s PGURI
    ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f ~/vessels-v4-run/load_psql.sql
    unset PGURI
    ```
-   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.tlxioipgywozonrgjvvs`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
+   When prompted, paste the Supabase Session pooler URI (port 5432) for the table owner `postgres.<project-ref>`, with `sslmode=require` added to the URI, and press Enter. Do not put the URI on the command line. Never commit the extract or the generated bundle.
    - If a `\copy` fails, clean up only the failed staged batch and start again:
      ```sql
      delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
@@ -430,7 +430,7 @@ where id;
 
 The base is restricted to `https://inmarsystems.sharepoint.com`. Both settings start empty. A document links only when its first path segment matches exactly one mapping entry with a library segment. Unknown or ambiguous prefixes show the path as plain text with Copy path and "Link unavailable". When the base is null, documents show "Link not set up yet". Outlook-only email records are listed as non-link records. Search in Outlook stays in V9.
 
-Rollback: if V8b is installed, first run `schema/ves8b_mapping_masking_rollback.sql`, then run `schema/ves8_documents_rollback.sql`. The V8 rollback restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).
+Rollback: if V8b is installed, first run `schema/archive/ves8b_mapping_masking_rollback.sql`, then run `schema/archive/ves8_documents_rollback.sql`. The V8 rollback restores the exact V7 `public.vessel_detail` body (MD5 `631729ebed459d6cf4b62c31ef531fe9`) and drops `vessels.app_setting`, in one transaction. `public.vessel_search` is unchanged (MD5 `be269ae3637b23ca94e7dd85d6c882d4`).
 
 ### V8b: library mapping validation and masking changes
 
@@ -441,8 +441,8 @@ Each mapping entry must have exactly `prefix`, `site_path`, and `library_segment
 Accepted masking tradeoff: numbers labeled as identifiers remain visible even if they look like phone numbers, for example `Part 555-123-4567` and `PO 555-123-4567`.
 
 **Rollback order (required):**
-1. First run `schema/ves8b_mapping_masking_rollback.sql`. This restores V8 and preserves the saved SharePoint settings.
-2. Only if you also need to return to V7, run `schema/ves8_documents_rollback.sql`. This drops `vessels.app_setting`, including its saved settings.
+1. First run `schema/archive/ves8b_mapping_masking_rollback.sql`. This restores V8 and preserves the saved SharePoint settings.
+2. Only if you also need to return to V7, run `schema/archive/ves8_documents_rollback.sql`. This drops `vessels.app_setting`, including its saved settings.
 
 To undo only V8b, stop after step 1. V8b tests: `schema/tests/ves8b_mapping_masking.test.sql`, starting from V8 state.
 
@@ -454,55 +454,88 @@ Local testing note: the V5 and V6 SQL test suites replace `public.vessel_search`
 
 After merging, Kyle runs `schema/ves10_refresh.sql` himself, as-is, in the Supabase SQL Editor (after QA pass). It is add-only on V1–V9 tables and functions (it adds V10 tables, functions, and row-level triggers only; no V1–V9 table definitions or RPC signatures change). The after-check should return one row: `v10_tables = 3`, `v10_functions = 10`, `v10_triggers = 17`, `report_rpc_auth_only = true`, and `refresh_report_rls = true`.
 
-#### Running a Vessels refresh
+#### Vessels refresh runbook (psql, end to end)
 
-1. **Rebuild CSVs:** Chief of Staff / the data owner reruns the rebuild (`bash logs/rebuild_all.sh`) and delivers the 8 base CSVs (`vessels_summary.csv`, `dropped_entries.csv`, `vessel_equipment.csv`, `dropped_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, `possible_duplicates.csv`, `cleanup_log.csv`) plus optional V3 reference and V4 alias/org extracts. Load files with real data are generated outside this repository and copied to Kyle's Mac; never commit them.
-   - **Removing a vessel from a refresh:** if a vessel is removed from `vessels_summary.csv`, its child rows in `vessel_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, and `possible_duplicates.csv` must also be omitted (as a full rebuild does). Removing a `vessels_summary.csv` row while leaving its child rows in the staging CSVs fails V2 validation by design.
-2. **Generate staging SQL (outside the repo):**
-   ```bash
-   node scripts/vessels-v2-load.mjs --dir /path/to/rebuild-csvs --out /path/to/refresh-stage --label "Vessel_equipment YYYY-MM-DD"
+**Operator ownership:** Kyle runs every live step himself, from his Mac. A bot runs nothing on live without Kyle's own direct approval.
+
+The V2, V3 and V4 loaders only stage. Their generated `load_psql.sql` files load the staging tables and never call `ves2_apply_batch`, `ves3_apply_ref_batch` or `ves4_apply_batch`. There is no flag to bring the old apply step back. The only way to apply a staged batch is `vessels.ves10_run_refresh`, which runs the dry run, the 470 MB size cap, the missing-vessel guard, the delta snapshot for rollback, and the "Moved or removed" flags.
+
+Use `psql` over the Supabase Session pooler (port 5432, `sslmode=require`, user `postgres.<project-ref>`). Do not use the Supabase Dashboard SQL Editor for a refresh: it has a hard 60-second limit and ignores a session-level `set statement_timeout`. A cold refresh takes about 17 s, so the 120 s statement timeout below leaves room. Load files with real data are generated outside this repository; never commit them.
+
+1. **Rebuild the CSVs.** The data owner reruns the rebuild and delivers the 8 base CSVs (`vessels_summary.csv`, `dropped_entries.csv`, `vessel_equipment.csv`, `dropped_equipment.csv`, `vessel_drawings.csv`, `vessel_emails.csv`, `possible_duplicates.csv`, `cleanup_log.csv`), plus `reference_extract.csv` for V3 and `v4_alias_extra.csv` and `v4_org_alias.csv` for V4 when those are refreshed too. If a vessel is removed from `vessels_summary.csv`, its rows in the child CSVs must be removed too, or V2 validation fails by design.
+
+2. **Check free space (read-only).** In `psql`:
+   ```sql
+   select vessels.ves10_size_headroom();
    ```
-   Note the generated batch UUID from the script output (or `00_create_batch.sql`). To stage without calling the older V2 apply directly, omit the final `_validate_and_apply.sql` line while keeping the `ANALYZE` line right above it (for example, `grep -v '_validate_and_apply.sql' load_psql.sql > stage_only.sql`).
-3. **Kyle loads staging rows himself from his Mac** using `psql` over the Supabase Session pooler (port 5432, `sslmode=require`, user `postgres.<project-ref>`):
+   If `headroom_bytes` is low, see "Checking free database space before a refresh" below before staging.
+
+3. **Generate the stage files under one batch_id.** From the repo on the Mac, with the CSV folders outside the repo:
+   ```bash
+   node scripts/vessels-v2-load.mjs --dir /path/to/rebuild-csvs --out /path/to/refresh-v2 --label "Vessels refresh YYYY-MM-DD"
+   ```
+   Copy the `batch_id` printed by that command, then generate the V3 and V4 stage files with the same id:
+   ```bash
+   node scripts/vessels-v3-load.mjs --file /path/to/v3-extract/reference_extract.csv --out /path/to/refresh-v3 --label "Vessels refresh YYYY-MM-DD" --batch-id <batch_id>
+   node scripts/vessels-v4-load.mjs --dir /path/to/v4-extract --out /path/to/refresh-v4 --label "Vessels refresh YYYY-MM-DD" --batch-id <batch_id>
+   ```
+   Skip the V3 or V4 command if that extract is not part of this refresh. Each `load_psql.sql` starts with `-- STAGE ONLY`.
+
+4. **Stage.** Kyle runs each generated driver himself:
    ```bash
    read -s PGURI
-   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f /path/to/refresh-stage/stage_only.sql
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f /path/to/refresh-v2/load_psql.sql
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f /path/to/refresh-v3/load_psql.sql
+   ~/Applications/Postgres.app/Contents/Versions/latest/bin/psql "$PGURI" -X -P pager=off -v ON_ERROR_STOP=1 -f /path/to/refresh-v4/load_psql.sql
    unset PGURI
    ```
-   If refreshing V3 or V4 extracts in the same batch, stage them into `vessels.stg_reference_extract`, `vessels.stg_v4_alias_extra`, and `vessels.stg_v4_org_alias` under the same `batch_id` (each loader's `load_psql.sql` emits `ANALYZE` on its staging tables, and `ves10_run_refresh` also runs `ANALYZE` on all staging tables at the start and on touched live tables between V2/V3/V4 phases).
-4. **Timeout guidance (important for Supabase Free):**
-   - Per official Supabase docs ([Timeouts](https://supabase.com/docs/guides/database/postgres/timeouts) and [Avoiding timeouts in long running queries](https://supabase.com/docs/guides/troubleshooting/avoiding-timeouts-in-long-running-queries-6nmbdN)), the **Supabase Dashboard SQL Editor has a hard 60-second (1-minute) timeout** and ignores session-level `set statement_timeout`.
-   - A full cold V2+V3+V4 refresh finishes in ~15–20 s on local PG17, but a large rebuild on Supabase Free Micro compute could approach or exceed 60 s. **Kyle should run validate, apply, and rollback from his Mac via `psql` over the Session pooler (port 5432)** with `set statement_timeout = '120s';` and `set lock_timeout = '10s';` as separate statements **before** the call (setting `statement_timeout` inside a function does not cap an already-running outer statement).
-5. **Validate (dry-run):**
+   Each driver ends by printing `staged_batch_id` and `batch_status = staged`. A driver refuses to stage if the batch is no longer `staged`, or if its own staging tables already hold rows for that batch.
+
+5. **Dry run.** Save the statements below as a file outside the repo and run it with the same `psql` pattern:
    ```sql
    set statement_timeout = '120s';
    set lock_timeout = '10s';
-   select vessels.ves10_run_refresh('<batch-uuid>'::uuid, '{"dry_run": true}'::jsonb);
+   select vessels.ves10_run_refresh('<batch_id>'::uuid, '{"dry_run": true}'::jsonb);
    ```
-   `dry_run` is strictly read-only: it rolls back validation's internal status writes inside a subtransaction, leaves staging rows intact, and writes no `import_batch` or `refresh_report` rows. Check `passed = true`, `validation_failures = []`, and review `counts`, `missing_vessels`, and `storage`.
-   - Default thresholds stop a batch if `staged_summary < 1` (`min_vessels`), more than 10% of active non-staff-edited vessels go missing (`max_missing_fraction = 0.10`), or `pg_database_size(current_database()) + estimated_added_bytes` exceeds `max_db_bytes` (default **470 MB** = `492830720` bytes). Optional `max_missing_count` caps absolute missing vessels.
-6. **Apply (Kyle runs himself via `psql` Session pooler):**
+   The dry run writes nothing and leaves staging rows in place. Continue only if `passed = true` and `validation_failures = []`. Review `counts`, `missing_vessels` and `storage`. The batch is refused if fewer than 1 vessel is staged, if more than 10% of active non-staff-edited vessels would go missing, or if the database plus the estimated growth would pass 470 MB.
+
+6. **Apply.**
    ```sql
    set statement_timeout = '120s';
    set lock_timeout = '10s';
-   select vessels.ves10_run_refresh('<batch-uuid>'::uuid);
+   select vessels.ves10_run_refresh('<batch_id>'::uuid);
    ```
-   - **Concurrency:** with V10, `ves10_run_refresh`, `ves10_rollback_refresh`, and `ves10_clear_staging` acquire the transaction-level advisory lock `ves10_refresh`. After V10b they instead take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT`, which only the table owner can take. Either way, they fail fast with `ves10_refresh_locked` (SQLSTATE `55P03`) if another refresh or rollback is already running.
-   - **Zero-bloat upserts & staff protection:** import-owned rows are upserted/replaced by stable keys using `IS DISTINCT FROM` guards so unchanged rows are skipped with zero tuple updates and zero dead tuples. Staff-owned rows (`staff_edited_at`, `origin = 'staff'`, duplicate `decision`, `saved_document_id`, `vessel_org.customer_id`) are never deleted or overwritten. The `ves10_search_term_staff_guard` trigger on `vessels.search_term` **quietly rewrites** any matching `origin = 'import'` insert for a staff-only alias to `origin = 'staff', batch_id = null` instead of raising an error.
-   - **Missing vessels:** never deleted. If `cleanup_log` maps a missing vessel to a single active successor, `merged_into` is set and a `vessel_key_redirect` row is written; otherwise `is_active` is set to `false`. Both are listed in `missing_vessels`.
-   - **Re-applying the same batch** (or identical CSVs under a new batch UUID) writes zero live tuples and produces `changes_made = false`, `before_checksum = after_checksum`, and `0` delta snapshot rows.
-   - **Validation or threshold failures** reject the batch atomically with nothing applied and reasons recorded in `vessels.import_batch` and `vessels.refresh_report`.
-   - **Free-plan storage discipline:** on the Supabase Free plan (500 MB cap), regular `VACUUM` does **not** return disk space to the plan limit—only `TRUNCATE` or `VACUUM FULL` does. V10 captures a **delta-only** snapshot (gated on table ownership and the exclusive `ves10_refresh` advisory lock so no session can spoof it), prunes the prior batch's snapshot with `TRUNCATE`, and automatically `TRUNCATE`s all 10 `vessels.stg_*` staging tables at the end of every **successful apply**. On `dry_run` and on **rejected** batches, staging rows are kept intact so Kyle can inspect them; run `select vessels.ves10_clear_staging();` when finished inspecting. To clear leftover staging rows from earlier pre-V10 loads on the live database, Kyle runs the standalone one-time `schema/ves10_stage_cleanup.sql` himself (it refuses to run unless the latest batch is `applied` and no batch is in flight).
-7. **Read the batch report:**
-   - Staff RPC (signed-in staff only; `anon` and non-staff are denied): `select public.vessel_refresh_report();` or `select public.vessel_refresh_report('<batch-uuid>'::uuid);`
-   - Operator (`psql` / SQL Editor): `select vessels.ves10_get_report();`
-8. **Roll back the latest applied refresh batch. Only the latest batch can be rolled back.** Earlier batches cannot be rolled back, because each successful apply keeps only the latest batch's snapshot. This step replays the delta snapshot in reverse to restore the previous batch's import-owned rows while keeping all staff-owned rows, including staff edits made after the refresh:
+   Expect `applied = true`, `passed = true` and `status = 'applied'`. A successful apply truncates all 10 staging tables. Re-running the same batch returns `already_applied = true` and changes nothing. Missing vessels are never deleted: they are redirected to a single active successor when `cleanup_log` names one, otherwise marked inactive.
+
+7. **Read the report.**
+   ```sql
+   select vessels.ves10_get_report('<batch_id>'::uuid);
+   ```
+   Signed-in staff can also read `select public.vessel_refresh_report();` in the app.
+
+8. **Roll back, only if needed.** Only the latest applied batch can be rolled back, because each successful apply keeps only the latest batch's snapshot.
    ```sql
    set statement_timeout = '120s';
    set lock_timeout = '10s';
    select vessels.ves10_rollback_refresh();
    ```
-   Expect `status = 'rolled_back'` and `checksum_matched = true`.
+   Expect `status = 'rolled_back'` and `checksum_matched = true`. Staff-owned rows and later staff edits are kept.
+
+9. **Clean up staging.** A successful apply already empties staging. If a dry run or a rejected batch left staging rows that will not be used, inspect them first, then run:
+   ```sql
+   select vessels.ves10_clear_staging();
+   ```
+
+**If something fails**
+
+- **A `\copy` fails while staging:** the driver's transaction rolls back its copies. Remove only that staged batch, then stage again:
+  ```sql
+  delete from vessels.import_batch where id = '<batch_id>'::uuid and status = 'staged';
+  ```
+  If V3 or V4 fails after V2 staged under the same batch, this also removes the V2 staged rows, so stage all parts again.
+- **The dry run fails or is rejected:** nothing was applied. Read `validation_failures`, fix the CSVs or free space, clear staging, and stage again with a new batch_id.
+- **The apply stops with an error, a timeout, or `ves10_refresh_locked` (SQLSTATE 55P03):** the whole apply rolls back, so live data is unchanged and staging is kept. Wait if another refresh or rollback is running, then run the dry run again before retrying the apply.
+- **The result is wrong after a successful apply:** roll back the latest batch (step 8) before any newer refresh is applied.
 
 **Migration rollback:** running `schema/ves10_refresh_rollback.sql` removes the V10 tables, triggers, and functions and restores the exact V9 schema state (expect `v10_tables = 0`, `v10_functions = 0`, `v10_triggers = 0`). **Note:** migration rollback drops `vessels.refresh_snapshot` and `vessels.refresh_snapshot_row`, permanently deleting any retained rollback snapshot. V10 tests: `schema/tests/ves10_refresh.test.sql`, local throwaway PostgreSQL only.
 
@@ -520,7 +553,7 @@ Release order: merge, wait for GitHub Pages to go green, hard-refresh the phones
 - **Lock:** refresh, rollback and staging cleanup take `LOCK TABLE vessels.refresh_snapshot IN EXCLUSIVE MODE NOWAIT` before doing anything else. Staff roles cannot lock that table, unlike the old advisory lock. Staff can still read reports, search and open vessel details during a refresh.
 - **Loader:** the V2 loader and the refresh function cover the same 10 staging tables. Each analyzes a table only if `to_regclass()` finds it, so the V2 loader also works on a fresh V1+V2 database that does not yet have the V4 staging tables.
 - **Snapshot access:** V10b removes all `service_role` privileges from `vessels.refresh_snapshot` and `vessels.refresh_snapshot_row`, so `service_role` cannot lock them and block a refresh. No Edge Function or repo script uses `service_role` on these tables. Run refresh, data rollback and staging cleanup as the table owner or `postgres`. Re-running V10 SQL re-grants the old privileges; re-run V10b afterward.
-- **Timing:** plan for a cold refresh of about 9–18 s depending on the machine. Measured here: 8.75 s and 8.91 s; QA measured 16.7 s and 17.1 s. Use the higher figure when planning, and still follow the timeout guidance above.
+- **Timing:** plan for a cold refresh of about 17 s. Measured here: 8.75 s and 8.91 s; QA measured 16.7 s and 17.1 s. Use the higher figure when planning, and still follow the timeout guidance above.
 - **Undo:** Kyle runs `schema/ves10b_labels_rollback.sql` to restore V10 exactly, including the V10 grants on the snapshot tables. This drops `missing_since_batch` and all of its flags. Reinstalled V10b starts with no flags. Undo V10b before undoing V10. Do not re-run `schema/ves10_refresh.sql` after V10b unless you then re-run V10b, because it replaces the refresh functions.
 - V10b tests: `schema/tests/ves10b_labels.test.sql`, local throwaway PostgreSQL only, `tests/vessels-v10b-labels.test.mjs`, and the 375px mobile test `tests/vessels-v10b-mobile.test.mjs`.
 
@@ -540,3 +573,13 @@ If headroom is low (for example, below 50 MB) or a dry run is rejected for `db_s
 2. Run `select vessels.ves10_size_headroom();` again and find the largest tables with `select schemaname, relname, pg_size_pretty(pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass)) as size from pg_stat_user_tables order by pg_total_relation_size(format('%I.%I', schemaname, relname)::regclass) desc limit 10;`.
 3. Keep the rollback snapshot if you may still need to undo the latest refresh. Do not delete vessel, document or staff data just to free space. If space is still low, take a backup and have the owner compact bloated tables during downtime with `VACUUM FULL`, which locks each table while it runs, or move the Supabase project to a plan with more storage. Recheck the size after cleanup.
 4. Reload the batch and run a dry run before applying. Keep `max_db_bytes` at its default; do not raise it to force a batch through on the 500 MB Free plan.
+
+### Vessels V10d: retire the legacy apply, rollback and extract functions
+
+Release order: merge, wait for GitHub Pages to go green, then Kyle runs the SQL himself. V10b must already be installed.
+
+1. Kyle runs `schema/ves10d_retire_legacy.sql` himself, as-is, after QA passes and he approves. It drops nothing. It revokes EXECUTE on `vessels.ves2_apply_batch`, `vessels.ves2_rollback_batch`, `vessels.ves3_apply_ref_batch`, `vessels.ves3_rollback_batch`, `vessels.ves3_extract_from_archive`, `vessels.ves4_apply_batch` and `vessels.ves4_rollback_batch` from every role except the owner, including `service_role`. It saves the old grants in `vessels.ves10d_saved_grant`.
+2. `ves10_run_refresh` is SECURITY INVOKER and calls the three legacy apply functions internally. Kyle runs it as the owner (`postgres.<project-ref>`), which keeps EXECUTE, so refresh still works. `service_role` could not run a refresh after V10b anyway, because it cannot lock `vessels.refresh_snapshot`.
+3. The after-check at the end of the file returns one row: `legacy_functions = 7`, and true for `service_role_revoked`, `anon_authenticated_revoked`, `only_owner_can_execute`, `owner_can_execute`, `saved_grants_kept` and `refresh_present`.
+4. To undo, Kyle runs `schema/ves10d_retire_legacy_rollback.sql`, which restores the exact saved grants and drops `vessels.ves10d_saved_grant`.
+5. The pre-V10 rollback files are in `schema/archive/`. Do not run them; see `schema/archive/README.md`.
