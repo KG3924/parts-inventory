@@ -172,7 +172,8 @@ returns table(
   vessel_id uuid,
   customer_id uuid,
   last_contact_basis text,
-  no_date_count integer
+  no_date_count integer,
+  is_active boolean
 )
 language plpgsql
 stable
@@ -439,14 +440,15 @@ begin
       (cl.contact_day is null) as no_date,
       n.app_customer_id as customer_id,
       null::uuid as vessel_id,
-      null::text as last_contact_basis
+      null::text as last_contact_basis,
+      null::boolean as is_active
     from customer_names n
     join customer_sources cs on cs.org_key = n.org_key
     left join customer_last cl on cl.org_key = n.org_key
     left join customer_activity ca on ca.org_key = n.org_key
   ),
   kept_vessels as (
-    select v.id, v.name, v.level, v.last_contact_basis, v.is_dropped,
+    select v.id, v.name, v.level, v.last_contact_basis, v.is_dropped, v.is_active,
            (v.staff_edited_at at time zone 'America/Chicago')::date as activity_day
       from vessels.vessel v
      where v.merged_into is null
@@ -479,7 +481,8 @@ begin
       (vl.contact_day is null) as no_date,
       null::uuid as customer_id,
       kv.id as vessel_id,
-      kv.last_contact_basis
+      kv.last_contact_basis,
+      kv.is_active
     from kept_vessels kv
     left join vessel_last vl on vl.vessel_id = kv.id
     left join vessel_activity va on va.vessel_id = kv.id
@@ -530,7 +533,8 @@ begin
     o.vessel_id,
     o.customer_id,
     o.last_contact_basis,
-    o.no_date_count::integer
+    o.no_date_count::integer,
+    o.is_active
   from ordered o;
 end;
 $$;

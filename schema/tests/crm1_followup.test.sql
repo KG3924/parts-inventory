@@ -80,6 +80,7 @@ declare
   v_look uuid := 'c1000000-0000-4000-8000-000000000015';
   v_draft uuid := 'c1000000-0000-4000-8000-000000000016';
   v_voidq uuid := 'c1000000-0000-4000-8000-000000000017';
+  v_draft_inv uuid := 'c1000000-0000-4000-8000-000000000018';
   v_ves_keep uuid := 'c1000000-0000-4000-8000-000000000021';
   v_ves_merged uuid := 'c1000000-0000-4000-8000-000000000022';
   v_ves_draw uuid := 'c1000000-0000-4000-8000-000000000023';
@@ -111,7 +112,8 @@ begin
     (v_old, 'ZZ Old Yard', 'ZZ old', timestamptz '2026-01-01 15:00:00+00'),
     (v_look, 'ZZ Lookback Yard', 'ZZ lookback', timestamptz '2022-01-01 15:00:00+00'),
     (v_draft, 'ZZ Draft Yard', 'ZZ draft', timestamptz '2026-11-01 15:00:00+00'),
-    (v_voidq, 'ZZ Cancel Yard', 'ZZ cancel', timestamptz '2026-11-01 15:00:00+00')
+    (v_voidq, 'ZZ Cancel Yard', 'ZZ cancel', timestamptz '2026-11-01 15:00:00+00'),
+    (v_draft_inv, 'ZZ Draft Invoice Yard', 'ZZ draft invoice', timestamptz '2026-11-01 15:00:00+00')
   on conflict (id) do nothing;
 
   perform set_config('inmar.customer_merge', 'on', true);
@@ -131,7 +133,8 @@ begin
   insert into public.invoices (id, number, customer_id, customer_name, status, invoice_date, approved_at, company, created_at, updated_at) values
     ('c1000000-0000-4000-8000-000000000051', 'I-S90001', v_old, 'ZZ Old Yard', 'approved', v_today - 240, now() - interval '240 days', 'S', now(), now()),
     ('c1000000-0000-4000-8000-000000000052', 'I-S90002', v_draft, 'ZZ Draft Yard', 'draft', v_today - 5, null, 'S', now(), now()),
-    ('c1000000-0000-4000-8000-000000000053', 'I-S90003', v_keep, 'ZZ Keep Marine', 'void', v_today - 8, null, 'S', now(), now())
+    ('c1000000-0000-4000-8000-000000000053', 'I-S90003', v_keep, 'ZZ Keep Marine', 'void', v_today - 8, null, 'S', now(), now()),
+    ('c1000000-0000-4000-8000-000000000054', 'I-S90004', v_draft_inv, 'ZZ Draft Invoice Yard', 'draft', v_today - 5, null, 'S', now(), now())
   on conflict (id) do nothing;
   perform set_config('inmar.co1_number', 'off', true);
 
@@ -151,8 +154,10 @@ begin
     (v_ves_merged, 'ZZ-MERGED', 'ZZ Merged Vessel', 'vessel', v_today - 10, 'from a document', v_ves_keep, v_batch, null, now()),
     (v_ves_draw, 'ZZ-DRAW', 'ZZ Draw Vessel', 'vessel', v_today - 5, 'folder modified date only', null, v_batch, null, now()),
     (v_ves_folder, 'ZZ-FOLDER', 'ZZ Folder Vessel', 'vessel', v_today - 2, 'folder modified date only', null, v_batch, null, now()),
-    (v_ves_mail, 'ZZ-MAIL', 'ZZ Mail Vessel', 'vessel', v_today - 12, 'from a document or email', null, v_batch, null, now())
+    (v_ves_mail, 'ZZ-MAIL', 'ZZ Mail Vessel', 'vessel', v_today - 12, 'from a document or email', null, v_batch, null, now()),
+    ('c1000000-0000-4000-8000-000000000026', 'ZZ-INACTIVE', 'ZZ Inactive Vessel', 'vessel', v_today - 2, 'folder modified date only', null, v_batch, null, now())
   on conflict (id) do nothing;
+  update vessels.vessel set is_active = false where id = 'c1000000-0000-4000-8000-000000000026';
 
   insert into vessels.vessel_org (vessel_id, org_name, org_norm, role, customer_id, batch_id) values
     (v_ves_keep, 'ZZ Keep Marine', 'zz keep marine', 'counterpart', v_keep, v_batch),
@@ -162,7 +167,7 @@ begin
   insert into vessels.document (id, doc_kind, title, doc_date, path, sender_company, batch_id) values
     (v_doc_quote, 'quote', 'ZZ quote file', v_today - 400, 'ZZ Library/Quotes/ZZ-keep.pdf', null, v_batch),
     (v_doc_draw, 'drawing', 'ZZ drawing file', v_today - 5, 'ZZ Library/Drawings/ZZ-draw.pdf', null, v_batch),
-    (v_doc_mail, 'outlook_only', 'ZZ mail about parts for [email]', v_today - 12, null, 'ZZ Sender Co', v_batch),
+    (v_doc_mail, 'outlook_only', 'ZZ mail about parts for zz.crew@example.test', v_today - 12, null, 'ZZ Sender Co', v_batch),
     (v_doc_merged, 'invoice', 'ZZ merged invoice file', v_today - 180, 'ZZ Library/Invoices/ZZ-merged.pdf', null, v_batch)
   on conflict (id) do nothing;
 
@@ -251,13 +256,12 @@ begin
     raise exception 'FAIL cancelled quote must not count; ZZ Cancel Yard should have no contact date';
   end if;
 
-  -- Draft invoice does not count. ZZ Draft Yard last contact is the draft quote, not the draft invoice.
+  -- Draft invoice alone does not count. ZZ Draft Invoice Yard has no quote.
   select * into v_row
-    from public.crm_followup_report('customers', '1y', 'any', 'name', 0, 50)
-   where name = 'ZZ Draft Yard';
-  -- Draft quote is 40 days ago, so at 1 year it is not listed (not older than 1 year).
-  if v_row.key is not null then
-    raise exception 'FAIL ZZ Draft Yard should not appear at 1 year when the draft quote is 40 days old';
+    from public.crm_followup_report('customers', '90d', 'any', 'oldest', 0, 50)
+   where name = 'ZZ Draft Invoice Yard';
+  if v_row.key is null or v_row.no_date is not true then
+    raise exception 'FAIL draft invoice must not count; ZZ Draft Invoice Yard should have no contact date';
   end if;
 
   -- Approved invoice 240 days ago is listed at 6 months and not at 1 year.
@@ -344,6 +348,14 @@ begin
   if v_row.key is null or v_row.no_date is not true then
     raise exception 'FAIL folder-date-only vessel must show no contact date';
   end if;
+
+  -- Inactive vessels stay on the list and report is_active = false.
+  select * into v_row
+    from public.crm_followup_report('vessels', '90d', 'any', 'oldest', 0, 50)
+   where name = 'ZZ Inactive Vessel';
+  if v_row.key is null or v_row.is_active is not false then
+    raise exception 'FAIL inactive vessel must return is_active = false';
+  end if;
   if v_row.last_contact_basis is null or v_row.last_contact_basis not like '%folder%' then
     raise exception 'FAIL folder-date-only vessel should still return last_contact_basis';
   end if;
@@ -392,7 +404,7 @@ begin
     raise exception 'FAIL staff history for ZZ Mail Co returned null';
   end if;
   v_email := coalesce(v_hist -> 'emails' -> 0 ->> 'title', '');
-  if v_email like '%@%' then
+  if v_email like '%@%' or v_email like '%example.test%' then
     raise exception 'FAIL history email title must be masked';
   end if;
   if position('[email]' in v_email) = 0 then

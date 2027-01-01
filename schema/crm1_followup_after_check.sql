@@ -5,7 +5,7 @@
 --   report_fn / history_fn / freshness_fn / org_key_fn = true
 --   report_invoker_pinned / history_invoker_pinned / freshness_invoker_pinned = true
 --   report_auth_only / history_auth_only / freshness_auth_only = true
---   helper_auth_only = true
+--   helper_auth_only = true  (all five helper functions)
 --   new_crm_tables = 0
 --   new_crm_indexes = 0
 
@@ -29,9 +29,23 @@ select
   (has_function_privilege('authenticated', 'public.crm_followup_freshness()', 'execute')
     and not has_function_privilege('anon', 'public.crm_followup_freshness()', 'execute')
     and not has_function_privilege('service_role', 'public.crm_followup_freshness()', 'execute')) as freshness_auth_only,
-  (has_function_privilege('authenticated', 'vessels.crm_org_key(text)', 'execute')
+  (
+    has_function_privilege('authenticated', 'vessels.crm_org_key(text)', 'execute')
     and not has_function_privilege('anon', 'vessels.crm_org_key(text)', 'execute')
-    and not has_function_privilege('service_role', 'vessels.crm_org_key(text)', 'execute')) as helper_auth_only,
+    and not has_function_privilege('service_role', 'vessels.crm_org_key(text)', 'execute')
+    and has_function_privilege('authenticated', 'vessels.crm_chicago_today()', 'execute')
+    and not has_function_privilege('anon', 'vessels.crm_chicago_today()', 'execute')
+    and not has_function_privilege('service_role', 'vessels.crm_chicago_today()', 'execute')
+    and has_function_privilege('authenticated', 'vessels.crm_staff_ok()', 'execute')
+    and not has_function_privilege('anon', 'vessels.crm_staff_ok()', 'execute')
+    and not has_function_privilege('service_role', 'vessels.crm_staff_ok()', 'execute')
+    and has_function_privilege('authenticated', 'vessels.crm_kept_customer(uuid)', 'execute')
+    and not has_function_privilege('anon', 'vessels.crm_kept_customer(uuid)', 'execute')
+    and not has_function_privilege('service_role', 'vessels.crm_kept_customer(uuid)', 'execute')
+    and has_function_privilege('authenticated', 'vessels.crm_kept_vessel(uuid)', 'execute')
+    and not has_function_privilege('anon', 'vessels.crm_kept_vessel(uuid)', 'execute')
+    and not has_function_privilege('service_role', 'vessels.crm_kept_vessel(uuid)', 'execute')
+  ) as helper_auth_only,
   (select count(*) from information_schema.tables
     where table_schema in ('public', 'vessels', 'archive')
       and table_name like 'crm_%') as new_crm_tables,
