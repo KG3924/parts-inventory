@@ -8,7 +8,7 @@
 --   search_path pinned (proconfig contains search_path=pg_catalog, pg_temp)
 --   helper_count = 6
 --   new_crm_tables = 0
---   optional_contact_indexes = 0 unless a later optional index step was run
+--   optional_contact_indexes = 0
 
 select
   p.proname,

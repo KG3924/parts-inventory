@@ -159,7 +159,7 @@ begin
     'outlook_only',
     'ZZ Outlook subject zz.mail@example.test',
     '2026-07-01',
-    'ZZ Sender Co 555-010-0188',
+    'ZZ C3 Sender Co 555-010-0188',
     'ZZ summary',
     'zz-box',
     'subject:"ZZ Outlook"',
@@ -256,7 +256,7 @@ begin
   end if;
 
   if not exists (
-    select 1 from public.crm_person_search('ZZ Sender Co', 20)
+    select 1 from public.crm_person_search('ZZ C3 Sender Co', 20)
     where result_group = 'email' and matched_on = 'Matched on sender company' and tier = 'match'
   ) then
     raise exception 'FAIL outlook sender company match missing';
@@ -338,7 +338,7 @@ begin
   end if;
 
   select title, subtitle into v_title, v_sub
-  from public.crm_person_search('ZZ Sender Co', 20)
+  from public.crm_person_search('ZZ C3 Sender Co', 20)
   where result_group = 'email';
   if v_title like '%@%' or v_title not like '%[email]%' then
     raise exception 'FAIL email subject was not masked: %', v_title;
@@ -346,7 +346,7 @@ begin
   if v_sub like '%555-010-0188%' or v_sub not like '%[phone]%' then
     raise exception 'FAIL sender company phone was not masked: %', v_sub;
   end if;
-  if v_sub not like 'ZZ Sender Co%' then
+  if v_sub not like 'ZZ C3 Sender Co%' then
     raise exception 'FAIL sender name/company was masked: %', v_sub;
   end if;
 
