@@ -22,10 +22,43 @@
 --        - purchase_orders, purchase_order_lines (SELECT only per po5)
 --        - web_quote_requests, web_quote_request_lines (full CRUD per web2)
 --
+-- Before running: check accounts with the read-only query in README.md
+-- (Staff-only access, sec2 and sec3).
 -- Rollback: schema/sec2_staff_gate_rollback.sql
+-- Rollback order: first roll back sec3 (#104, schema/sec3_staff_rpcs_storage_rollback.sql),
+-- then sec2 (#102, schema/sec2_staff_gate_rollback.sql). sec3 depends on public.is_staff().
 -- After-check: schema/sec2_staff_gate_after_check.sql
 
 begin;
+
+-- 0. Lockout preflight. Staff means a public.profiles row. If any login account
+--    has no profile, stop before changing anything, so that account is not
+--    locked out by surprise. Counts only: no emails or ids in the message.
+--    Local Postgres may have no auth.users; then the check is skipped.
+do $sec2_preflight$
+declare
+  v_total bigint;
+  v_missing bigint;
+begin
+  if pg_catalog.to_regclass('auth.users') is null then
+    raise notice 'SEC2 preflight skipped: auth.users does not exist (local database).';
+    return;
+  end if;
+
+  execute $q$
+    select count(*),
+           count(*) filter (where not exists (select 1 from public.profiles p where p.id = u.id))
+    from auth.users u
+  $q$ into v_total, v_missing;
+
+  if v_missing > 0 then
+    raise exception 'SEC2 stopped before any change: % of % account(s) have no staff profile. Add a public.profiles row for each staff account, or remove each account that should not have access (Supabase dashboard, Authentication > Users). Then run schema/sec2_staff_gate.sql again.',
+      v_missing, v_total;
+  end if;
+
+  raise notice 'SEC2 preflight passed: all % account(s) have a staff profile.', v_total;
+end
+$sec2_preflight$;
 
 -- 1. Staff check helper (SECURITY INVOKER, STABLE, pinned search_path).
 create or replace function public.is_staff()

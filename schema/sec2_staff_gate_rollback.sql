@@ -1,6 +1,9 @@
 -- Rollback for schema/sec2_staff_gate.sql.
 -- Restores the exact prior policies on all 18 shop tables and public.profiles,
 -- and drops public.is_staff(). Safe to run more than once.
+-- Rollback order: first roll back sec3 (#104) with
+-- schema/sec3_staff_rpcs_storage_rollback.sql, then sec2 (#102) with this file.
+-- sec3 depends on public.is_staff().
 
 begin;
 

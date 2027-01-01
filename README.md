@@ -114,6 +114,22 @@ Stock changes and document numbers already go through `schema/a1_stock_doc_refer
 
 ---
 
+### Staff-only access (sec2 and sec3)
+
+**sec2** is `schema/sec2_staff_gate.sql` (#102). **sec3** is `schema/sec3_staff_rpcs_storage.sql` (#104). Run each only after its build is on GitHub Pages and every phone has hard-refreshed. Order: merge → Pages → hard-refresh → SQL → smoke. Run sec2 first, then sec3. Nothing runs on live until QA passes it and Kyle approves that exact step.
+
+1. **Before running sec2**, run this read-only query in the Supabase SQL editor. The first number is all login accounts; the second is accounts with no staff profile.
+
+```sql
+select count(*), count(*) filter (where not exists (select 1 from public.profiles p where p.id = u.id)) from auth.users u;
+```
+
+   **Stop if the second number is above 0.** Add a `public.profiles` row for each staff account that lacks one, or remove each account that should not have access (Authentication → Users). Then run the query again.
+2. Run `schema/sec2_staff_gate.sql`, then the read-only `schema/sec2_staff_gate_after_check.sql`. The migration repeats the check above before changing anything and stops if any account has no profile.
+3. Run `schema/sec3_staff_rpcs_storage.sql`, then the read-only `schema/sec3_staff_rpcs_storage_after_check.sql`.
+
+**Rollback order (required):** first roll back **sec3 (#104)** with `schema/sec3_staff_rpcs_storage_rollback.sql`, then roll back **sec2 (#102)** with `schema/sec2_staff_gate_rollback.sql`. sec3 uses `public.is_staff()`, which the sec2 rollback removes.
+
 ## Bin / Box
 
 **Bin / Box** is an optional free-text sub-location within a shelf, stored in `inventory.bin`. It does not change part names, part numbers, prices, or quantities. On Add / Edit, the field suggests boxes already used on that part's shelf. The app trims the value and saves a blank as null.
